@@ -617,10 +617,14 @@ struct Options {
     message: Option<String>,
     /// resolve で消す食い違いの写しと、読んだときの版（conflicts で読んだもの）
     copies: Vec<(String, String)>,
+    /// --help か -h が付いた。何もせずに使い方を出す
+    help: bool,
 }
 
+/// - で始まる引数は、知っているオプションか -- の後ろでなければ受け付けない（場所や言葉として扱うと、
+/// rootlore append --help で「--help.md」ができてしまう）
 fn parse_options(args: &[String]) -> Result<Options> {
-    let mut o = Options { words: vec![], limit: 20, prefix: String::new(), json: false, no_pull: false, base: None, message: None, copies: vec![] };
+    let mut o = Options { words: vec![], limit: 20, prefix: String::new(), json: false, no_pull: false, base: None, message: None, copies: vec![], help: false };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -654,6 +658,19 @@ fn parse_options(args: &[String]) -> Result<Options> {
             }
             "--json" => o.json = true,
             "--no-pull" => o.no_pull = true,
+            "--help" | "-h" => {
+                o.help = true;
+                return Ok(o);
+            }
+            "--" => {
+                o.words.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!(
+                    "知らないオプションです: {other}（- で始まる名前のノートは、-- の後ろに書く。例: rootlore read -- -メモ.md）\n\n{HELP}"
+                ))
+            }
             other => o.words.push(other.to_string()),
         }
         i += 1;
@@ -1358,6 +1375,8 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   --base SHA   読んだときの版（read --json の sha。まだないノートは new）。append では省ける
   --message M  コミットの説明（1行）
   --copy P@SHA resolve で消す食い違いの写しと、読んだときの版（いくつでも）
+  --help, -h   この使い方を出す（どのコマンドに付けても、何も書かずに終わる）
+  --           これより後ろは、- で始まっても場所や言葉として読む（例: rootlore read -- -メモ.md）
 
 環境変数:
   HTTPS_PROXY / https_proxy  プロキシを通す（NO_PROXY / no_proxy に合う宛先は通さない）
@@ -1373,20 +1392,27 @@ fn run(args: Vec<String>) -> Result<()> {
             println!("この PC のログインを消しました。");
             Ok(())
         }
-        "search" => search(&parse_options(rest)?),
-        "read" => read(&parse_options(rest)?),
-        "list" => list(&parse_options(rest)?),
-        "link" => link(&parse_options(rest)?),
-        "write" | "append" | "resolve" => {
+        "search" | "read" | "list" | "link" | "conflicts" | "write" | "append" | "resolve" => {
             let o = parse_options(rest)?;
-            let done = if command == "resolve" { resolve(&o)? } else { write(&o, command == "append")? };
+            if o.help {
+                print!("{HELP}");
+                return Ok(());
+            }
+            let done = match command {
+                "search" => return search(&o),
+                "read" => return read(&o),
+                "list" => return list(&o),
+                "link" => return link(&o),
+                "conflicts" => return conflicts(&o),
+                "resolve" => resolve(&o)?,
+                _ => write(&o, command == "append")?,
+            };
             print_done(&done, o.json);
             if done.conflict {
                 std::process::exit(EXIT_CONFLICT as i32);
             }
             Ok(())
         }
-        "conflicts" => conflicts(&parse_options(rest)?),
         "pull" => {
             let store = pull(&mut Api::new()?)?;
             println!("{} 件", store.state.files.len());
@@ -1569,5 +1595,49 @@ mod login_tests {
         assert!(pasted_code("http://127.0.0.1:50000/callback?state=s1", "s1").is_err());
         assert!(pasted_code("short", "s1").is_err());
         assert!(pasted_code("abc-DEF/0123456789abcd", "s1").is_err());
+    }
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::{note_name, parse_options};
+
+    fn parse(args: &[&str]) -> Result<super::Options, String> {
+        parse_options(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn help_is_not_a_place() {
+        for args in [&["--help"][..], &["-h"], &["日記/メモ.md", "--help"], &["--base", "new", "-h", "x.md"]] {
+            let o = parse(args).unwrap();
+            assert!(o.help, "{args:?}");
+            assert!(!o.words.iter().any(|w| w.starts_with('-')), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_options_are_refused() {
+        for args in [&["--hlep"][..], &["-x"], &["-"], &["日記/メモ.md", "--force"], &["--json", "--base"]] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        let Err(e) = parse(&["--hlep"]) else { panic!("--hlep was accepted") };
+        assert!(e.contains("--hlep") && e.contains("使い方:"), "{e}");
+    }
+
+    #[test]
+    fn places_and_option_values_still_work() {
+        let o = parse(&["日記/メモ.md", "--base", "new", "-m", "-h", "--json"]).unwrap();
+        assert!(!o.help && o.json);
+        assert_eq!(o.words, ["日記/メモ.md"]);
+        assert_eq!(o.message.as_deref(), Some("-h"));
+        assert_eq!(note_name(&o, "").unwrap(), "日記/メモ.md");
+    }
+
+    #[test]
+    fn names_after_double_dash_are_places() {
+        let o = parse(&["--json", "--", "-メモ.md", "--help"]).unwrap();
+        assert!(!o.help && o.json);
+        assert_eq!(o.words, ["-メモ.md", "--help"]);
+        assert_eq!(note_name(&o, "").unwrap(), "-メモ.md");
     }
 }
