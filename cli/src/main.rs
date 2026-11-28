@@ -273,6 +273,10 @@ fn login(args: &[String]) -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => login_with_browser(),
         ["--headless"] => login_headless(),
+        ["--help"] | ["-h"] => {
+            print!("{HELP}");
+            Ok(())
+        }
         _ => Err("使い方: rootlore login [--headless]".into()),
     }
 }
@@ -674,6 +678,17 @@ fn parse_options(args: &[String]) -> Result<Options> {
             other => o.words.push(other.to_string()),
         }
         i += 1;
+    }
+    Ok(o)
+}
+
+/// コマンドの引数を読む。場所や言葉を取らないコマンド（logout など）は、--help と -h のほかの引数を断る
+/// （rootlore logout --hlep や logout --json でログインを消さないように）
+fn command_options(command: &str, args: &[String]) -> Result<Options> {
+    let o = parse_options(args)?;
+    let takes_no_words = matches!(command, "logout" | "pull" | "status" | "update" | "path");
+    if takes_no_words && !o.help && !args.is_empty() {
+        return Err(format!("rootlore {command} は引数を取りません: {}（rootlore help）", args.join(" ")));
     }
     Ok(o)
 }
@@ -1387,13 +1402,9 @@ fn run(args: Vec<String>) -> Result<()> {
     let rest = &args[args.len().min(1)..];
     match command {
         "login" => login(rest),
-        "logout" => {
-            let _ = fs::remove_file(session_path()?);
-            println!("この PC のログインを消しました。");
-            Ok(())
-        }
-        "search" | "read" | "list" | "link" | "conflicts" | "write" | "append" | "resolve" => {
-            let o = parse_options(rest)?;
+        "search" | "read" | "list" | "link" | "conflicts" | "write" | "append" | "resolve" | "logout" | "pull" | "status"
+        | "update" | "path" => {
+            let o = command_options(command, rest)?;
             if o.help {
                 print!("{HELP}");
                 return Ok(());
@@ -1404,6 +1415,22 @@ fn run(args: Vec<String>) -> Result<()> {
                 "list" => return list(&o),
                 "link" => return link(&o),
                 "conflicts" => return conflicts(&o),
+                "logout" => {
+                    let _ = fs::remove_file(session_path()?);
+                    println!("この PC のログインを消しました。");
+                    return Ok(());
+                }
+                "pull" => {
+                    let store = pull(&mut Api::new()?)?;
+                    println!("{} 件", store.state.files.len());
+                    return Ok(());
+                }
+                "status" => return status(),
+                "update" => return update::run(),
+                "path" => {
+                    println!("{}", open_store()?.notes_dir().display());
+                    return Ok(());
+                }
                 "resolve" => resolve(&o)?,
                 _ => write(&o, command == "append")?,
             };
@@ -1411,17 +1438,6 @@ fn run(args: Vec<String>) -> Result<()> {
             if done.conflict {
                 std::process::exit(EXIT_CONFLICT as i32);
             }
-            Ok(())
-        }
-        "pull" => {
-            let store = pull(&mut Api::new()?)?;
-            println!("{} 件", store.state.files.len());
-            Ok(())
-        }
-        "status" => status(),
-        "update" => update::run(),
-        "path" => {
-            println!("{}", open_store()?.notes_dir().display());
             Ok(())
         }
         "help" | "--help" | "-h" => {
@@ -1600,7 +1616,7 @@ mod login_tests {
 
 #[cfg(test)]
 mod option_tests {
-    use super::{note_name, parse_options};
+    use super::{command_options, login, note_name, parse_options};
 
     fn parse(args: &[&str]) -> Result<super::Options, String> {
         parse_options(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
@@ -1639,5 +1655,33 @@ mod option_tests {
         assert!(!o.help && o.json);
         assert_eq!(o.words, ["-メモ.md", "--help"]);
         assert_eq!(note_name(&o, "").unwrap(), "-メモ.md");
+    }
+
+    fn command(name: &str, args: &[&str]) -> Result<super::Options, String> {
+        command_options(name, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn commands_without_places_take_help_and_refuse_the_rest() {
+        for name in ["logout", "pull", "status", "update", "path"] {
+            assert!(command(name, &[]).is_ok_and(|o| !o.help), "{name}");
+            assert!(command(name, &["--help"]).is_ok_and(|o| o.help), "{name}");
+            assert!(command(name, &["-h"]).is_ok_and(|o| o.help), "{name}");
+            assert!(command(name, &["--hlep"]).is_err(), "{name}");
+            assert!(command(name, &["extra"]).is_err(), "{name}");
+            assert!(command(name, &["--", "-h"]).is_err(), "{name}");
+            assert!(command(name, &["--json"]).is_err(), "{name}");
+            assert!(command(name, &["--limit", "5"]).is_err(), "{name}");
+        }
+        // 場所を取るコマンドは、これまでどおり場所を受け取る
+        assert!(command("read", &["日記/メモ.md"]).is_ok_and(|o| o.words == ["日記/メモ.md"]));
+    }
+
+    #[test]
+    fn login_shows_help_without_signing_in() {
+        // --help と -h は使い方を出すだけで、ブラウザもログインも始めない
+        assert!(login(&["--help".into()]).is_ok());
+        assert!(login(&["-h".into()]).is_ok());
+        assert!(login(&["--hlep".into()]).is_err());
     }
 }
