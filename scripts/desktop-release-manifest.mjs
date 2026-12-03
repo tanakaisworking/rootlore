@@ -28,4 +28,4 @@ for (const [platform, asset] of Object.entries(assets)) {
   };
 }
 
-console.log(JSON.stringify({ version, notes, pub_date: new Date().toISOString(), platforms }, null, 2));
+console.log(JSON.stringify({ version, notes, platforms }, null, 2));

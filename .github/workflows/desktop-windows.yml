@@ -115,7 +115,7 @@ jobs:
           if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw 'TAURI_SIGNING_PRIVATE_KEY is required.' }
           $version = (Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           npm --prefix desktop run tauri -- signer sign --app-version $version $env:ROOTLORE_INSTALLER
-          Get-Item -LiteralPath "$env:ROOTLORE_INSTALLER.sig" | Out-Null
+          cargo run --release --locked --manifest-path cli/Cargo.toml --target $env:RUST_TARGET --example verify_desktop_update -- $env:ROOTLORE_INSTALLER $version
 
       - uses: actions/upload-artifact@v4
         with:

@@ -12,7 +12,8 @@ $version = (Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Jso
 $originalVersion = '0.0.0'
 $fixture = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid())
 $feed = New-Item -Type Directory (Join-Path $fixture 'feed') -Force
-$installerUrl = 'http://127.0.0.1:37421'
+$feedPort = '37422'
+$installerUrl = "http://127.0.0.1:$feedPort"
 $installedApp = Join-Path $env:LOCALAPPDATA 'Rootlore/rootlore-desktop.exe'
 $keyPath = Join-Path $fixture 'updater.key'
 $expectedHash = (Get-FileHash $Application).Hash
@@ -60,7 +61,7 @@ $install = Start-Process (Resolve-Path $oldInstaller) -ArgumentList '/S' -Wait -
 if ($install.ExitCode -ne 0 -or !(Test-Path $installedApp)) { throw 'Could not install the older version' }
 if ((Get-FileHash $installedApp).Hash -eq $expectedHash) { throw 'The test requires two distinct applications' }
 
-$server = Start-Process python -ArgumentList '-m', 'http.server', '37421', '--bind', '127.0.0.1' -WorkingDirectory $feed -PassThru
+$server = Start-Process python -ArgumentList '-m', 'http.server', $feedPort, '--bind', '127.0.0.1' -WorkingDirectory $feed -PassThru
 try {
     $existingLogLines = if (Test-Path $LogPath) { @(Get-Content $LogPath).Count } else { 0 }
     $app = Start-Process $installedApp -PassThru

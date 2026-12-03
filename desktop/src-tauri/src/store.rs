@@ -198,6 +198,21 @@ mod tests {
         std::env::remove_var(TOKEN_ENV);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_keeps_session_after_reopening_the_credential() {
+        let account = format!("rootlore-test-{}", uuid::Uuid::new_v4());
+        let session = format!("vw_session={}", "x".repeat(1800));
+        {
+            let entry = keyring::Entry::new(SERVICE, &account).unwrap();
+            write_credential(&entry, &session).unwrap();
+        }
+        let entry = keyring::Entry::new(SERVICE, &account).unwrap();
+        let saved = read_credential(&entry);
+        entry.delete_credential().unwrap();
+        assert_eq!(saved.as_deref(), Some(session.as_str()));
+    }
+
     #[test]
     fn owner_repo() {
         let c = Connection { mode: Mode::Token, repo: "me/notes".into(), branch: "main".into() };
