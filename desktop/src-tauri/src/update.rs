@@ -63,9 +63,10 @@ async fn fetch_in_background(app: AppHandle) {
     log("update-available", serde_json::json!({ "version": update.version }));
     match update.download(|_, _| {}, || {}).await {
         Ok(bytes) => {
-            log("update-downloaded", serde_json::json!({ "version": update.version }));
             if let Ok(mut pending) = state.0.lock() {
+                let version = update.version.clone();
                 *pending = Some((update, bytes));
+                log("update-downloaded", serde_json::json!({ "version": version }));
             }
         }
         Err(error) => log("update-error", serde_json::json!({ "error": error.to_string() })),
@@ -80,6 +81,7 @@ pub fn install_pending(app: &AppHandle) {
     // NSIS normally relaunches the app, but closing Rootlore should leave it closed.
     #[cfg(windows)]
     let update = update.restart_after_install(false);
+    log("update-install-on-exit", serde_json::json!({ "version": update.version }));
     match update.install(&bytes) {
         Ok(()) => log("update-installed-on-exit", serde_json::json!({ "version": update.version })),
         Err(error) => log("update-error", serde_json::json!({ "error": error.to_string() })),

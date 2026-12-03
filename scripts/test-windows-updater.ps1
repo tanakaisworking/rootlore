@@ -1,7 +1,6 @@
 # Use the packaged app and Tauri updater against an isolated, disposable update feed.
 param(
     [Parameter(Mandatory)][string]$Installer,
-    [Parameter(Mandatory)][string]$Application,
     [Parameter(Mandatory)][string]$LogPath
 )
 
@@ -14,9 +13,10 @@ $fixture = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid())
 $feed = New-Item -Type Directory (Join-Path $fixture 'feed') -Force
 $feedPort = '37422'
 $installerUrl = "http://127.0.0.1:$feedPort"
-$installedApp = Join-Path $env:LOCALAPPDATA 'Rootlore/rootlore-desktop.exe'
+$installDir = Join-Path $env:LOCALAPPDATA 'Rootlore'
+$installedApp = Join-Path $installDir 'rootlore-desktop.exe'
 $keyPath = Join-Path $fixture 'updater.key'
-$expectedHash = (Get-FileHash $Application).Hash
+$expectedHash = (Get-FileHash $installedApp).Hash
 $updateFile = Join-Path $feed 'Rootlore-setup.exe'
 Copy-Item $Installer $updateFile
 
@@ -50,13 +50,14 @@ $override = Join-Path $fixture 'tauri.test.conf.json'
             endpoints = @("$installerUrl/latest.json")
             dangerousInsecureTransportProtocol = $true
             requireSignedVersion = $true
-            windows = @{ installMode = 'quiet' }
         }
     }
 } | ConvertTo-Json -Depth 5 | Set-Content $override
 npm --prefix desktop run tauri -- build --target $target --bundles nsis --config $override -- --locked
 
 $oldInstaller = "desktop/src-tauri/target/$target/release/bundle/nsis/Rootlore_${originalVersion}_x64-setup.exe"
+$uninstall = Start-Process (Join-Path $installDir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+if ($uninstall.ExitCode -ne 0 -or (Test-Path $installedApp)) { throw 'Could not uninstall the smoke-test version' }
 $install = Start-Process (Resolve-Path $oldInstaller) -ArgumentList '/S' -Wait -PassThru
 if ($install.ExitCode -ne 0 -or !(Test-Path $installedApp)) { throw 'Could not install the older version' }
 if ((Get-FileHash $installedApp).Hash -eq $expectedHash) { throw 'The test requires two distinct applications' }
@@ -78,13 +79,18 @@ try {
     if (!$downloaded) { throw 'Rootlore did not download and verify the signed update' }
     if (!$app.CloseMainWindow()) { throw 'Could not close the Rootlore window to trigger update installation' }
     if (!$app.WaitForExit(20000)) { throw 'Rootlore did not exit after the window was closed' }
+    if ($app.ExitCode -ne 0) { throw "Rootlore exited with $($app.ExitCode)" }
 
     $deadline = (Get-Date).AddSeconds(90)
     do {
         Start-Sleep -Milliseconds 500
         $installedHash = if (Test-Path $installedApp) { (Get-FileHash $installedApp -ErrorAction SilentlyContinue).Hash }
     } until ($installedHash -eq $expectedHash -or (Get-Date) -ge $deadline)
-    if ($installedHash -ne $expectedHash) { throw 'The new application was not installed' }
+    if ($installedHash -ne $expectedHash) {
+        if (Test-Path $installedApp) { (Get-Item $installedApp).VersionInfo | Select-Object FileVersion, ProductVersion }
+        Get-ChildItem $env:TEMP -Directory -Filter '*-updater-*' | Select-Object Name
+        throw 'The installed application did not match the setup executable used in the smoke test.'
+    }
     Write-Output "Rootlore installed the signed update to $version on quit"
 } finally {
     Stop-Process -Id $server.Id -ErrorAction SilentlyContinue

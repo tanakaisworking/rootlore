@@ -1,7 +1,6 @@
 # Run on a clean Windows test machine with PowerShell 7.
 param(
     [Parameter(Mandatory)][string]$Installer,
-    [switch]$AlreadyInstalled,
     [string]$LogPath
 )
 
@@ -10,12 +9,10 @@ $PSNativeCommandUseErrorActionPreference = $true
 $installDir = Join-Path $env:LOCALAPPDATA 'Rootlore'
 $application = Join-Path $installDir 'rootlore-desktop.exe'
 
-if (!$AlreadyInstalled) {
-    if (Test-Path -LiteralPath $installDir) { throw "Expected a clean installation. Found $installDir" }
-    $setup = (Resolve-Path -LiteralPath $Installer).Path
-    $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
-    if ($install.ExitCode -ne 0) { throw "Silent installation exited with $($install.ExitCode)" }
-}
+if (Test-Path -LiteralPath $installDir) { throw "Expected a clean installation. Found $installDir" }
+$setup = (Resolve-Path -LiteralPath $Installer).Path
+$install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+if ($install.ExitCode -ne 0) { throw "Silent installation exited with $($install.ExitCode)" }
 
 $cli = Join-Path $installDir 'rootlore-cli.exe'
 $cliVersion = & $cli --version
@@ -24,10 +21,7 @@ if ($LASTEXITCODE -ne 0 -or "$cliVersion" -notmatch '(?m)^rootlore \d+\.\d+\.\d+
 }
 Write-Output "Installed CLI: $cliVersion"
 
-# The updater can reopen the new app after installing it.
-$app = Get-Process -Name 'rootlore-desktop' -ErrorAction SilentlyContinue |
-    Where-Object Path -eq $application | Select-Object -First 1
-if (!$app) { $app = Start-Process -FilePath $application -WorkingDirectory $installDir -PassThru }
+$app = Start-Process -FilePath $application -WorkingDirectory $installDir -PassThru
 $download = New-TemporaryFile
 try {
     $deadline = (Get-Date).AddSeconds(60)
@@ -77,5 +71,6 @@ try {
     }
 } finally {
     Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
+    $null = $app.WaitForExit(20000)
     Remove-Item -LiteralPath $download.FullName
 }

@@ -89,20 +89,14 @@ jobs:
           $installer = Join-Path $artifacts.FullName $setupName
           Copy-Item -LiteralPath "$output/bundle/nsis/$setupName" -Destination $installer
           "ROOTLORE_INSTALLER=$installer" >> $env:GITHUB_ENV
-          "ROOTLORE_APPLICATION=$((Resolve-Path -LiteralPath "$output/rootlore-desktop.exe").Path)" >> $env:GITHUB_ENV
           "ROOTLORE_LOG=$(Join-Path $env:LOCALAPPDATA 'jp.hibachi.rootlore/logs/rootlore-desktop.log')" >> $env:GITHUB_ENV
-
-      - name: Test the updater with an ephemeral key
-        if: env.RUN_UPDATER_E2E == 'true'
-        run: |
-          ./scripts/test-windows-updater.ps1 -Installer $env:ROOTLORE_INSTALLER -Application $env:ROOTLORE_APPLICATION -LogPath $env:ROOTLORE_LOG
 
       - name: Smoke-test the installed desktop
         run: |
           # Hide the development fallback so responses must come from the installation.
           Rename-Item -LiteralPath dist -NewName dist-smoke-fallback
           try {
-            ./scripts/smoke-windows-desktop.ps1 -Installer $env:ROOTLORE_INSTALLER -AlreadyInstalled:($env:RUN_UPDATER_E2E -eq 'true') -LogPath $env:ROOTLORE_LOG
+            ./scripts/smoke-windows-desktop.ps1 -Installer $env:ROOTLORE_INSTALLER -LogPath $env:ROOTLORE_LOG
           } finally {
             Rename-Item -LiteralPath dist-smoke-fallback -NewName dist
           }
@@ -127,3 +121,7 @@ jobs:
           name: rootlore-windows-x64
           path: ${{ runner.temp }}/rootlore-windows-x64/*
           if-no-files-found: error
+
+      - name: Test the updater with an ephemeral key
+        if: env.RUN_UPDATER_E2E == 'true'
+        run: ./scripts/test-windows-updater.ps1 -Installer $env:ROOTLORE_INSTALLER -LogPath $env:ROOTLORE_LOG
