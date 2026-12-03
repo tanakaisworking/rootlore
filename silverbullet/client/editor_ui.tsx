@@ -375,6 +375,8 @@ export class MainUI {
       return () => mql.removeEventListener("change", onChange);
     }, []);
 
+    const compactActions = narrowScreen || viewState.isMobile;
+
     useEffect(() => {
       if (viewState.current) {
         // vault-web: 設定とアカウントのページ、ホームは、場所（Library/Std/Rootlore/…）でなく「設定」などにする
@@ -599,9 +601,7 @@ export class MainUI {
             }
           }}
           actionButtons={[
-            // vault-web: 上部のバーには「履歴」と「編集」だけを右端に出す（ほかのボタンは左のサイドバー。
-            // vault_web_sidebar_actions.tsx）。メニューに入れるボタンがないので、スマートフォンの
-            // 「メニュー」（featherIcons.Menu）も出さない
+            // vault-web: ノートを操作するボタンだけを上部のバーに出す
             ...visibleActionButtons(actionButtons, {
               isMobile: viewState.isMobile,
               isStandalone: viewState.isStandalone,
@@ -647,7 +647,7 @@ export class MainUI {
                       : button.command === deleteNoteCommand
                         ? t("削除", "Delete")
                         : button.description || "";
-                if (button.command) {
+                if (button.command && !compactActions) {
                   const cmd = viewState.commands.get(button.command);
                   if (cmd) {
                     const hint = keyboardHint(cmd);
@@ -664,7 +664,7 @@ export class MainUI {
                     ? profileAvatarComponent
                     : resolveButtonIcon(button.icon),
                   description,
-                  dropdown: button.dropdown,
+                  destructive: button.command === deleteNoteCommand,
                   hasPopup: isProfileButton ? true : undefined,
                   expanded: isProfileButton
                     ? menuTrigger !== undefined
@@ -726,11 +726,8 @@ export class MainUI {
           cssClass={(client.currentPageMeta()?.pageDecoration?.cssClasses ?? [])
             .join(" ")
             .replaceAll(/[^a-zA-Z0-9-_ ]/g, "")}
-          mobileMenuStyle={
-            viewState.isMobile
-              ? client.config.get<string>("mobileMenuStyle", "hamburger")
-              : undefined
-          }
+          compactActions={compactActions}
+          pagePath={viewState.current?.path}
           readOnly={
             viewState.uiOptions.forcedROMode || client.bootConfig.readOnly
           }

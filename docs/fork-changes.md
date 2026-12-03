@@ -105,6 +105,7 @@ The maintainers keep a more detailed line-by-line ledger outside the repository.
 - `client/codemirror/frontmatter.ts`, `frontmatter_folding.ts`, and `frontmatter_preview.ts`: render an available preview or the existing tag links in read-only mode and hide the YAML source. Fold controls still work in the editable editor.
 - `client/editor_ui.tsx`, `client/styles/main.scss`, and `client/styles/_vault_web_theme.scss`: keep sidebar and title spacers mounted for width transitions on desktop and slide the dock over the editor on mobile. `client/components/vault_web_sidebar_dock.tsx` keeps the closing panel inert until its transition finishes.
 - `client/styles/main.scss`: loads `vault_web_theme` last.
+- `client/components/top_bar.tsx`, `anchored_menu.tsx`, and `client/editor_ui.tsx`: group copy path and note actions in one anchored menu on phones and narrow windows. The inline editor keeps its own save and close controls.
 - `client/styles/_vault_web_theme.scss`: hides top-bar actions, the dock menu, the definition button, and the widget-bar close button; extends the sidebar and rail to the top on desktop; adds the Home, Settings, Account, share, and editor styles.
 - `client/codemirror/fenced_code.ts`, `client/styles/editor.scss`: hands `mermaid` fences to `client/codemirror/mermaid_widget.ts` (8 added lines, before the Lua and plug widgets) and styles the diagram and its error state. The source shows while the cursor is inside the fence, and on a render error.
 

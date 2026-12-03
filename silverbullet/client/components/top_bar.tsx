@@ -3,9 +3,10 @@ import { Icon, Input } from "@silverbulletmd/silverbullet/ui";
 import type { ComponentChildren, FunctionalComponent } from "preact";
 import { createPortal } from "preact/compat";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Copy, Menu, Sidebar } from "preact-feather";
+import { Copy, Menu, MoreHorizontal, Sidebar } from "preact-feather";
 import { resolveIconNode } from "../lib/icon.ts";
 import { t } from "../vault_web_i18n.ts";
+import { AnchoredMenu } from "./anchored_menu.tsx";
 
 export type ActionButton = {
   icon: FunctionalComponent<any>;
@@ -14,7 +15,7 @@ export type ActionButton = {
   callback: (el?: HTMLElement) => void;
   href?: string;
   mobile?: boolean;
-  dropdown?: boolean;
+  destructive?: boolean;
   hasPopup?: boolean;
   expanded?: boolean;
 };
@@ -193,15 +194,9 @@ function SyncProgressIndicator({
   );
 }
 
-function ActionButtons({
-  buttons,
-  mobileMenuStyle,
-}: {
-  buttons: ActionButton[];
-  mobileMenuStyle?: string;
-}) {
+function ActionButtons({ buttons }: { buttons: ActionButton[] }) {
   return (
-    <div className={`sb-actions ${mobileMenuStyle ?? ""}`}>
+    <div className="sb-actions">
       {buttons.map((actionButton) => {
         const btn = (
           <button
@@ -210,13 +205,6 @@ function ActionButtons({
               e.preventDefault();
               e.stopPropagation();
               actionButton.callback(e.currentTarget as HTMLElement);
-            }}
-            onBlur={() => {
-              if (mobileMenuStyle === "hamburger") {
-                document
-                  .querySelector("#sb-top .sb-actions.hamburger")
-                  ?.classList.remove("open");
-              }
             }}
             title={actionButton.description}
             className={actionButton.class}
@@ -236,6 +224,55 @@ function ActionButtons({
           btn
         );
       })}
+    </div>
+  );
+}
+
+function MobileNoteActions({ buttons, onCopyPath }: {
+  buttons: ActionButton[];
+  onCopyPath?: () => void;
+}) {
+  const [trigger, setTrigger] = useState<HTMLButtonElement>();
+  if (!onCopyPath && !buttons.length) return null;
+
+  const label = t("ノートの操作", "Note actions");
+  const menuId = "vw-note-actions-menu";
+  return (
+    <div className="sb-actions">
+      <button
+        type="button"
+        className="vw-note-actions-button"
+        title={label}
+        aria-label={label}
+        aria-expanded={!!trigger}
+        aria-controls={trigger ? menuId : undefined}
+        onClick={(event) => setTrigger(trigger ? undefined : event.currentTarget)}
+      >
+        <MoreHorizontal size={20} aria-hidden="true" />
+      </button>
+      {trigger && (
+        <AnchoredMenu
+          id={menuId}
+          trigger={trigger}
+          onClose={() => setTrigger(undefined)}
+          items={[
+            ...(onCopyPath ? [{
+              name: t("パスをコピー", "Copy path"),
+              run: () => {
+                trigger.focus({ preventScroll: true });
+                onCopyPath();
+              },
+            }] : []),
+            ...buttons.toSorted((a, b) => Number(!!a.destructive) - Number(!!b.destructive)).map((button) => ({
+              name: button.description,
+              run: () => {
+                trigger.focus({ preventScroll: true });
+                button.callback(trigger);
+              },
+            })),
+          ]}
+        />
+      )}
     </div>
   );
 }
@@ -329,7 +366,8 @@ export function TopBar({
   pageNamePrefix,
   pageIcon,
   cssClass,
-  mobileMenuStyle,
+  compactActions,
+  pagePath,
   readOnly,
   leftDock,
   rightDock,
@@ -355,7 +393,8 @@ export function TopBar({
   pageNamePrefix?: string;
   pageIcon?: string;
   cssClass?: string;
-  mobileMenuStyle?: string;
+  compactActions?: boolean;
+  pagePath?: string;
   readOnly: boolean;
   leftDock?: MobileDockButton;
   rightDock?: MobileDockButton;
@@ -380,7 +419,7 @@ export function TopBar({
             >
               <PageTitle pageName={pageName} onRename={onRenameTitle} />
             </span>
-            {onCopyPath && (
+            {!compactActions && onCopyPath && (
               <button
                 type="button"
                 className="vw-copy-path"
@@ -401,16 +440,8 @@ export function TopBar({
               withLabel={progressWithLabel}
             />
             {extraActions}
-            {mobileMenuStyle ? (
-              <>
-                <ActionButtons
-                  buttons={actionButtons.filter((b) => b.dropdown === false)}
-                />
-                <ActionButtons
-                  buttons={actionButtons.filter((b) => b.dropdown !== false)}
-                  mobileMenuStyle={mobileMenuStyle}
-                />
-              </>
+            {compactActions ? (
+              <MobileNoteActions key={pagePath} buttons={actionButtons} onCopyPath={onCopyPath} />
             ) : (
               <ActionButtons buttons={actionButtons} />
             )}

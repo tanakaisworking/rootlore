@@ -296,6 +296,14 @@ html[data-theme="dark"] {
   }
 }
 
+#sb-top .sb-actions .vw-note-actions-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+
 // 押して名前を変えられるタイトル（components/top_bar.tsx）。見た目はふつうのタイトルのまま、乗せたときだけ下線
 // 最初のページが開くまでの読み込み中の印（editor_ui.tsx）。起動中の印（scripts/build.mjs）と同じ見た目で、続けて出す
 .vw-boot-inline {
