@@ -1,30 +1,29 @@
+import { Compartment, EditorState } from "@codemirror/state";
 import { expect, test } from "vitest";
-import { EditorState } from "@codemirror/state";
-import { isCursorInRange, readOnlyCursorActive } from "./codemirror/util.ts";
-import { programmaticSelection } from "./codemirror/vault_web_programmatic_selection.ts";
+import { isCursorInRange, showsMarkdownSource } from "./codemirror/util.ts";
 
-// 読むだけの画面。本文の先頭は "# Title" の行（4 文字目から）
-const doc = "---\na: 1\n---\n# Title\nbody";
-const heading: [number, number] = [14, 21];
-const readOnly = () =>
-  EditorState.create({ doc, extensions: [EditorState.readOnly.of(true), readOnlyCursorActive] });
+test("Markdown stays rendered after moving the caret or selecting text in read-only mode", () => {
+  const mode = new Compartment();
+  const range: [number, number] = [0, 10];
+  const client = {
+    ui: { viewState: { uiOptions: { markdownSyntaxRendering: true } } },
+  } as Parameters<typeof showsMarkdownSource>[1];
 
-test("a cursor the app places on open does not reveal heading markup", () => {
-  const state = readOnly().update({ selection: { anchor: 14 }, annotations: programmaticSelection.of(true) }).state;
-  expect(isCursorInRange(state, heading)).toBe(false);
-});
-
-test("a cursor the reader moves still reveals the markup under it", () => {
-  const opened = readOnly().update({ selection: { anchor: 14 }, annotations: programmaticSelection.of(true) }).state;
-  const clicked = opened.update({ selection: { anchor: 16 } }).state;
-  expect(isCursorInRange(clicked, heading)).toBe(true);
-});
-
-test("a state created with the cursor already on the heading does not reveal it", () => {
-  const state = EditorState.create({
-    doc,
-    selection: { anchor: 14 },
-    extensions: [EditorState.readOnly.of(true), readOnlyCursorActive],
+  let state = EditorState.create({
+    doc: "## Heading",
+    extensions: [mode.of(EditorState.readOnly.of(true))],
   });
-  expect(isCursorInRange(state, heading)).toBe(false);
+  state = state.update({ selection: { anchor: 4 } }).state;
+  expect(isCursorInRange(state, range)).toBe(false);
+  state = state.update({ selection: { anchor: 2, head: 7 } }).state;
+  expect(isCursorInRange(state, range)).toBe(false);
+  expect(showsMarkdownSource(state, client)).toBe(false);
+
+  state = state.update({ effects: mode.reconfigure(EditorState.readOnly.of(false)) }).state;
+  expect(isCursorInRange(state, range)).toBe(true);
+  expect(showsMarkdownSource(state, client)).toBe(true);
+
+  state = state.update({ effects: mode.reconfigure(EditorState.readOnly.of(true)) }).state;
+  expect(isCursorInRange(state, range)).toBe(false);
+  expect(showsMarkdownSource(state, client)).toBe(false);
 });

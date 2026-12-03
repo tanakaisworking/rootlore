@@ -6,7 +6,8 @@ import {
   unfoldEffect,
 } from "@codemirror/language";
 import { Decoration, type EditorView, WidgetType } from "@codemirror/view";
-import { decoratorStateField, isCursorInRange, LinkWidget } from "./util.ts";
+import { decoratorStateField, isCursorInRange, isReading, LinkWidget, showsMarkdownSource } from "./util.ts";
+import { hasExactFoldedRange } from "./frontmatter_folding.ts";
 import type { Client } from "../client.ts";
 import {
   frontmatterMailtoRegex,
@@ -40,6 +41,7 @@ class FrontmatterMarkerWidget extends WidgetType {
     const toggleFold = (event: Event) => {
       event.preventDefault();
       event.stopPropagation();
+      if (view.state.readOnly) return;
       view.dispatch({
         effects: (this.folded ? unfoldEffect : foldEffect).of({
           from: this.from,
@@ -68,21 +70,6 @@ class FrontmatterMarkerWidget extends WidgetType {
   }
 }
 
-function hasExactFoldedRange(
-  state: EditorState,
-  from: number,
-  to: number,
-): boolean {
-  const folded = foldedRanges(state).iter();
-  while (folded.value) {
-    if (folded.from === from && folded.to === to) {
-      return true;
-    }
-    folded.next();
-  }
-  return false;
-}
-
 export function shouldRenderFrontmatterLivePreview({
   state,
   client,
@@ -95,13 +82,14 @@ export function shouldRenderFrontmatterLivePreview({
   to: number;
 }): boolean {
   return (
-    !client.ui.viewState.uiOptions.markdownSyntaxRendering &&
+    !showsMarkdownSource(state, client) &&
     !isCursorInRange(state, [from, to])
   );
 }
 
 export function frontmatterPlugin(client: Client) {
   return decoratorStateField((state: EditorState) => {
+    if (isReading(state)) return Decoration.none;
     const widgets: any[] = [];
     const foldRanges = foldedRanges(state);
     const shortWikiLinks = client.config.get("shortWikiLinks", true);

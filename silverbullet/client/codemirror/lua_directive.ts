@@ -5,6 +5,7 @@ import {
   decoratorStateField,
   hideBlockSource,
   isCursorInRange,
+  showsMarkdownSource,
   widgetRenderMode,
 } from "./util.ts";
 import type { Client } from "../client.ts";
@@ -62,7 +63,7 @@ export function luaDirectivePlugin(client: Client) {
         }
 
         const hideSource = () => {
-          if (client.ui.viewState.uiOptions.markdownSyntaxRendering) return;
+          if (showsMarkdownSource(state, client)) return;
           hideBlockSource(widgets, state, node.from, node.to, "start");
         };
 

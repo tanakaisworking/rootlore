@@ -1,6 +1,6 @@
 import { redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { language, syntaxTree } from "@codemirror/language";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import {
   EditorView,
   keymap,
@@ -45,6 +45,9 @@ const {
 const inlineContent = await import("./inline_content.ts");
 const pageLint = await import("./lint.ts");
 const pageWidgets = await import("./top_bottom_panels.ts");
+const { cleanModePlugins } = await import("./clean.ts");
+const { inlineEditingPresentation } = await import("./util.ts");
+const { buildExtendedMarkdownLanguage } = await import("../markdown_parser/parser.ts");
 
 function clientStub(): Client {
   return {
@@ -99,6 +102,40 @@ test("page mode retains Markdown parsing and wrapping", () => {
   expect(buildPageExtensions(client, "Example")).toContain(
     EditorView.lineWrapping,
   );
+});
+
+test("source-mode preference applies during editing and saving, and preview returns on Done", () => {
+  const mode = new Compartment();
+  let state = EditorState.create({
+    doc: "## Heading",
+    selection: { anchor: 4 },
+    extensions: [
+      buildExtendedMarkdownLanguage(),
+      mode.of(EditorState.readOnly.of(true)),
+      cleanModePlugins(clientStub(), true),
+    ],
+  });
+  const headingMarkHidden = () => state.facet(EditorView.decorations).some((source) => {
+    if (typeof source === "function") return false;
+    let found = false;
+    source.between(0, 3, (from, to) => {
+      if (from === 0 && to === 3) found = true;
+    });
+    return found;
+  });
+  expect(headingMarkHidden()).toBe(true);
+
+  state = state.update({ effects: mode.reconfigure(inlineEditingPresentation.of(true)) }).state;
+  expect(headingMarkHidden()).toBe(false);
+
+  state = state.update({ effects: mode.reconfigure([
+    inlineEditingPresentation.of(true),
+    EditorState.readOnly.of(true),
+  ]) }).state;
+  expect(headingMarkHidden()).toBe(false);
+
+  state = state.update({ effects: mode.reconfigure(EditorState.readOnly.of(true)) }).state;
+  expect(headingMarkHidden()).toBe(true);
 });
 
 test("text mode installs Rust without accessing page completion or widgets", async () => {

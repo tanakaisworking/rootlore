@@ -363,13 +363,20 @@ html[data-theme="dark"] {
   }
 }
 
-html[data-markdown-syntax-rendering="on"] {
+html[data-markdown-syntax-rendering="on"] #sb-main .cm-editor:is(
+  [data-vw-inline-editing="true"],
+  :has(.cm-content[contenteditable="true"])
+) {
   --editor-meta-color: unset;
   --editor-directive-mark-color: unset;
 
-  #sb-main .cm-editor .sb-lua-directive-block:not(.sb-lua-top-widget):not(.sb-lua-bottom-widget):not(.sb-inline-content) {
+  .sb-lua-directive-block:not(.sb-lua-top-widget):not(.sb-lua-bottom-widget):not(.sb-inline-content) {
     margin-top: 0.5em;
   }
+}
+
+#sb-main .cm-editor:not([data-vw-inline-editing]):has(.cm-content[contenteditable="false"]) .cm-frontmatterFoldStatus {
+  display: none;
 }
 
 .sb-admonition[admonition="note" i] {
