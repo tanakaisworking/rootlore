@@ -32,7 +32,7 @@ struct Asset {
 
 pub fn run() -> Result<(), String> {
     let exe = std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("自分の場所が分かりません: {e}"))?;
-    if exe.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS")) {
+    if cfg!(windows) || exe.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS")) {
         return Err("この rootlore は Rootlore アプリに入っているものです。アプリを更新すると新しくなります。".into());
     }
     // 配布情報の場所を差し替える（配布前の確認用）。中身は同じ鍵の署名で確かめるので、差し替えても署名のないものは入らない
@@ -110,10 +110,15 @@ fn verify(pubkey: &str, data: &[u8], signature: &str, file: &str) -> Result<(), 
 /// 同じフォルダに書き、取ってきた版が配布情報の版を名乗るか確かめてから置き換える
 /// （配布情報だけ書き換えて、署名済みの古い版に戻させない）。途中で失敗しても、今の rootlore は残る
 fn replace(exe: &Path, data: &[u8], version: &str) -> Result<(), String> {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let staged = exe.with_file_name(format!(".rootlore-update-{}", std::process::id()));
     let result = fs::write(&staged, data)
-        .and_then(|_| fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)))
+        .and_then(|_| {
+            #[cfg(unix)]
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+            Ok(())
+        })
         .map_err(|e| format!("{} を入れ替えられません: {e}", exe.display()))
         .and_then(|_| {
             let out = std::process::Command::new(&staged).arg("--version").output().map_err(|e| format!("新しい版を起動できません: {e}"))?;
@@ -159,7 +164,8 @@ mod tests {
         // 配布の作業（.github/workflows/release-cli.yml）が作る名前と合わせる
         let workflow = include_str!("../../.github/workflows/release-cli.yml");
         for name in ["macos-aarch64", "linux-x86_64", "linux-aarch64", "linux-x86_64-musl", "linux-aarch64-musl"] {
-            assert!(workflow.contains(&format!("platform: {name}\n")), "{name}");
+            let entry = format!("platform: {name}");
+            assert!(workflow.lines().any(|line| line.trim() == entry), "{name}");
         }
     }
 

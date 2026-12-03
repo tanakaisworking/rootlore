@@ -20,10 +20,20 @@ base64 = "0.22"
 tiny_http = "0.12"
 # ローカルサーバー（同梱した画面を 127.0.0.1 で配り、GitHub への中継もする）
 ureq = { version = "2", features = ["json"] }
-# トークンを macOS の Keychain に置く（画面の JavaScript には渡さない）
-keyring = { version = "3", features = ["apple-native"] }
 # 同梱したファイルの種類（Content-Type）を決める
 mime_guess = "2"
+
+[target.'cfg(not(windows))'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+] }
 
 # panic は止めずに受け止める（src/guard.rs）。"abort" にすると受け止められずアプリごと落ちるので変えない
 [profile.release]

@@ -1,13 +1,13 @@
 // Rootlore のデスクトップ版: 繋ぎ先の記憶。
 //
 // 選んだ繋ぎ方（GitHub App か、トークン直か）と、リポジトリを残す。
-// トークンそのものは macOS の Keychain に置く（画面の JavaScript にも、設定ファイルにも書かない）。
+// トークンそのものは OS の資格情報ストアに置く（画面の JavaScript にも、設定ファイルにも書かない）。
 //
 // - GitHub App 方式: うちのサーバー（rootlore.app）が発行したトークン。失効したら更新する
 // - トークン直方式: ユーザーが作った Personal Access Token。アプリが直接 GitHub を叩く
 //
-// 環境変数 ROOTLORE_GITHUB_TOKEN があれば、トークン直方式でそのトークンを使い、Keychain には一切触らない
-// （読まない・書かない・消さない。確認の画面も出ない）。開発ビルドや自動の確認で、Keychain の許可に頼らずに動かすため。
+// 環境変数 ROOTLORE_GITHUB_TOKEN があれば、トークン直方式でそのトークンを使い、資格情報ストアには一切触らない
+// （読まない・書かない・消さない。確認の画面も出ない）。開発ビルドや自動の確認で、資格情報ストアの許可に頼らずに動かすため。
 
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,7 @@ const SERVICE: &str = "jp.hibachi.rootlore";
 const ACCOUNT: &str = "github-token";
 /// GitHub App 方式のログイン（うちのサーバーのセッションの Cookie）。開き直しや更新でつなぎ直さなくて済むように残す
 const SESSION_ACCOUNT: &str = "app-session";
-/// Keychain の代わりに使うトークンの環境変数
+/// 資格情報ストアの代わりに使うトークンの環境変数
 pub const TOKEN_ENV: &str = "ROOTLORE_GITHUB_TOKEN";
 
 /// 環境変数のトークン。空なら無いのと同じ
@@ -27,32 +27,53 @@ fn token_from(value: Option<String>) -> Option<String> {
     value.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-/// Keychain の項目。Keychain に触るのは必ずここを通す。
+/// 資格情報ストアの項目。資格情報ストアに触るのは必ずここを通す。
 /// 環境変数のトークンがあるときは Ok(None)（項目を作らず、読む・書く・消すのどれもしない）
-fn keychain_entry(account: &str) -> Result<Option<keyring::Entry>, String> {
+fn credential_entry(account: &str) -> Result<Option<keyring::Entry>, String> {
     if env_token().is_some() {
         return Ok(None);
     }
     keyring::Entry::new(SERVICE, account).map(Some).map_err(|e| e.to_string())
 }
 
-/// GitHub App 方式のセッションを Keychain から読む
-pub fn read_session() -> Option<String> {
-    let entry = keychain_entry(SESSION_ACCOUNT).ok()??;
-    entry.get_password().ok().filter(|c| c.starts_with("vw_session="))
+// Windows Credential Manager limits each blob to 2560 bytes. UTF-8 avoids doubling the
+// size of the ASCII session cookie. macOS keeps its existing credential representation.
+fn read_credential(entry: &keyring::Entry) -> Option<String> {
+    #[cfg(windows)]
+    {
+        String::from_utf8(entry.get_secret().ok()?).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        entry.get_password().ok()
+    }
 }
 
-/// GitHub App 方式のセッションを Keychain に置く（ログインしたときと、更新したとき）
+fn write_credential(entry: &keyring::Entry, value: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let result = entry.set_secret(value.as_bytes());
+    #[cfg(not(windows))]
+    let result = entry.set_password(value);
+    result.map_err(|e| e.to_string())
+}
+
+/// GitHub App 方式のセッションを資格情報ストアから読む
+pub fn read_session() -> Option<String> {
+    let entry = credential_entry(SESSION_ACCOUNT).ok()??;
+    read_credential(&entry).filter(|c| c.starts_with("vw_session="))
+}
+
+/// GitHub App 方式のセッションを資格情報ストアに置く（ログインしたときと、更新したとき）
 pub fn write_session(cookie: &str) -> Result<(), String> {
-    let Some(entry) = keychain_entry(SESSION_ACCOUNT)? else {
+    let Some(entry) = credential_entry(SESSION_ACCOUNT)? else {
         return Ok(());
     };
-    entry.set_password(cookie).map_err(|e| e.to_string())
+    write_credential(&entry, cookie)
 }
 
 /// GitHub App 方式のセッションを消す（トークンでつなぎ直したとき）
 pub fn clear_session() {
-    if let Ok(Some(entry)) = keychain_entry(SESSION_ACCOUNT) {
+    if let Ok(Some(entry)) = credential_entry(SESSION_ACCOUNT) {
         let _ = entry.delete_credential();
     }
 }
@@ -101,26 +122,26 @@ pub fn save(dir: &std::path::Path, connection: &Connection) -> Result<(), String
     std::fs::write(settings_path(dir), text).map_err(|e| e.to_string())
 }
 
-/// トークンを読む（環境変数にあればそれ、無ければ Keychain から）
+/// トークンを読む（環境変数にあればそれ、無ければ資格情報ストアから）
 pub fn read_token() -> Option<String> {
     if let Some(token) = env_token() {
         return Some(token);
     }
-    let entry = keychain_entry(ACCOUNT).ok()??;
-    entry.get_password().ok().filter(|t| !t.is_empty())
+    let entry = credential_entry(ACCOUNT).ok()??;
+    read_credential(&entry).filter(|t| !t.is_empty())
 }
 
-/// トークンを Keychain に置く（環境変数のトークンがあるときは置かない。次に開いたときも環境変数のトークンを使う）
+/// トークンを資格情報ストアに置く（環境変数のトークンがあるときは置かない。次に開いたときも環境変数のトークンを使う）
 pub fn write_token(token: &str) -> Result<(), String> {
-    let Some(entry) = keychain_entry(ACCOUNT)? else {
+    let Some(entry) = credential_entry(ACCOUNT)? else {
         return Ok(());
     };
-    entry.set_password(token).map_err(|e| e.to_string())
+    write_credential(&entry, token)
 }
 
 /// トークンを消す（繋ぎ直すとき、ログアウトするとき）
 pub fn clear_token() -> Result<(), String> {
-    let Some(entry) = keychain_entry(ACCOUNT)? else {
+    let Some(entry) = credential_entry(ACCOUNT)? else {
         return Ok(());
     };
     match entry.delete_credential() {
@@ -161,13 +182,13 @@ mod tests {
         assert_eq!(token_from(Some(" ghp_x \n".into())), Some("ghp_x".into()));
     }
 
-    /// 環境変数のトークンがあれば、Keychain の項目を作らず、読む・書く・消すがどれも Keychain に届かない。
-    /// 環境変数を書き換えるのはこのテストだけ（ほかのテストは Keychain と環境変数を使わない）
+    /// 環境変数のトークンがあれば、資格情報ストアの項目を作らず、読む・書く・消すがどれも資格情報ストアに届かない。
+    /// 環境変数を書き換えるのはこのテストだけ（ほかのテストは資格情報ストアと環境変数を使わない）
     #[test]
-    fn env_token_keeps_keychain_untouched() {
+    fn env_token_skips_credential_store() {
         std::env::set_var(TOKEN_ENV, " ghp_from_env_for_test ");
-        assert!(matches!(keychain_entry(ACCOUNT), Ok(None)));
-        assert!(matches!(keychain_entry(SESSION_ACCOUNT), Ok(None)));
+        assert!(matches!(credential_entry(ACCOUNT), Ok(None)));
+        assert!(matches!(credential_entry(SESSION_ACCOUNT), Ok(None)));
         assert_eq!(read_token().as_deref(), Some("ghp_from_env_for_test"));
         assert_eq!(read_session(), None);
         assert_eq!(write_token("ghp_other"), Ok(()));
@@ -175,6 +196,21 @@ mod tests {
         assert_eq!(clear_token(), Ok(()));
         clear_session();
         std::env::remove_var(TOKEN_ENV);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_keeps_session_after_reopening_the_credential() {
+        let account = format!("rootlore-test-{}", uuid::Uuid::new_v4());
+        let session = format!("vw_session={}", "x".repeat(1800));
+        {
+            let entry = keyring::Entry::new(SERVICE, &account).unwrap();
+            write_credential(&entry, &session).unwrap();
+        }
+        let entry = keyring::Entry::new(SERVICE, &account).unwrap();
+        let saved = read_credential(&entry);
+        entry.delete_credential().unwrap();
+        assert_eq!(saved.as_deref(), Some(session.as_str()));
     }
 
     #[test]
