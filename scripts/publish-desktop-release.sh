@@ -8,7 +8,7 @@ notes=${3:?$usage}
 repo=tanakaisworking/rootlore
 commit=$(git rev-parse HEAD)
 git fetch origin main
-if ! git merge-base --is-ancestor "$commit" FETCH_HEAD || ! git diff --quiet HEAD -- desktop scripts silverbullet; then
+if ! git merge-base --is-ancestor "$commit" FETCH_HEAD || [[ -n $(git status --porcelain --untracked-files=no) ]]; then
   echo 'Use a clean checkout of the approved commit from main.' >&2
   exit 1
 fi

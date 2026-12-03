@@ -233,31 +233,38 @@ fn start_browser_login(app: &tauri::AppHandle) {
     drop(attempt);
 
     log(r#"{"stage":"browser-login"}"#);
-    if let Err(e) = app.opener().open_url(url, None::<&str>) {
-        log(&format!(r#"{{"stage":"browser-login-error","error":{:?}}}"#, e.to_string()));
-        let mut attempt = crate::guard::lock(&pending.0);
-        if matches!(attempt.as_ref(), Some(LoginAttempt::Waiting { state: expected, .. }) if *expected == state) {
-            *attempt = None;
+    let opened = match app.opener().open_url(url, None::<&str>) {
+        Ok(()) => true,
+        Err(e) => {
+            log(&format!(r#"{{"stage":"browser-login-error","error":{:?}}}"#, e.to_string()));
+            false
         }
-        return;
-    }
+    };
     // 表示はナビゲーションのコールバックを抜けてから。先に認証が進んでいたら表示しない。
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let ui = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             let pending = ui.state::<PendingLogin>();
-            let waiting = matches!(
-                crate::guard::lock(&pending.0).as_ref(),
+            let mut attempt = crate::guard::lock(&pending.0);
+            if !matches!(
+                attempt.as_ref(),
                 Some(LoginAttempt::Waiting { state: expected, .. }) if *expected == state
-            );
-            if waiting {
+            ) {
+                return;
+            }
+            if opened {
+                drop(attempt);
                 show_status(
                     &ui,
                     ("ブラウザでログインしてください。", "ログインが済むと、このアプリに戻ります。"),
                     ("Sign in in your browser.", "When you finish, you'll come back to this app."),
                     false,
                 );
+            } else {
+                *attempt = None;
+                drop(attempt);
+                show_login_failed(&ui);
             }
         });
     });
@@ -436,7 +443,13 @@ fn open_page_link(app: &tauri::AppHandle, parsed: page_link::Parsed) {
     let handle = app.clone();
     let message = if menu::language(app) == "ja" { ja } else { en };
     let queued = app.run_on_main_thread(move || {
-        if window.ns_window().is_err() {
+        #[cfg(target_os = "macos")]
+        let has_parent = window.ns_window().is_ok();
+        #[cfg(windows)]
+        let has_parent = window.hwnd().is_ok();
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let has_parent = true;
+        if !has_parent {
             log(r#"{"stage":"page-link-dialog-no-parent"}"#);
             handle.state::<PageLinkDialog>().end();
             return;

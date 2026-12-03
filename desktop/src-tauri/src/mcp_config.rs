@@ -12,19 +12,25 @@ pub fn prepare(app: &tauri::AppHandle) -> Result<String, Box<dyn std::error::Err
     #[cfg(not(windows))]
     let dir = app.path().app_data_dir()?;
 
-    fs::create_dir_all(&dir)?;
     let path = dir.join("mcp.json");
-    let token = fs::read_to_string(&path)
+    let saved = fs::read_to_string(&path)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|v| v.pointer("/headers/Authorization")?.as_str()?.strip_prefix("Bearer ").map(str::to_owned))
-        .filter(|t| t.len() >= 32 && t.chars().all(|c| c.is_ascii_alphanumeric()))
-        .unwrap_or_else(|| crate::random_state() + &crate::random_state());
+        .filter(|t| t.len() >= 32 && t.chars().all(|c| c.is_ascii_alphanumeric()));
+    let token = saved.clone().unwrap_or_else(|| crate::random_state() + &crate::random_state());
     let body = serde_json::json!({
         "url": format!("http://127.0.0.1:{}/mcp", crate::mcp::PORT),
         "headers": { "Authorization": format!("Bearer {token}") }
     });
-    write_private(&path, &serde_json::to_vec_pretty(&body)?)?;
+    let body = serde_json::to_vec_pretty(&body)?;
+    if let Err(error) = fs::create_dir_all(&dir).and_then(|_| write_private(&path, &body)) {
+        // macOS already has a usable config if it provided the saved token.
+        if cfg!(windows) || saved.is_none() {
+            return Err(error.into());
+        }
+        crate::log(&serde_json::json!({ "stage": "mcp-config-error", "error": error.to_string() }).to_string());
+    }
     crate::log(&serde_json::json!({ "stage": "mcp-ready", "config": path.display().to_string() }).to_string());
     Ok(token)
 }
