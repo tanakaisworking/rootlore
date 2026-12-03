@@ -109,6 +109,7 @@ The maintainers keep a more detailed line-by-line ledger outside the repository.
 ### Build and platform pages
 
 - `client/html/index.html`, `build/build_client.ts`, `scripts/build.mjs`: add the Open Graph image (1200×630), `twitter:card`, and translated metadata.
+- `client/html/index.html`: applies Rootlore's saved appearance before the editor boots and follows the editor's theme in the browser theme-color hint. `scripts/build.mjs` uses a dark installed-PWA fallback for splash screens and system bars.
 - `libraries/Library/Std/Rootlore/Demo/ja/はじめに.md`, `.../en/Getting started.md`: the demo shown before signing in now includes one Mermaid diagram (Japanese and English).
 - `silverbullet/package.json`: adds Mermaid (pinned). The client imports it as a lazy chunk from the app's own origin, under the existing CSP; the Service Worker precaches the split chunks for offline use.
 - `worker/index.ts`: provides `/.config`, `/.ping`, `/.logout`, `/.auth/profile`, `/.auth/avatar`, and pre-Service-Worker `/.fs/Library/Std/*`; disables space styles and plugs.
