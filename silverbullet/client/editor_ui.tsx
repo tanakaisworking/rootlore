@@ -40,8 +40,8 @@ import {
   rememberLeftView,
   leftViewToOpen,
   SidebarRail,
-  SidebarRailSpacer,
 } from "./components/vault_web_sidebar_rail.tsx";
+import { SidebarDock } from "./components/vault_web_sidebar_dock.tsx";
 import {
   VaultWebPageView,
   vaultWebPageFor,
@@ -451,9 +451,10 @@ export class MainUI {
     // sidebar panel does, falling back to that panel's mode when no dock is
     // open so nothing changes for a plug that has one.
     const sidebarSpacer = (slot: "lhs" | "rhs") => {
-      const mode = navSlots[slot]?.mode ?? viewState.panels[slot].mode;
-      if (!mode) {
-        return false;
+      const dockMode = navSlots[slot]?.mode;
+      const plugMode = viewState.panels[slot].mode;
+      if (!dockMode && plugMode) {
+        return <div className="panel" style={{ flex: plugMode }} />;
       }
       // The navigator's spacer deliberately doesn't carry the classic "panel"
       // class: space styles that target `#sb-top .panel` (a common hack to
@@ -461,8 +462,9 @@ export class MainUI {
       // alignment this spacer exists for.
       return (
         <div
-          className={navSlots[slot] ? "sb-nav-spacer" : "panel"}
-          style={{ flex: mode }}
+          className={`sb-nav-spacer vw-sidebar-size vw-sidebar-size-${slot}`}
+          data-rail={slot === "lhs" && showLeftRail ? "true" : undefined}
+          style={{ flex: dockMode }}
         />
       );
     };
@@ -713,7 +715,7 @@ export class MainUI {
             ? () => void client.runCommandByName(renameNoteCommand).catch((e) => client.reportError(e, "rename note"))
             : undefined}
           rhs={sidebarSpacer("rhs")}
-          lhs={sidebarSpacer("lhs") || (showLeftRail && <SidebarRailSpacer />)}
+          lhs={sidebarSpacer("lhs")}
           // vault-web: スマートフォンの「☰」は、閉じたあとも左のサイドバーを開けるようにする
           leftDock={mobileDockButton("lhs", leftViewToOpen(leftDockTarget))}
           rightDock={mobileDockButton("rhs", rightDockTarget)}
@@ -742,10 +744,12 @@ export class MainUI {
           />
         )}
         <div id="sb-main">
-          {showLeftRail && (
-            <SidebarRail dockTarget={leftDockTarget} client={client} />
-          )}
-          <NavigatorDock slot="lhs" state={navSlots.lhs} client={client} />
+          <SidebarDock
+            slot="lhs"
+            state={navSlots.lhs}
+            client={client}
+            rail={showLeftRail && <SidebarRail dockTarget={leftDockTarget} client={client} />}
+          />
           {viewState.panels.lhs.mode !== undefined && (
             <Panel config={viewState.panels.lhs} editor={client} slot="lhs" />
           )}
@@ -772,7 +776,7 @@ export class MainUI {
           {viewState.panels.rhs.mode !== undefined && (
             <Panel config={viewState.panels.rhs} editor={client} slot="rhs" />
           )}
-          <NavigatorDock slot="rhs" state={navSlots.rhs} client={client} />
+          <SidebarDock slot="rhs" state={navSlots.rhs} client={client} />
         </div>
         <NavigatorModal state={navSlots.modal} client={client} />
         <RevisionPreviewModal />

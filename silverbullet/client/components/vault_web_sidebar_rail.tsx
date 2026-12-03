@@ -45,8 +45,3 @@ export function SidebarRail({
     </div>
   );
 }
-
-/** 上部のバーで、帯と同じ幅をあけてタイトルの位置をそろえる */
-export function SidebarRailSpacer() {
-  return <div className="vw-sidebar-rail-spacer" />;
-}
