@@ -164,7 +164,8 @@ mod tests {
         // 配布の作業（.github/workflows/release-cli.yml）が作る名前と合わせる
         let workflow = include_str!("../../.github/workflows/release-cli.yml");
         for name in ["macos-aarch64", "linux-x86_64", "linux-aarch64", "linux-x86_64-musl", "linux-aarch64-musl"] {
-            assert!(workflow.contains(&format!("platform: {name}\n")), "{name}");
+            let entry = format!("platform: {name}");
+            assert!(workflow.lines().any(|line| line.trim() == entry), "{name}");
         }
     }
 
