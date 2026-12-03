@@ -76,6 +76,10 @@ async fn fetch_in_background(app: AppHandle) {
 pub fn install_pending(app: &AppHandle) {
     let Some(state) = app.try_state::<Pending>() else { return };
     let Some((update, bytes)) = state.0.lock().ok().and_then(|mut p| p.take()) else { return };
+    // RunEvent::Exit runs on the event-loop thread, including the updater's cleanup hook.
+    // NSIS normally relaunches the app, but closing Rootlore should leave it closed.
+    #[cfg(windows)]
+    let update = update.restart_after_install(false);
     match update.install(&bytes) {
         Ok(()) => log("update-installed-on-exit", serde_json::json!({ "version": update.version })),
         Err(error) => log("update-error", serde_json::json!({ "error": error.to_string() })),

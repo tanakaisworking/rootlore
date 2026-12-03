@@ -1,13 +1,17 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 // Rootlore のデスクトップ版: 公開中の Rootlore を窓で開く。
 // ログインは、ふだんのブラウザで行い（そこで GitHub にログイン済みなら操作はほぼ要らない）、
 // 使い捨ての番号を rootlore:// のリンクでアプリに戻して、アプリの中のログイン状態にする（worker/auth.ts の /.auth/desktop）。
 // 番号だけ漏れても使えないよう、PKCE（verifier と challenge）を添える
+#[cfg(target_os = "macos")]
 mod cli_link;
 mod direct_write;
 mod error_report;
 mod guard;
 mod local;
 mod mcp;
+mod mcp_config;
 mod menu;
 mod page_link;
 mod store;
@@ -34,7 +38,53 @@ const REOPEN_AFTER: Duration = Duration::from_secs(120);
 
 /// ブラウザで始めたログイン（合言葉 state、PKCE の verifier、始めた時刻）。戻ってきたリンクの state が同じときだけ受け付ける
 #[derive(Default)]
-struct PendingLogin(Mutex<Option<(String, String, Instant)>>);
+struct PendingLogin(Mutex<Option<LoginAttempt>>);
+
+enum LoginAttempt {
+    Waiting {
+        state: String,
+        verifier: String,
+        started: Instant,
+    },
+    Redeeming,
+}
+
+impl PendingLogin {
+    fn claim(&self, url: &Url) -> Option<(String, String)> {
+        if url.scheme() != "rootlore"
+            || url.host_str() != Some("auth")
+            || !matches!(url.path(), "" | "/")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+            || url.fragment().is_some()
+        {
+            return None;
+        }
+
+        let (mut code, mut state) = (None, None);
+        for (key, value) in url.query_pairs() {
+            match key.as_ref() {
+                "code" if code.is_none() => code = Some(value),
+                "state" if state.is_none() => state = Some(value),
+                _ => return None,
+            }
+        }
+        let (code, state) = (code?, state?);
+        // Match the Worker contract before consuming the pending verifier.
+        if !(16..=64).contains(&code.len()) || !code.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let mut attempt = crate::guard::lock(&self.0);
+        if !matches!(attempt.as_ref(), Some(LoginAttempt::Waiting { state: expected, .. }) if expected == state.as_ref()) {
+            return None;
+        }
+        let Some(LoginAttempt::Waiting { verifier, .. }) = attempt.replace(LoginAttempt::Redeeming) else {
+            return None;
+        };
+        Some((code.into_owned(), verifier))
+    }
+}
 
 /// 拒否したリンクの案内は、同時に1枚だけ。窓に付けたネイティブダイアログを閉じるまで次の案内を出さない
 #[derive(Default)]
@@ -113,12 +163,31 @@ const PROBE: &str = r#"
 })();
 "#;
 
+#[cfg(windows)]
+static LOG_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+fn init_log(app: &tauri::AppHandle) {
+    match app.path().app_log_dir().and_then(|dir| {
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }) {
+        Ok(dir) => { let _ = LOG_PATH.set(dir.join("rootlore-desktop.log")); }
+        Err(error) => eprintln!("log-directory-error: {error}"),
+    }
+}
+
 pub(crate) fn log(msg: &str) {
     // テストは、使っているアプリのログ（~/Library/Logs）に書かない
     if cfg!(test) {
         return;
     }
-    let path = format!("{}/Library/Logs/rootlore-desktop.log", std::env::var("HOME").unwrap_or_default());
+    #[cfg(windows)]
+    let Some(path) = LOG_PATH.get() else { return };
+    #[cfg(not(windows))]
+    let Some(home) = std::env::var_os("HOME") else { return };
+    #[cfg(not(windows))]
+    let path = std::path::PathBuf::from(home).join("Library/Logs/rootlore-desktop.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{}", msg);
     }
@@ -130,6 +199,7 @@ fn report(msg: String) {
 }
 
 /// 同梱した CLI を ~/.local/bin/rootlore に張る（cli_link.rs）。失敗してもアプリは止めない
+#[cfg(target_os = "macos")]
 fn link_cli() {
     let (Some(cli), Some(home)) = (cli_link::bundled_cli(), std::env::var_os("HOME")) else {
         return;
@@ -146,64 +216,50 @@ fn random_state() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// MCP の鍵。一度作ったら mcp.json に残して使い続ける（AI に登録した鍵が、起動し直しても使えるように）
-fn mcp_token(app: &tauri::AppHandle) -> String {
-    let saved = app
-        .path()
-        .app_data_dir()
-        .ok()
-        .and_then(|dir| std::fs::read_to_string(dir.join("mcp.json")).ok())
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|v| v.pointer("/headers/Authorization")?.as_str().map(str::to_string))
-        .and_then(|h| h.strip_prefix("Bearer ").map(str::to_string))
-        .filter(|t| t.len() >= 32 && t.chars().all(|c| c.is_ascii_alphanumeric()));
-    saved.unwrap_or_else(|| random_state() + &random_state())
-}
-
-/// MCP の鍵と入口を、AI の設定に貼れる形で書き出す（本人だけが読める）
-fn write_mcp_config(app: &tauri::AppHandle, token: &str) {
-    let Ok(dir) = app.path().app_data_dir() else { return };
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("mcp.json");
-    let body = serde_json::json!({
-        "url": format!("http://127.0.0.1:{}/mcp", mcp::PORT),
-        "headers": { "Authorization": format!("Bearer {token}") }
-    });
-    if std::fs::write(&path, serde_json::to_string_pretty(&body).unwrap()).is_ok() {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        log(&format!(r#"{{"stage":"mcp-ready","config":{:?}}}"#, path.display().to_string()));
-    }
-}
-
 /// ふだんのブラウザで「アプリでログイン」を開く
 fn start_browser_login(app: &tauri::AppHandle) {
     let pending = app.state::<PendingLogin>();
-    let mut guard = crate::guard::lock(&pending.0);
-    if let Some((_, _, at)) = guard.as_ref() {
-        if at.elapsed() < REOPEN_AFTER {
-            return;
-        }
+    let mut attempt = crate::guard::lock(&pending.0);
+    match attempt.as_ref() {
+        Some(LoginAttempt::Redeeming) => return,
+        Some(LoginAttempt::Waiting { started, .. }) if started.elapsed() < REOPEN_AFTER => return,
+        _ => {}
     }
     let state = random_state();
     let verifier = random_state() + &random_state();
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let url = format!("{BASE}/.auth/desktop?state={state}&challenge={challenge}");
-    *guard = Some((state, verifier, Instant::now()));
-    drop(guard);
+    *attempt = Some(LoginAttempt::Waiting { state: state.clone(), verifier, started: Instant::now() });
+    drop(attempt);
+
     log(r#"{"stage":"browser-login"}"#);
     if let Err(e) = app.opener().open_url(url, None::<&str>) {
         log(&format!(r#"{{"stage":"browser-login-error","error":{:?}}}"#, e.to_string()));
+        let mut attempt = crate::guard::lock(&pending.0);
+        if matches!(attempt.as_ref(), Some(LoginAttempt::Waiting { state: expected, .. }) if *expected == state) {
+            *attempt = None;
+        }
+        return;
     }
-    // 窓には、ブラウザでログインするよう案内を出す
+    // 表示はナビゲーションのコールバックを抜けてから。先に認証が進んでいたら表示しない。
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        show_status(
-            &handle,
-            ("ブラウザでログインしてください。", "ログインが済むと、このアプリに戻ります。"),
-            ("Sign in in your browser.", "When you finish, you'll come back to this app."),
-            false,
-        );
+        let ui = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let pending = ui.state::<PendingLogin>();
+            let waiting = matches!(
+                crate::guard::lock(&pending.0).as_ref(),
+                Some(LoginAttempt::Waiting { state: expected, .. }) if *expected == state
+            );
+            if waiting {
+                show_status(
+                    &ui,
+                    ("ブラウザでログインしてください。", "ログインが済むと、このアプリに戻ります。"),
+                    ("Sign in in your browser.", "When you finish, you'll come back to this app."),
+                    false,
+                );
+            }
+        });
     });
 }
 
@@ -232,32 +288,52 @@ fn html_text(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// rootlore://auth?code=…&state=… でアプリに戻ってきたとき。
-///
-/// 番号の引き換えは、ここ（Rust）で行う。窓の中の画面は手元のサーバーのもので、
-/// うちのサーバーの Cookie を持てないため。受け取った Cookie はアプリの中に置き、
-/// 中継（local.rs の App モード）で使う。画面の JavaScript には渡さない
-fn handle_deep_link(app: &tauri::AppHandle, url: &Url) {
-    if url.scheme() != "rootlore" || url.host_str() != Some("auth") {
-        return;
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
     }
-    let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-    let (Some(code), Some(state)) = (query.get("code"), query.get("state")) else { return };
-    let pending = app.state::<PendingLogin>();
-    let expected = crate::guard::lock(&pending.0).take();
-    let verifier = match expected {
-        Some((s, verifier, _)) if &s == state => verifier,
-        _ => {
-            log(r#"{"stage":"deep-link-rejected"}"#);
-            return;
-        }
-    };
-    // 番号は英数字だけ（Worker の形）
-    if !code.chars().all(|c| c.is_ascii_alphanumeric()) || code.len() > 64 {
-        return;
-    }
-    log(r#"{"stage":"deep-link-ok"}"#);
+}
 
+fn dispatch_deep_link(app: &tauri::AppHandle, url: Url) {
+    let parsed = page_link::parse(&url);
+    if parsed != page_link::Parsed::Other {
+        guard::run("page-link", || open_page_link(app, parsed));
+        return;
+    }
+    if url.scheme() != "rootlore" || url.host_str() != Some("auth") || app.get_webview_window("main").is_none() {
+        return;
+    }
+    let pending = app.state::<PendingLogin>();
+    let Some((code, verifier)) = pending.claim(&url) else {
+        log(r#"{"stage":"deep-link-rejected"}"#);
+        return;
+    };
+
+    log(r#"{"stage":"deep-link-ok"}"#);
+    guard::run("deep-link-status", || {
+        focus_main_window(app);
+        show_status(
+            app,
+            ("ログインしています…", "ノートを開く準備をしています。"),
+            ("Signing in…", "Getting your notes ready."),
+            true,
+        );
+    });
+    // Redeem outside the event loop. Keep the attempt claimed until the state and window are updated.
+    let app = app.clone();
+    guard::spawn("deep-link", move || {
+        if guard::run("deep-link-login", || redeem_login(&app, &code, &verifier)) != Some(true) {
+            guard::run("deep-link-login-failed", || show_login_failed(&app));
+        }
+        *crate::guard::lock(&app.state::<PendingLogin>().0) = None;
+    });
+}
+
+/// Exchange the one-time code for a session in Rust. The local webview never gets the cookie.
+fn redeem_login(app: &tauri::AppHandle, code: &str, verifier: &str) -> bool {
+    let Some(state_handle) = app.try_state::<std::sync::Arc<local::AppState>>() else { return false };
     // 番号と verifier を、うちのサーバーに送ってログイン状態（Cookie）を受け取る
     let body = serde_json::json!({ "code": code, "verifier": verifier }).to_string();
     let agent = ureq::AgentBuilder::new()
@@ -289,12 +365,7 @@ fn handle_deep_link(app: &tauri::AppHandle, url: &Url) {
         }
     };
 
-    // setup で Arc<AppState> として登録している。型が違うと state() は止まる（GitHub で繋いだ直後に落ちていた）
-    let state_handle = app.state::<std::sync::Arc<local::AppState>>();
-    let Some(cookie) = cookie else {
-        show_login_failed(app);
-        return;
-    };
+    let Some(cookie) = cookie else { return false };
     *crate::guard::lock(&state_handle.cookie) = Some(cookie.clone());
     // 開き直しても、アプリを更新しても、つなぎ直さなくて済むように残す
     if let Err(e) = store::write_session(&cookie) {
@@ -310,10 +381,10 @@ fn handle_deep_link(app: &tauri::AppHandle, url: &Url) {
             &store::Connection { mode: store::Mode::App, repo: format!("{owner}/{name}"), branch },
         );
     }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.navigate(format!("{LOCAL_ORIGIN}/v/").parse().unwrap());
-        let _ = w.set_focus();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.navigate(format!("{LOCAL_ORIGIN}/v/").parse().unwrap());
     }
+    true
 }
 
 /// rootlore://open?repo=…&page=… でノートを開く（リンクの形と検証は page_link.rs）。
@@ -324,6 +395,8 @@ fn open_page_link(app: &tauri::AppHandle, parsed: page_link::Parsed) {
         log(r#"{"stage":"page-link-no-window"}"#);
         return;
     };
+    #[cfg(windows)]
+    let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
     let connected = app
@@ -481,7 +554,16 @@ fn frontend_reset_script(stamp: &str) -> String {
 
 fn main() {
     guard::install_panic_log();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Register first: a protocol launch must forward its URL before touching the local servers.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        // The plugin forwards URL arguments to the deep-link listener. Plain launches just focus.
+        if args.len() == 1 {
+            guard::run("single-instance-focus", || focus_main_window(app));
+        }
+    }));
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -496,40 +578,11 @@ fn main() {
             guard::run("menu", || menu::handle(app, event.id().as_ref()));
         })
         .setup(|app| {
+            #[cfg(windows)]
+            init_log(app.handle());
+            #[cfg(target_os = "macos")]
             guard::run("cli-link", link_cli);
             menu::apply(app.handle(), "en", false).map_err(std::io::Error::other)?;
-            let handle = app.handle().clone();
-            app.deep_link().on_open_url(move |event| {
-                for url in event.urls() {
-                    let handle = handle.clone();
-                    // ノートを開くリンク（rootlore://open?…）。通信はしないので、ここで済ませる
-                    let parsed = page_link::parse(&url);
-                    if parsed != page_link::Parsed::Other {
-                        guard::run("page-link", || open_page_link(&handle, parsed));
-                        continue;
-                    }
-                    // ログインの戻り。通信を含むので、画面のスレッドでは動かさない（OS から呼ばれる所で止まると、アプリごと落ちる）
-                    // 承認したらすぐアプリを前に出し、待っている間も動いていると分かるようにする（以前は固まって見えた）
-                    if url.scheme() == "rootlore" && url.host_str() == Some("auth") {
-                        guard::run("deep-link-status", || {
-                            if let Some(w) = handle.get_webview_window("main") {
-                                let _ = w.set_focus();
-                            }
-                            show_status(
-                                &handle,
-                                ("ログインしています…", "ノートを開く準備をしています。"),
-                                ("Signing in…", "Getting your notes ready."),
-                                true,
-                            );
-                        });
-                    }
-                    guard::spawn("deep-link", move || {
-                        if guard::run("deep-link-login", || handle_deep_link(&handle, &url)).is_none() {
-                            show_login_failed(&handle);
-                        }
-                    });
-                }
-            });
             // 同梱した画面を、手元のサーバー（127.0.0.1）で配る。
             // 画面は同梱なので、うちのサーバーが止まっても開ける（GitHub には直接つなぐ）
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -541,14 +594,14 @@ fn main() {
             let state = std::sync::Arc::new(local::AppState {
                 root,
                 data_dir: data_dir.clone(),
-                // 環境変数のトークンがあれば、前回 GitHub App でつないでいても、トークン直方式で開く（Keychain に触らない）
+                // 環境変数のトークンがあれば、前回 GitHub App でつないでいても、トークン直方式で開く（資格情報ストアに触らない）
                 mode: Mutex::new(if store::env_token().is_some() {
                     store::Mode::Token
                 } else {
                     connection.as_ref().map(|c| c.mode).unwrap_or(store::Mode::Token)
                 }),
                 token: Mutex::new(token),
-                // GitHub App 方式のログインは Keychain から戻す（以前は残さず、開き直すたびに未接続になっていた）
+                // GitHub App 方式のログインは資格情報ストアから戻す（以前は残さず、開き直すたびに未接続になっていた）
                 cookie: Mutex::new(match connection.as_ref().map(|c| c.mode) {
                     Some(store::Mode::App) => store::read_session(),
                     _ => None,
@@ -603,17 +656,20 @@ fn main() {
             #[cfg(target_os = "macos")]
             let window = window.hidden_title(true).title_bar_style(tauri::TitleBarStyle::Transparent);
             window.build()?;
-            // アプリを起動させたリンクは setup より先に届くので、on_open_url では受け取れない。
-            // プラグインが残している分（get_current）を、窓ができたここで開く
-            for url in app.deep_link().get_current().ok().flatten().unwrap_or_default() {
-                let parsed = page_link::parse(&url);
-                if parsed != page_link::Parsed::Other {
-                    guard::run("page-link-at-launch", || open_page_link(app.handle(), parsed));
+            // Register after state and the main window are ready. The plugin retains the launch URL.
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                for url in event.urls() {
+                    guard::run("deep-link-dispatch", || dispatch_deep_link(&handle, url));
                 }
+            });
+            for url in app.deep_link().get_current().ok().flatten().unwrap_or_default() {
+                guard::run("deep-link-at-launch", || dispatch_deep_link(app.handle(), url));
             }
-            let token = mcp_token(app.handle());
-            write_mcp_config(app.handle(), &token);
-            mcp::start(app.handle().clone(), token);
+            match mcp_config::prepare(app.handle()) {
+                Ok(token) => mcp::start(app.handle().clone(), token),
+                Err(error) => log(&serde_json::json!({ "stage": "mcp-config-error", "error": error.to_string() }).to_string()),
+            }
             update::check_after_start(app.handle().clone());
             Ok(())
         })
@@ -629,6 +685,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_valid_matching_callback_consumes_the_pending_login() {
+        let pending = PendingLogin::default();
+        let valid = Url::parse("rootlore://auth?code=0123456789abcdef&state=expected").unwrap();
+        assert_eq!(pending.claim(&valid), None);
+
+        *crate::guard::lock(&pending.0) = Some(LoginAttempt::Waiting {
+            state: "expected".into(),
+            verifier: "verifier".into(),
+            started: Instant::now(),
+        });
+        for invalid in [
+            "rootlore://auth?code=0123456789abcdef&state=old",
+            "rootlore://auth?code=&state=expected",
+            "rootlore://auth?code=0123456789abcdef&state=old&state=expected",
+            "rootlore://auth/other?code=0123456789abcdef&state=expected",
+        ] {
+            assert_eq!(pending.claim(&Url::parse(invalid).unwrap()), None);
+        }
+        assert_eq!(pending.claim(&valid), Some(("0123456789abcdef".into(), "verifier".into())));
+        assert_eq!(pending.claim(&valid), None);
+        assert!(matches!(*crate::guard::lock(&pending.0), Some(LoginAttempt::Redeeming)));
+    }
 
     #[test]
     fn refusal_dialog_is_single_and_can_open_again_after_close() {

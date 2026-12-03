@@ -31,7 +31,8 @@ The first time a new version opens, the app shows Update History (`silverbullet/
 
 - Manifest: `https://github.com/tanakaisworking/rootlore/releases/latest/download/latest.json`, a file attached to the latest app release.
 - Before building a release, add its notes (Japanese and English) to the top of `silverbullet/client/vault_web_releases.ts`, with the same version as `src-tauri/tauri.conf.json`.
-- To release the app: create a `v<version>` release of `tanakaisworking/rootlore` with `Rootlore.app.tar.gz`, its `.sig`, `latest.json` (this release's download URL and signature), and the current `cli-latest.json`. Mark it as the latest release. The manifest goes live with the release, so attach everything in one step.
+- For a Mac and Windows release, build from the same approved main commit. Build and sign the macOS arm64 updater as usual. Start the Windows build with `gh workflow run desktop-windows.yml --ref main -f sign_updater=true` and wait for it to finish.
+- After approval, put `Rootlore.app.tar.gz` and its `.sig` in a fresh directory. From the approved checkout, run `bash scripts/publish-desktop-release.sh "$windows_run_id" "$assets" "$notes"`. It downloads the signed installer from the matching Windows run, prepares the manifest, carries forward `cli-latest.json`, publishes the assets together, and compares the public manifest and Windows installer with the built files.
 - Apps up to 0.0.8 read `https://raw.githubusercontent.com/tanakaisworking/rootlore-releases/main/latest.json` instead. That archived repository points them to 0.0.9, which reads the new location.
 - Update archives are signed with the updater key. The public key is in `src-tauri/tauri.conf.json` under `plugins.updater.pubkey`, so the app installs only builds signed by the matching private key.
 

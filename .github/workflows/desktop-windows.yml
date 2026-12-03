@@ -1,0 +1,124 @@
+name: Windows Desktop
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-windows.yml'
+      - 'desktop/**'
+      - 'cli/**'
+      - 'silverbullet/**'
+      - 'scripts/build.mjs'
+      - 'scripts/*windows*.ps1'
+      - 'package.json'
+      - 'package-lock.json'
+  workflow_dispatch:
+    inputs:
+      test_updater:
+        description: Test installation of an update signed with an ephemeral key
+        type: boolean
+        default: false
+      sign_updater:
+        description: Sign the installer for the updater (default branch only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      RUST_TARGET: x86_64-pc-windows-msvc
+      RUN_UPDATER_E2E: ${{ github.event_name == 'pull_request' || inputs.test_updater }}
+    steps:
+      - name: Check signing inputs
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.sign_updater &&
+          (inputs.test_updater || github.ref != format('refs/heads/{0}', github.event.repository.default_branch))
+        run: throw 'Production updater signing requires the default branch and test_updater=false.'
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build and stage web assets
+        shell: bash
+        env:
+          npm_config_script_shell: C:\Program Files\Git\bin\bash.exe
+        run: |
+          npm ci
+          npm ci --prefix silverbullet
+          npm run build
+          mkdir -p desktop/frontend
+          cp -R dist/. desktop/frontend/
+
+      - name: Test and build the CLI sidecar
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --manifest-path cli/Cargo.toml --target $env:RUST_TARGET
+          cargo build --release --locked --manifest-path cli/Cargo.toml --target $env:RUST_TARGET
+          New-Item -ItemType Directory desktop/src-tauri/binaries -Force | Out-Null
+          Copy-Item "cli/target/$env:RUST_TARGET/release/rootlore.exe" "desktop/src-tauri/binaries/rootlore-cli-$env:RUST_TARGET.exe"
+
+      - name: Test the desktop Rust code
+        run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --target $env:RUST_TARGET
+
+      - name: Install the Tauri CLI
+        run: npm ci --prefix desktop
+
+      - name: Build and stage the NSIS setup
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm --prefix desktop run tauri -- build --target $env:RUST_TARGET -- --locked
+          $version = (Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $output = "desktop/src-tauri/target/$env:RUST_TARGET/release"
+          $setupName = "Rootlore_${version}_x64-setup.exe"
+          $artifacts = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'rootlore-windows-x64')
+          $installer = Join-Path $artifacts.FullName $setupName
+          Copy-Item -LiteralPath "$output/bundle/nsis/$setupName" -Destination $installer
+          "ROOTLORE_INSTALLER=$installer" >> $env:GITHUB_ENV
+          "ROOTLORE_APPLICATION=$((Resolve-Path -LiteralPath "$output/rootlore-desktop.exe").Path)" >> $env:GITHUB_ENV
+          "ROOTLORE_LOG=$(Join-Path $env:LOCALAPPDATA 'jp.hibachi.rootlore/logs/rootlore-desktop.log')" >> $env:GITHUB_ENV
+
+      - name: Test the updater with an ephemeral key
+        if: env.RUN_UPDATER_E2E == 'true'
+        run: |
+          ./scripts/test-windows-updater.ps1 -Installer $env:ROOTLORE_INSTALLER -Application $env:ROOTLORE_APPLICATION -LogPath $env:ROOTLORE_LOG
+
+      - name: Smoke-test the installed desktop
+        run: |
+          # Hide the development fallback so responses must come from the installation.
+          Rename-Item -LiteralPath dist -NewName dist-smoke-fallback
+          try {
+            ./scripts/smoke-windows-desktop.ps1 -Installer $env:ROOTLORE_INSTALLER -AlreadyInstalled:($env:RUN_UPDATER_E2E -eq 'true') -LogPath $env:ROOTLORE_LOG
+          } finally {
+            Rename-Item -LiteralPath dist-smoke-fallback -NewName dist
+          }
+
+      - name: Sign the setup for the Tauri updater
+        if: >-
+          github.event_name == 'workflow_dispatch' && inputs.sign_updater && !inputs.test_updater &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw 'TAURI_SIGNING_PRIVATE_KEY is required.' }
+          $version = (Get-Content desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          npm --prefix desktop run tauri -- signer sign --app-version $version $env:ROOTLORE_INSTALLER
+          Get-Item -LiteralPath "$env:ROOTLORE_INSTALLER.sig" | Out-Null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rootlore-windows-x64
+          path: ${{ runner.temp }}/rootlore-windows-x64/*
+          if-no-files-found: error
