@@ -30,6 +30,25 @@ version=$(jq -er '.version' "$manifest")
 tag="v$version"
 mac=Rootlore.app.tar.gz
 windows="Rootlore_${version}_x64-setup.exe"
+
+verify_release_tag() {
+  local refs tag_commit
+  refs=$(git ls-remote "https://github.com/$repo.git" "refs/tags/$tag" "refs/tags/$tag^{}")
+  tag_commit=$(awk -v ref="refs/tags/$tag" '
+    $2 == ref { direct = $1 }
+    $2 == ref "^{}" { peeled = $1 }
+    END { print (peeled == "" ? direct : peeled) }
+  ' <<< "$refs")
+  if [[ -z $tag_commit && $1 == allow-missing ]]; then
+    return
+  fi
+  if [[ $tag_commit != "$commit" ]]; then
+    echo "Expected $tag to point to $commit (found ${tag_commit:-no tag})." >&2
+    return 1
+  fi
+}
+
+verify_release_tag allow-missing
 mac_version=$(tar -xOzf "$assets/$mac" Rootlore.app/Contents/Info.plist |
   plutil -extract CFBundleShortVersionString raw -o - -)
 if [[ $mac_version != "$version" ]]; then
@@ -42,6 +61,14 @@ cargo run --quiet --locked --manifest-path cli/Cargo.toml --example verify_deskt
 
 # Carry the standalone CLI manifest forward. Keep the app as the latest release.
 previous=$(gh release view --repo "$repo" --json tagName --jq .tagName)
+if ! jq -ne --arg old "${previous#v}" --arg new "$version" '
+  def stable: test("^[0-9]+\\.[0-9]+\\.[0-9]+$");
+  def parts: split(".") | map(tonumber);
+  ($old | stable) and ($new | stable) and (($new | parts) >= ($old | parts))
+' >/dev/null; then
+  echo "Release $tag must not precede the current stable release $previous." >&2
+  exit 1
+fi
 gh release download "$previous" --repo "$repo" --pattern cli-latest.json --dir "$assets" --clobber
 jq -e '.version and (.platforms | length > 0)' "$assets/cli-latest.json" >/dev/null
 
@@ -66,9 +93,11 @@ for file in "${files[@]}"; do
     'any(.assets[]; .name == $asset and .digest == $digest)' <<< "$draft" >/dev/null
 done
 if jq -e '.isDraft' <<< "$draft" >/dev/null; then
+  verify_release_tag allow-missing
   gh release edit "$tag" --repo "$repo" --draft=false --latest --notes-file "$notes"
 fi
 
+verify_release_tag required
 latest_url="https://github.com/$repo/releases/latest/download/latest.json"
 windows_url=$(jq -er '.platforms["windows-x86_64"].url' "$manifest")
 curl -fsSL --retry 3 --retry-all-errors "$latest_url" | cmp "$manifest" -
