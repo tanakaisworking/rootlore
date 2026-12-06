@@ -70,7 +70,7 @@ npx tauri build --bundles app   # unsigned, for local use
 
 The app is about 35 MB (19 MB UI + 15 MB app). After changing the UI, users do not receive it until a new build ships.
 
-On Windows, the **Windows Desktop** workflow builds the per-user NSIS installer with the web UI and `rootlore-cli.exe`. Pull requests run the installed-app smoke checks and test updating from an older installer with a temporary signing key on Windows Server x64. A second job installs the same x64 build on Windows 11 Arm using x64 emulation, checks protocol forwarding, and reads a GitHub Markdown note after starting and restarting the app with a read-only CI token. The workflow uploads the installer as `rootlore-windows-x64`.
+On Windows, the **Windows Desktop** workflow builds the per-user NSIS installer with the web UI and `rootlore-cli.exe`. Pull requests run the installed-app smoke checks and test updating from an older installer with a temporary signing key on Windows Server x64. A second job installs the same x64 build on Windows 11 Arm using x64 emulation, checks protocol forwarding, and reads a GitHub Markdown note through the app's local server before and after restarting with a test connection profile and a read-only CI token. Owner-triggered runs on a branch in this repository also save, reopen, and edit a real GitHub note through the installed app on a disposable branch. The workflow uploads the installer as `rootlore-windows-x64`.
 
 ## Command-line tool
 

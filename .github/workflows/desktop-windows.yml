@@ -148,4 +148,34 @@ jobs:
       - name: Read a GitHub note before and after restarting the installed app
         env:
           ROOTLORE_GITHUB_TOKEN: ${{ github.token }}
-        run: ./scripts/test-windows-github-read.ps1 -Repository $env:GITHUB_REPOSITORY -Ref $env:GITHUB_SHA
+        run: ./scripts/test-windows-github-sync.ps1 -Repository $env:GITHUB_REPOSITORY -Ref $env:GITHUB_SHA
+
+  github-note-sync:
+    name: Windows 11 GitHub note sync (emulated x64)
+    if: >-
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'workflow_dispatch' && inputs.test_updater &&
+        github.ref_name == github.event.repository.default_branch))
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rootlore-windows-x64
+          path: installer
+      - name: Install the x64 test build
+        run: |
+          $setup = Get-ChildItem installer -Filter '*_x64-setup.exe'
+          $install = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Silent installation exited with $($install.ExitCode)" }
+      - name: Save and reload a GitHub note through the installed app
+        env:
+          ROOTLORE_GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/test-windows-github-sync.ps1 -Repository $env:GITHUB_REPOSITORY -Ref $env:GITHUB_SHA -WriteNote
