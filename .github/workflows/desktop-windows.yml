@@ -125,3 +125,27 @@ jobs:
       - name: Test the updater with an ephemeral key
         if: env.RUN_UPDATER_E2E == 'true'
         run: ./scripts/test-windows-updater.ps1 -Installer $env:ROOTLORE_INSTALLER -LogPath $env:ROOTLORE_LOG
+
+  windows-11:
+    name: Windows 11 (emulated x64)
+    if: github.event_name == 'pull_request' || inputs.test_updater
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rootlore-windows-x64
+          path: installer
+      - name: Smoke-test the x64 installer under Windows 11
+        run: |
+          $setup = Get-ChildItem installer -Filter '*_x64-setup.exe'
+          $log = Join-Path $env:LOCALAPPDATA 'jp.hibachi.rootlore/logs/rootlore-desktop.log'
+          ./scripts/smoke-windows-desktop.ps1 -Installer $setup.FullName -LogPath $log
+      - name: Read a GitHub note before and after restarting the installed app
+        env:
+          ROOTLORE_GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/test-windows-github-read.ps1 -Repository $env:GITHUB_REPOSITORY -Ref $env:GITHUB_SHA
