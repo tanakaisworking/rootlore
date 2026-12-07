@@ -40,7 +40,6 @@ function Save-Note([string]$Path, [string]$Content, $BaseSha) {
 }
 
 $branch = $Ref
-$deleteRef = $null
 $createdSha = $null
 $initialNote = "# Rootlore CI`n`nOriginal note`n"
 $editedNote = "# Rootlore CI`n`nEdited note after restarting`n"
@@ -50,13 +49,13 @@ try {
         if ($env:GITHUB_ACTOR -ne $env:GITHUB_REPOSITORY_OWNER -or $env:GITHUB_TRIGGERING_ACTOR -ne $env:GITHUB_REPOSITORY_OWNER) {
             throw 'Only the repository owner can start the live edit check'
         }
-        $branch = "rootlore-ci-note-$([guid]::NewGuid().ToString('N'))"
+        $branch = "rootlore-ci-note-${env:GITHUB_RUN_ID}-${env:GITHUB_RUN_ATTEMPT}-$([guid]::NewGuid().ToString('N'))"
+        "ROOTLORE_SYNC_REF=$branch" >> $env:GITHUB_ENV
         $refsApi = "https://api.github.com/repos/$Repository/git/refs"
         $headers = @{ Authorization = "Bearer $env:ROOTLORE_GITHUB_TOKEN"; Accept = 'application/vnd.github+json' }
         $refBody = @{ ref = "refs/heads/$branch"; sha = $Ref } | ConvertTo-Json
+        Write-Output "Creating temporary GitHub branch $branch"
         $null = Invoke-RestMethod $refsApi -Method Post -ContentType 'application/json' -Headers $headers -Body $refBody -TimeoutSec 30
-        $deleteRef = "$refsApi/heads/$branch"
-        Write-Output "Created temporary GitHub branch $branch"
     }
     @{ mode = 'token'; repo = $Repository; branch = $branch } | ConvertTo-Json | Set-Content $connection
     foreach ($launch in 1..2) {
@@ -96,9 +95,5 @@ try {
         }
     }
 } finally {
-    if ($deleteRef) {
-        $null = Invoke-RestMethod $deleteRef -Method Delete -Headers $headers -TimeoutSec 30
-        Write-Output 'Removed the temporary GitHub branch'
-    }
     if (Test-Path $connection) { Remove-Item -LiteralPath $connection }
 }

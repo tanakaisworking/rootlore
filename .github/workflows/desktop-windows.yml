@@ -179,3 +179,22 @@ jobs:
         env:
           ROOTLORE_GITHUB_TOKEN: ${{ github.token }}
         run: ./scripts/test-windows-github-sync.ps1 -Repository $env:GITHUB_REPOSITORY -Ref $env:GITHUB_SHA -WriteNote
+      - name: Remove the temporary GitHub branch
+        if: always() && env.ROOTLORE_SYNC_REF != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $branch = $env:ROOTLORE_SYNC_REF
+          $prefix = "rootlore-ci-note-${env:GITHUB_RUN_ID}-${env:GITHUB_RUN_ATTEMPT}-"
+          if ($branch -cnotmatch ('^' + [regex]::Escape($prefix) + '[a-f0-9]{32}$')) {
+            throw 'Unexpected temporary branch name'
+          }
+          $refUrl = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/git/refs/heads/$branch"
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $ref = Invoke-RestMethod $refUrl -Headers $headers -TimeoutSec 30 -SkipHttpErrorCheck -StatusCodeVariable status
+          if ($status -eq 404) { return }
+          if ($status -ne 200 -or $ref.ref -cne "refs/heads/$branch") {
+            throw "Could not identify the temporary branch (HTTP $status)"
+          }
+          $null = Invoke-RestMethod $refUrl -Method Delete -Headers $headers -TimeoutSec 30
+          Write-Output "Removed the temporary GitHub branch $branch"
