@@ -5,7 +5,7 @@
 //   ノートは、そのトークンで GitHub から読むだけ。読めるのは、その人が GitHub で許可したリポジトリのうち、ログインで選んだ1つ
 // - 道具は読むだけ（search_notes・read_note・list_notes）。名前と返す形はデスクトップ版（desktop/src-tauri/src/mcp.rs）と同じ
 
-import { OAuthError, type TokenExchangeCallbackOptions } from "@cloudflare/workers-oauth-provider";
+import { GrantType, OAuthError, type TokenExchangeCallbackOptions } from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler, McpServer, originValidationResponse } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { allowedLogin } from "./auth";
@@ -45,14 +45,14 @@ export async function tokenExchange(options: TokenExchangeCallbackOptions<Env>) 
   if (!allowedLogin(env, session.login)) {
     throw new OAuthError("invalid_grant", { description: "This account can no longer sign in" });
   }
-  if (options.grantType === "authorization_code") {
+  if (options.grantType === GrantType.AUTHORIZATION_CODE) {
     return {
       accessTokenTTL: accessTokenTtl(session),
       // MCP の許可は、GitHub の refresh token が切れるとき（6か月）まで
       refreshTokenTTL: Math.max(60, secondsUntil(session.refreshTokenExpiresAt)),
     };
   }
-  if (options.grantType !== "refresh_token") return undefined;
+  if (options.grantType !== GrantType.REFRESH_TOKEN) return undefined;
   const config = await loadAppConfig(env.APP_KV, env.SESSION_SECRET);
   if (!config) throw new OAuthError("temporarily_unavailable", { description: "Sign-in is not set up", statusCode: 503 });
   let next: Session;

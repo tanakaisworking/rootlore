@@ -29,6 +29,10 @@ async function github(token: string, path: string, init: RequestInit = {}): Prom
     headers: { ...githubHeaders(token), ...(init.headers as Record<string, string> | undefined) },
   });
   if (res.status === 401) throw new GitHubUnauthorized("GitHub rejected the token");
+  // 利用上限（1時間あたり。検索は呼ぶたびに本文を取り直すので当たりうる）。アクセス権の問題と取り違えさせない
+  if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) {
+    throw new NotesError("GitHub の利用上限に達しました。しばらく待ってから、もう一度試してください。");
+  }
   return res;
 }
 
@@ -76,6 +80,7 @@ async function blobTexts(token: string, repo: NotesRepo, shas: string[]): Promis
   const run = async (batch: string[]) => {
     const res = await github(token, "/graphql", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(blobsGraphQL({ shas: batch }, repo)),
     });
     if (!res.ok) throw new Error(`GitHub GraphQL failed: ${res.status}`);

@@ -111,6 +111,8 @@ type GitHubState = {
   refresh: Set<string>;
   issued: number;
   calls: string[];
+  /** GitHub の利用上限に当たった状態にする */
+  limited?: boolean;
 };
 
 /** repos: App を入れたリポジトリ（1つなら選ぶ画面を出さずに進む） */
@@ -142,6 +144,9 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
       }
       const auth = new Headers(init.headers).get("Authorization")?.replace("Bearer ", "") ?? "";
       if (!state.tokens.has(auth)) return new Response("Bad credentials", { status: 401 });
+      if (state.limited && url.includes("/repos/")) {
+        return new Response("rate limited", { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+      }
       if (url === "https://api.github.com/user") return Response.json({ login: "me" });
       if (url.startsWith("https://api.github.com/user/installations?")) return Response.json({ installations: [{ id: 1 }] });
       if (url.startsWith("https://api.github.com/user/installations/1/repositories")) {
@@ -161,6 +166,7 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
         });
       }
       if (url === "https://api.github.com/graphql" && method === "POST") {
+        expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
         const { query, variables } = JSON.parse(init.body as string) as { query: string; variables: { owner: string; name: string } };
         expect(variables).toEqual({ owner: "me", name: "notes" });
         const repository: Record<string, unknown> = {};
@@ -387,6 +393,15 @@ test("許可リスト（ALLOWED_LOGINS）から外した人は、つないだあ
   const { tokens } = await connect(env);
   env.ALLOWED_LOGINS = "someone-else";
   expect((await rpc(env, tokens.access_token, "tools/list")).status).toBe(403);
+});
+
+test("GitHub の利用上限に当たったときは、アクセス権の問題ではなく上限だと返す", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env);
+  github.limited = true;
+  const res = await callTool(env, tokens.access_token, "search_notes", { query: "mcp" });
+  expect(res).toEqual({ isError: true, text: expect.stringContaining("利用上限") });
 });
 
 test("同意の画面は、アプリが名乗った名前をそのまま HTML にしない。キャンセルは access_denied で返す", async () => {
