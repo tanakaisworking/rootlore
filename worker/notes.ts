@@ -60,7 +60,9 @@ async function notes(token: string, repo: NotesRepo): Promise<Note[]> {
     );
   }
   if (!res.ok) throw new Error(`GitHub tree failed: ${res.status}`);
-  const { tree } = (await res.json()) as { tree: TreeEntry[] };
+  const { tree, truncated } = (await res.json()) as { tree: TreeEntry[]; truncated?: boolean };
+  // 一覧が途中で切れたら、無いノートを「無い」と答えてしまう（画面も同じ場合は止める）
+  if (truncated) throw new NotesError("GitHub から返ったファイルの一覧が途中で切れています。リポジトリのファイルが多すぎます。");
   return tree.filter((e) => e.type === "blob" && isNote(e.path)).map((e) => ({ name: e.path, sha: e.sha }));
 }
 

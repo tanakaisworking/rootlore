@@ -46,15 +46,13 @@ function providerFor(origin: string): OAuthProvider<Env> {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    // クライアントの登録と同意の画面は誰でも呼べて、1回ごとに OAUTH_KV に書く。接続元の IP ごとに回数を絞り、
-    // 書き込みの枠を使い切られてトークンの発行まで止まることを防ぐ（wrangler.jsonc の ratelimits）
-    const writesState =
-      (request.method === "POST" && url.pathname === REGISTER_ENDPOINT) || url.pathname === AUTHORIZE_ENDPOINT;
-    if (writesState && env.MCP_REGISTER_LIMIT) {
+    // クライアントの登録は誰でも呼べて、1件ごとに OAUTH_KV に90日残る。接続元の IP ごとに回数を絞る（wrangler.jsonc の ratelimits）。
+    // 同意の画面は絞らない（人が開くもので、同じ出口の職場から何人もつなぐと、絞ると画面の代わりにエラーが出る）
+    if (request.method === "POST" && url.pathname === REGISTER_ENDPOINT && env.MCP_REGISTER_LIMIT) {
       const key = request.headers.get("CF-Connecting-IP") ?? "unknown";
       if (!(await env.MCP_REGISTER_LIMIT.limit({ key })).success) {
         return Response.json(
-          { error: "slow_down", error_description: "Too many requests. Try again in a minute." },
+          { error: "slow_down", error_description: "Too many client registrations. Try again in a minute." },
           { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } },
         );
       }

@@ -1,6 +1,7 @@
 // vault-web: アカウントのページの「AI アプリで使う」。リモートの MCP（Worker の /mcp、worker/mcp.ts）の URL と、
 // Claude Code・Codex に足すコマンドを出す。AI アプリに足すと、GitHub でのログインを求められる（worker/mcp_auth.ts）。
 // デスクトップ版は手元の MCP（desktop/src-tauri/src/mcp.rs）を持ち、画面の場所も手元なので出さない（vault_web_dialogs.tsx）。
+import { Button } from "@silverbulletmd/silverbullet/ui";
 import type { Client } from "../client.ts";
 import { copyToClipboard } from "../clipboard.ts";
 import { t } from "../vault_web_i18n.ts";
@@ -37,9 +38,7 @@ function CopyRow({ client, label, text }: { client: Client; label: string; text:
           spellcheck={false}
           onFocus={(e) => e.currentTarget.select()}
         />
-        <button type="button" onClick={() => void copy()}>
-          {t("写す", "Copy")}
-        </button>
+        <Button onClick={() => void copy()}>{t("写す", "Copy")}</Button>
       </div>
     </div>
   );

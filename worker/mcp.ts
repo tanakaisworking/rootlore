@@ -59,11 +59,13 @@ export async function tokenExchange(options: TokenExchangeCallbackOptions<Env>) 
   try {
     next = { ...session, ...(await refreshToken(config.clientId, config.clientSecret, session.refreshToken)) };
   } catch (e) {
-    if (e instanceof TokenRejected) {
+    // GitHub が refresh token を受け付けない（許可の取り消し、期限切れ）ときだけ、MCP の許可ごと取り消す。
+    // それ以外の断り（App の鍵の食い違いなど）は運用側の問題なので、利用者の許可は残して Sentry に送る
+    if (e instanceof TokenRejected && e.code === "bad_refresh_token") {
       throw new OAuthError("invalid_grant", { description: "GitHub access was revoked" });
     }
     console.error(e);
-    // GitHub に届かない・混んでいる。AI アプリは更新に失敗するので、本番で気づけるよう Sentry にも送る
+    // GitHub に届かない・混んでいる・設定の食い違い。AI アプリは更新に失敗するので、本番で気づけるよう Sentry にも送る
     await reportWorkerError(e, new Request(options.resource), env.SENTRY_DSN).catch(() => {});
     throw new OAuthError("temporarily_unavailable", { description: "GitHub is unavailable", statusCode: 503 });
   }

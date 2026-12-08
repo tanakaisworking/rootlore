@@ -1637,7 +1637,7 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
 }
 
 // アカウントのページの「AI アプリで使う」（components/vault_web_mcp_section.tsx）。
-// URL とコマンドは1行で見せ、はみ出す分は欄の中で横に送る。ボタンは設定の選択肢（.vw-choices）と同じ形
+// URL とコマンドは1行で見せ、はみ出す分は欄の中で横に送る
 .vw-mcp-row {
   margin-top: 12px;
 }
@@ -1666,25 +1666,9 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
     font-size: 13px;
   }
 
-  button {
+  // 写すボタンは共通の Button。幅を縮ませない
+  > button {
     flex: none;
-    min-height: 34px;
-    padding: 4px 14px;
-    border: 1px solid var(--panel-border-color);
-    border-radius: 6px;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-
-    &:hover {
-      background: var(--ui-surface-hover-background-color);
-    }
-
-    &:focus-visible {
-      outline: 2px solid var(--ui-accent-color);
-      outline-offset: 2px;
-    }
   }
 }
 

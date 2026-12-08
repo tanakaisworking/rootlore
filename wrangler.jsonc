@@ -27,6 +27,7 @@
       "/.logout",
       // リモートの MCP（worker/mcp.ts）と、AI アプリが OAuth の口を探す場所
       "/mcp",
+      "/mcp/*",
       "/.well-known/oauth-authorization-server",
       "/.well-known/oauth-protected-resource",
       "/.well-known/oauth-protected-resource/*"
@@ -42,10 +43,10 @@
   "observability": { "enabled": true },
   // エラーの報告（/api/errors、worker/errors.ts）の回数の上限。接続元の IP ごとに1分30件。
   // namespace_id はアカウントの中で他の Worker と重ならない数にする
-  // MCP のクライアント登録と同意の画面（worker/main.ts）は、接続元の IP ごとに合わせて1分20件
+  // MCP のクライアント登録（worker/main.ts）は、接続元の IP ごとに1分10件
   "ratelimits": [
     { "name": "ERRORS_LIMIT", "namespace_id": "40420", "simple": { "limit": 30, "period": 60 } },
-    { "name": "MCP_REGISTER_LIMIT", "namespace_id": "40427", "simple": { "limit": 20, "period": 60 } }
+    { "name": "MCP_REGISTER_LIMIT", "namespace_id": "40427", "simple": { "limit": 10, "period": 60 } }
   ],
   // 2026-11-12: 誰でもログインでき、開くリポジトリは各自が選ぶ（worker/repos.ts）。
   // 自分だけに絞るときは "ALLOWED_LOGINS": "your-login" を足す
