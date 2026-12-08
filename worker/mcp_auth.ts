@@ -29,18 +29,21 @@ function lang(c: C) {
   return pageLang(c.req.header("Cookie"), c.req.header("Accept-Language"));
 }
 
-/** ライブラリが渡す Cookie（同意の画面との結び付け）を付けて、画面を返す */
-function html(body: string, status: 200 | 400, extra?: Headers): Response {
-  const headers = new Headers(extra);
-  headers.set("Content-Type", "text/html; charset=UTF-8");
+/**
+ * 画面を返す。c.html を通して、ログインの途中で消した Cookie（vw_state・vw_pending）も一緒に送る。
+ * extra はライブラリが渡すヘッダー（同意の画面との結び付けの Cookie、埋め込みの禁止）
+ */
+function html(c: C, body: string, status: 200 | 400, extra?: Headers): Response {
   // 許可したあとの行き先（GitHub）を form-action で許す
-  headers.set("Content-Security-Policy", pageCsp("self"));
-  headers.set("Cache-Control", "no-store");
-  return new Response(body, { status, headers });
+  const res = c.html(body, status, { "Content-Security-Policy": pageCsp("self"), "Cache-Control": "no-store" });
+  for (const cookie of extra?.getSetCookie() ?? []) res.headers.append("Set-Cookie", cookie);
+  const frame = extra?.get("X-Frame-Options");
+  if (frame) res.headers.set("X-Frame-Options", frame);
+  return res;
 }
 
 function failed(c: C, kind: "mcpStartFailed" | "mcpExpired"): Response {
-  return html(messageFor(lang(c), messages(lang(c))[kind]), 400);
+  return html(c, messageFor(lang(c), messages(lang(c))[kind]), 400);
 }
 
 // GET /.auth/mcp: AI アプリが開く、認可の入口（authorizeEndpoint）。同意の画面を出す
@@ -61,7 +64,7 @@ export async function mcpConsent(c: C): Promise<Response> {
   }
   const details = await oauth.describeConsent(request);
   const consent = await oauth.beginConsent(request);
-  return html(consentPage(lang(c), details, consent.handle), 200, consent.headers);
+  return html(c, consentPage(lang(c), details, consent.handle), 200, consent.headers);
 }
 
 // POST /.auth/mcp: 同意の画面の「許可」「キャンセル」。許可なら start（GitHub のログイン）へ
@@ -74,9 +77,8 @@ export async function mcpDecide(c: C, start: (handoff: { mcp: string }) => Promi
   try {
     if (form.decision !== "approve") {
       const denied = await oauth.denyConsent(c.req.raw, handle);
-      denied.headers.delete("Location");
       const m = messages(lang(c)).mcpDenied;
-      return html(messageFor(lang(c), { ...m, link: { ...m.link, href: denied.redirectTo } }), 200, denied.headers);
+      return html(c, messageFor(lang(c), { ...m, link: { ...m.link, href: denied.redirectTo } }), 200, denied.headers);
     }
     // 許可するのは読むことだけ（AI アプリが何を求めても）
     const approved = await oauth.approveConsent(c.req.raw, handle, { scope: [READ_SCOPE] });
@@ -111,5 +113,5 @@ export async function finishMcpLogin(c: C, session: Session, id: string): Promis
     props: session,
   });
   // 302 で返すと、同意の画面のフォームの続きとして CSP（form-action）に止められる。アプリと CLI のログインと同じ戻る画面にする
-  return html(desktopReturnPage(lang(c), redirectTo), 200);
+  return html(c, desktopReturnPage(lang(c), redirectTo), 200);
 }

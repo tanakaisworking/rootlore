@@ -63,6 +63,8 @@ export async function tokenExchange(options: TokenExchangeCallbackOptions<Env>) 
       throw new OAuthError("invalid_grant", { description: "GitHub access was revoked" });
     }
     console.error(e);
+    // GitHub に届かない・混んでいる。AI アプリは更新に失敗するので、本番で気づけるよう Sentry にも送る
+    await reportWorkerError(e, new Request(options.resource), env.SENTRY_DSN).catch(() => {});
     throw new OAuthError("temporarily_unavailable", { description: "GitHub is unavailable", statusCode: 503 });
   }
   return {

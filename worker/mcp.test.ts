@@ -113,7 +113,8 @@ type GitHubState = {
   calls: string[];
 };
 
-function fakeGitHub(): GitHubState {
+/** repos: App を入れたリポジトリ（1つなら選ぶ画面を出さずに進む） */
+function fakeGitHub(repos = ["notes"]): GitHubState {
   const state: GitHubState = { tokens: new Set(), refresh: new Set(), issued: 0, calls: [] };
   const issue = () => {
     state.issued += 1;
@@ -144,7 +145,9 @@ function fakeGitHub(): GitHubState {
       if (url === "https://api.github.com/user") return Response.json({ login: "me" });
       if (url.startsWith("https://api.github.com/user/installations?")) return Response.json({ installations: [{ id: 1 }] });
       if (url.startsWith("https://api.github.com/user/installations/1/repositories")) {
-        return Response.json({ repositories: [{ name: "notes", owner: { login: "me" }, default_branch: "main", private: true }] });
+        return Response.json({
+          repositories: repos.map((name) => ({ name, owner: { login: "me" }, default_branch: "main", private: true })),
+        });
       }
       if (url === "https://api.github.com/repos/me/notes/git/trees/main?recursive=1") {
         return Response.json({
@@ -436,6 +439,41 @@ test("MCP の入口を通しても、これまでの口はそのまま動く", a
   const env = await makeEnv();
   const me = await send(new Request(`${ORIGIN}/.auth/me`), env, ctx());
   expect(me.status).toBe(401);
+  expect((await send(new Request(`${ORIGIN}/.ping`), env, ctx())).status).toBe(200);
+  expect((await send(new Request(`${ORIGIN}/v/api/gh/repos/me/notes/git/trees/main`), env, ctx())).status).toBe(401);
+  const asset = await send(new Request(`${ORIGIN}/v/`), env, ctx());
+  expect(await asset.text()).toBe("asset");
   const meta = await send(new Request(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`), env, ctx());
   expect(((await meta.json()) as { resource: string }).resource).toBe(RESOURCE);
+});
+
+test("リポジトリが2つ以上なら選ぶ画面を通り、選んだものだけを読む。途中の Cookie は残さない", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub(["notes", "wiki"]);
+  const go = browser(env);
+  const clientId = await register(go);
+  const { challenge } = await pkce();
+  const handle = await consentHandle(await go(authorizeUrl(clientId, challenge)));
+  const approve = await go("/.auth/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+    body: new URLSearchParams({ handle, decision: "approve" }),
+  });
+  const state = new URL(approve.headers.get("Location")!).searchParams.get("state");
+  const back = await go(`/.auth/callback?code=gh-code&state=${state}`);
+  expect(back.headers.get("Location")).toBe("/.auth/repo");
+  const picker = await go("/.auth/repo");
+  expect(await picker.text()).toContain('value="me/notes"');
+  const done = await go("/.auth/repo", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+    body: "repo=me%2Fnotes",
+  });
+  expect(done.status).toBe(200);
+  expect(await done.text()).toContain("http://127.0.0.1:5555/callback?code=");
+  // ログインの途中（vw_pending）は、この応答で消す。ブラウザのログイン（vw_session）は作らない
+  const cookies = done.headers.getSetCookie();
+  expect(cookies.some((c) => /^vw_pending=;/.test(c))).toBe(true);
+  expect(cookies.some((c) => /^vw_session=[^;]/.test(c))).toBe(false);
+  expect(github.calls.some((c) => c.includes("/repos/me/wiki"))).toBe(false);
 });
