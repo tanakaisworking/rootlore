@@ -1636,10 +1636,23 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   margin: 8px 0 0 !important;
 }
 
-// アカウントのページの「AI アプリで使う」（components/vault_web_mcp_section.tsx）。
+// 設定のページの「AIアプリ（MCP）」（components/vault_web_mcp_section.tsx）。
 // URL とコマンドは1行で見せ、はみ出す分は欄の中で横に送る
 .vw-mcp-row {
   margin-top: 12px;
+}
+
+// デスクトップ版だけの「このパソコンの内蔵サーバー」。リモートの説明と線で分ける
+.vw-mcp-local {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--panel-border-color);
+
+  h4 {
+    margin: 0 0 6px;
+    font-size: 15px;
+    font-weight: 600;
+  }
 }
 
 .vw-mcp-label {

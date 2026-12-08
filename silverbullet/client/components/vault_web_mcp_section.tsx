@@ -1,16 +1,28 @@
-// vault-web: アカウントのページの「AI アプリで使う」。リモートの MCP（Worker の /mcp、worker/mcp.ts）の URL と、
+// vault-web: 設定のページの「AIアプリ（MCP）」。リモートの MCP（Worker の /mcp、worker/mcp.ts）の URL と、
 // Claude Code・Codex に足すコマンドを出す。AI アプリに足すと、GitHub でのログインを求められる（worker/mcp_auth.ts）。
-// デスクトップ版は手元の MCP（desktop/src-tauri/src/mcp.rs）を持ち、画面の場所も手元なので出さない（vault_web_dialogs.tsx）。
+// デスクトップ版は画面が手元のサーバーから出るので、リモートの URL は rootlore.app に固定し、
+// 内蔵の MCP（desktop/src-tauri/src/mcp.rs、接続の設定は mcp_config.rs が書く mcp.json）の場所も添える。
 import { Button } from "@silverbulletmd/silverbullet/ui";
 import type { Client } from "../client.ts";
 import { copyToClipboard } from "../clipboard.ts";
 import { t } from "../vault_web_i18n.ts";
+import { isDesktopApp } from "./vault_web_feedback_view.tsx";
 
 /** AI アプリに足すときの名前（コマンドの rootlore） */
 const SERVER_NAME = "rootlore";
 
-export function mcpServerUrl(origin: string): string {
-  return `${origin}/mcp`;
+/** 公開中のサイトの MCP。デスクトップ版はここを使う */
+const PUBLIC_MCP_URL = "https://rootlore.app/mcp";
+
+export function mcpServerUrl(origin: string, desktop: boolean): string {
+  return desktop ? PUBLIC_MCP_URL : `${origin}/mcp`;
+}
+
+/** 内蔵の MCP の接続の設定（mcp_config.rs: macOS は app_data_dir、Windows は app_local_data_dir。識別子は tauri.conf.json） */
+export function localMcpConfigPath(userAgent: string): string {
+  return /Windows/.test(userAgent)
+    ? "%LOCALAPPDATA%\\jp.hibachi.rootlore\\mcp.json"
+    : "~/Library/Application Support/jp.hibachi.rootlore/mcp.json";
 }
 
 function CopyRow({ client, label, text }: { client: Client; label: string; text: string }) {
@@ -44,15 +56,15 @@ function CopyRow({ client, label, text }: { client: Client; label: string; text:
   );
 }
 
-export function McpSection({ client }: { client: Client }) {
-  const url = mcpServerUrl(location.origin);
+export function McpSection({ client, desktop = isDesktopApp() }: { client: Client; desktop?: boolean }) {
+  const url = mcpServerUrl(location.origin, desktop);
   return (
     <section className="vw-dialog-section">
-      <h3>{t("AIアプリで使う", "Use with AI apps")}</h3>
+      <h3>{t("AIアプリ（MCP）", "AI apps (MCP)")}</h3>
       <p className="vw-account-sub">
         {t(
-          "Claude Code や Codex などの AI アプリから、ノートを探して読めるようになります。追加すると GitHub でのログインを求められます。AI アプリはノートを読むだけで、書き換えません。",
-          "Let AI apps like Claude Code and Codex search and read your notes. When you add Rootlore, the app asks you to sign in with GitHub. AI apps can only read your notes, not change them.",
+          "Claude Code や Codex などの AI アプリから、ノートを探して読めます。AI アプリに追加すると、GitHub でのログインとリポジトリの選択を求められます。AI アプリはノートを読むだけで、書き換えません。",
+          "Let AI apps like Claude Code and Codex search and read your notes. When you add Rootlore, the app asks you to sign in with GitHub and choose a repository. AI apps can only read your notes, not change them.",
         )}
       </p>
       <CopyRow client={client} label={t("MCPサーバーのURL", "MCP server URL")} text={url} />
@@ -64,6 +76,22 @@ export function McpSection({ client }: { client: Client }) {
           "In Claude on the web or desktop, add this URL under Settings > Connectors.",
         )}
       </p>
+      {desktop && (
+        <div className="vw-mcp-local">
+          <h4>{t("このパソコンの内蔵サーバー", "Built-in server on this computer")}</h4>
+          <p className="vw-account-sub">
+            {t(
+              "上のURLは、どのパソコンからも、クラウドのAIからも使えます。このパソコンのAIアプリなら、アプリの内蔵サーバーも使えます。内蔵サーバーは Rootlore を開いている間だけ動き、ここで開いているノートを読みます。アドレスと鍵は次のファイルにあります。",
+              "The URL above works from any computer and from AI services in the cloud. AI apps on this computer can also use the server built into this app. It runs only while Rootlore is open and reads the notes open here. Its address and key are in this file.",
+            )}
+          </p>
+          <CopyRow
+            client={client}
+            label={t("接続の設定ファイル", "Connection file")}
+            text={localMcpConfigPath(navigator.userAgent)}
+          />
+        </div>
+      )}
     </section>
   );
 }

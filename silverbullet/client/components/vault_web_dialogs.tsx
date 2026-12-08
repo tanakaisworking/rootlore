@@ -453,6 +453,8 @@ function SettingsPage({ client }: { client: Client }) {
           }}
         />
       </Section>
+      {/* AI アプリからノートを読む（MCP）。URL・足し方・内蔵サーバーとの使い分けはここだけに書く */}
+      <McpSection client={client} />
       <Section title={t("エラーの報告", "Error reports")}>
         <Choices
           label={t("エラーの報告", "Error reports")}
@@ -846,8 +848,6 @@ function AccountPage({ client }: { client: Client }) {
           )}
         </Section>
       )}
-      {/* AI アプリからノートを読む（リモートの MCP）。デスクトップ版は手元の MCP があるので出さない */}
-      {repo && !isDesktopApp() && <McpSection client={client} />}
       <Section>
         <ConfirmAction
           label={t("ログアウト", "Sign out")}

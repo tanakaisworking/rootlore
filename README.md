@@ -10,6 +10,7 @@
 <p align="center">
   <a href="https://github.com/tanakaisworking/rootlore/releases/latest"><strong>Download for macOS</strong></a> ·
   <a href="https://rootlore.app/v/">Open the web app (beta)</a> ·
+  <a href="#use-with-ai-apps-mcp">Use with AI apps (MCP)</a> ·
   <a href="https://github.com/tanakaisworking/rootlore/issues/new">Send feedback</a>
 </p>
 
@@ -19,6 +20,25 @@
 </picture>
 
 Rootlore is an open-source Mac app that turns a GitHub repository of Markdown notes into a workspace. Your repository stays the source of truth: no sync app, no export step. Connect it with your own GitHub token, and the app talks to GitHub directly. A web version is in open beta, and anyone with a GitHub account can try it.
+
+## Use with AI apps (MCP)
+
+Rootlore runs an MCP server at `https://rootlore.app/mcp`. AI apps that support remote MCP servers, such as Claude Code, Codex, and Claude, can search and read the notes in your repository with three read-only tools: `search_notes`, `read_note`, and `list_notes`. They can't change your notes.
+
+Add the server to your app, then sign in with GitHub when the app asks:
+
+```sh
+# Claude Code
+claude mcp add --transport http rootlore https://rootlore.app/mcp
+# Codex
+codex mcp add rootlore --url https://rootlore.app/mcp
+```
+
+In Claude on the web or desktop, add the URL under Settings → Connectors. Settings in Rootlore (web and Mac app) shows the same URL and commands, with a copy button.
+
+When an app connects, Rootlore first asks whether to allow it. Then you sign in with GitHub and choose a repository, as in the browser. The app gets a token that works only at `/mcp` and only for that repository. Tokens last up to an hour, and each renewal also renews your GitHub sign-in. If you revoke Rootlore on GitHub (Settings → Applications → Authorized GitHub Apps), connected apps lose access within the hour and must sign in again. If you remove the GitHub App from the repository, its notes stop being readable right away.
+
+The Mac app also has a built-in MCP server for AI apps on the same computer. It runs only while the app is open, and Settings shows where its connection file is. Use `https://rootlore.app/mcp` from other computers and from AI services in the cloud; on your Mac, either one works.
 
 ## Why Rootlore
 
@@ -67,25 +87,6 @@ The token is stored in the macOS Keychain, and the app sends your notes only to 
 3. Install the GitHub App on that repository only. If you installed it on several repositories, Rootlore asks which one to open. You can switch later on the Account page.
 
 The App requests read and write access to Contents for the repositories you install it on, and no others. Rootlore reads and writes only the one you open. You can remove the App from any repository in your GitHub settings. Sign-in and repository access are separate steps, so you can see exactly what you are granting.
-
-### With AI apps (MCP)
-
-The web version runs a remote MCP server at `https://rootlore.app/mcp`. AI apps that support remote MCP servers can search and read the notes in your repository with three read-only tools: `search_notes`, `read_note`, and `list_notes`. They can't change your notes.
-
-Add the server to your app, then sign in with GitHub when the app asks:
-
-```sh
-# Claude Code
-claude mcp add --transport http rootlore https://rootlore.app/mcp
-# Codex
-codex mcp add rootlore --url https://rootlore.app/mcp
-```
-
-In Claude on the web or desktop, add the URL under Settings → Connectors. The Account page of the web version shows the same URL and commands.
-
-When an app connects, Rootlore first asks whether to allow it. Then you sign in with GitHub and choose a repository, as in the browser. The app gets a token that works only at `/mcp` and only for that repository. Tokens last up to an hour, and each renewal also renews your GitHub sign-in. If you revoke Rootlore on GitHub (Settings → Applications → Authorized GitHub Apps), connected apps lose access within the hour and must sign in again. If you remove the GitHub App from the repository, its notes stop being readable right away.
-
-The Mac app has its own local MCP server. The remote one is for other computers and for AI services in the cloud.
 
 ### On the command line
 
