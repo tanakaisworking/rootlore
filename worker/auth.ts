@@ -13,13 +13,15 @@ import {
   messages,
   pageCsp,
   pageLang,
+  postedFromOtherSite,
   repoPage,
   setupPage,
   type FormTarget,
 } from "./pages";
 import { APP_PREFIX } from "./paths";
 import { findRepo, listInstalledRepos, RepoListRejected, type RepoChoice } from "./repos";
-import { seal, unseal, type Session, type SessionRepo } from "./session";
+import { randomToken, seal, unseal, type Session, type SessionRepo } from "./session";
+import { finishMcpLogin, MCP_HANDOFF_ID, mcpConsent, mcpDecide } from "./mcp_auth";
 import type { Env } from "./env";
 
 const SESSION_COOKIE = "vw_session";
@@ -124,11 +126,6 @@ function html(c: C, body: string, status: 200 | 400 | 403 | 404 = 200, formTo?: 
   });
 }
 
-function randomToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(24));
-  return btoa(String.fromCharCode(...bytes)).replace(/[+/=]/g, "");
-}
-
 function sameText(a: string, b: string): boolean {
   const encoder = new TextEncoder();
   const x = encoder.encode(a);
@@ -137,7 +134,7 @@ function sameText(a: string, b: string): boolean {
 }
 
 /** ALLOWED_LOGINS が空なら誰でも。書いてあれば、そのアカウントだけ（セルフホストで自分だけに絞るとき） */
-function allowedLogin(env: Env, login: string): boolean {
+export function allowedLogin(env: Env, login: string): boolean {
   const allowed = (env.ALLOWED_LOGINS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   return allowed.length === 0 || allowed.includes(login.toLowerCase());
 }
@@ -159,8 +156,8 @@ auth.get("/", async (c) => {
   return html(c, loginPage(lang(c)));
 });
 
-/** GitHub の認可へ送る。アプリと CLI のログインなら、戻し先を合言葉の Cookie に一緒に入れる */
-async function startOAuth(c: C, desktop?: Desktop) {
+/** GitHub の認可へ送る。アプリと CLI・MCP のログインなら、戻し先を合言葉の Cookie に一緒に入れる */
+async function startOAuth(c: C, desktop?: Handoff) {
   const config = await app(c);
   if (!config) return c.redirect("/.auth");
   const state = randomToken();
@@ -235,7 +232,7 @@ function sessionRepo(choice: RepoChoice): SessionRepo {
   return { owner: choice.owner, repo: choice.repo, branch: choice.branch };
 }
 
-type Pending = { session: Session; desktop?: Desktop };
+type Pending = { session: Session; desktop?: Handoff };
 
 async function writePending(c: C, pending: Pending) {
   setCookie(c, PENDING_COOKIE, await seal(pending, c.env.SESSION_SECRET), {
@@ -260,14 +257,16 @@ async function readPending(c: C): Promise<Pending | null> {
  * リポジトリが決まったログインを仕上げる。ブラウザなら Cookie に入れてアプリへ。
  * アプリと CLI のログインは、ブラウザのログイン（Cookie）を変えずに、専用のトークンとして渡す。
  * refresh token は1回しか使えないので、ブラウザと共有すると片方の更新でもう片方が切れる
+ * MCP（AI アプリ）のログインも同じく専用のトークンにして、MCP の許可に結び付ける（worker/mcp_auth.ts）
  */
-async function finishLogin(c: C, session: Session, desktop: Desktop | null | undefined) {
+async function finishLogin(c: C, session: Session, desktop: Handoff | null | undefined) {
   // 前に中断したログインの途中が残っていたら捨てる（あとで選ぶ画面を開いたときに使われないように）
   deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
   if (!desktop) {
     await writeSession(c, session);
     return c.redirect(`${APP_PREFIX}/`);
   }
+  if ("mcp" in desktop) return finishMcpLogin(c, session, desktop.mcp);
   const handoff = randomToken();
   await c.env.APP_KV.put(
     DESKTOP_CODE_PREFIX + handoff,
@@ -286,6 +285,12 @@ async function finishLogin(c: C, session: Session, desktop: Desktop | null | und
  */
 type Desktop = { state: string; port?: number; challenge: string; login?: string };
 
+/**
+ * ブラウザのログインのほかに、ログインの途中で運ぶ戻し先。アプリと CLI（Desktop）か、MCP の AI アプリ（mcp は同意した要求の番号）。
+ * login の意味は Desktop と同じ
+ */
+type Handoff = Desktop | { mcp: string; login?: string };
+
 const GITHUB_LOGIN = /^[A-Za-z0-9-]{1,39}$/;
 
 function parseDesktop(state: string, portText: string | undefined, challenge: string): Desktop | null {
@@ -296,12 +301,19 @@ function parseDesktop(state: string, portText: string | undefined, challenge: st
   return { state, port, challenge };
 }
 
-function encodeDesktop(desktop: Desktop): string {
+function encodeDesktop(desktop: Handoff): string {
+  if ("mcp" in desktop) return ["mcp", desktop.mcp, ...(desktop.login ? [desktop.login] : [])].join(".");
   const parts = [desktop.state, desktop.port ?? "", desktop.challenge];
   return (desktop.login ? [...parts, desktop.login] : parts).join(".");
 }
 
-function decodeDesktop(text: string): Desktop | null {
+function decodeDesktop(text: string): Handoff | null {
+  if (text.startsWith("mcp.")) {
+    const [, mcp, login, ...rest] = text.split(".");
+    if (rest.length > 0 || !mcp || !MCP_HANDOFF_ID.test(mcp)) return null;
+    if (login === undefined) return { mcp };
+    return GITHUB_LOGIN.test(login) ? { mcp, login } : null;
+  }
   const [state, port, challenge, login, ...rest] = text.split(".");
   if (rest.length > 0 || state === undefined || challenge === undefined) return null;
   const desktop = parseDesktop(state, port, challenge);
@@ -350,6 +362,25 @@ auth.post("/desktop/redeem", async (c) => {
   await writeSession(c, session);
   return c.json({ login: session.login });
 });
+
+// MCP（AI アプリ）の接続の入口（worker/mcp_auth.ts）。AI アプリがブラウザで開く。同意の画面を出す
+auth.get("/mcp", (c) => mcpConsent(c));
+
+// 同意の画面の「許可」で、GitHub のログインへ。中断したアプリや CLI のログインの残りは消す（/desktop と同じ）。
+// 手元の開発（DEV_GITHUB_TOKEN、localhost だけ）では GitHub のログインを省き、そのトークンと DEV_GITHUB_REPO で許可する
+auth.post("/mcp", (c) =>
+  mcpDecide(c, (handoff) => {
+    const dev = devToken(c);
+    if (dev) {
+      const now = Date.now();
+      const repo = devRepo(c.env) ?? undefined;
+      return finishMcpLogin(c, { login: "dev", repo, accessToken: dev, accessTokenExpiresAt: now + 8 * 3600_000, refreshToken: "", refreshTokenExpiresAt: now + 30 * 86400_000 }, handoff.mcp);
+    }
+    deleteCookie(c, DESKTOP_COOKIE, { path: "/.auth" });
+    deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
+    return startOAuth(c, handoff);
+  }),
+);
 
 function installUrl(config: AppConfig): string {
   return `https://github.com/apps/${config.slug}/installations/new`;
@@ -460,8 +491,7 @@ auth.get("/repo", async (c) => {
 
 auth.post("/repo", async (c) => {
   // よそのページから送らせない（Cookie も SameSite=Lax で、よそからの POST には付かない）
-  const origin = c.req.header("Origin");
-  if (origin && origin !== new URL(c.req.url).origin) return c.text("Forbidden", 403);
+  if (postedFromOtherSite(c.req.header("Origin"), c.req.url)) return c.text("Forbidden", 403);
   const source = await repoSource(c);
   if (!source) return c.redirect("/.auth/login");
   const form = await c.req.parseBody();

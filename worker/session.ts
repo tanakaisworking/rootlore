@@ -17,6 +17,12 @@ export type Session = {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+/** 推測できない番号（英数字32文字）。ログインの合言葉や、受け渡しの番号に使う */
+export function randomToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return btoa(String.fromCharCode(...bytes)).replace(/[+/=]/g, "");
+}
+
 async function importKey(secret: string): Promise<CryptoKey> {
   if (secret.length < 32) throw new Error("SESSION_SECRET must be at least 32 characters");
   const raw = await crypto.subtle.digest("SHA-256", encoder.encode(secret));

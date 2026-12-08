@@ -1636,6 +1636,42 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   margin: 8px 0 0 !important;
 }
 
+// アカウントのページの「AI アプリで使う」（components/vault_web_mcp_section.tsx）。
+// URL とコマンドは1行で見せ、はみ出す分は欄の中で横に送る
+.vw-mcp-row {
+  margin-top: 12px;
+}
+
+.vw-mcp-label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--subtle-color);
+  font-size: 12px;
+}
+
+.vw-mcp-value {
+  display: flex;
+  gap: 6px;
+
+  input {
+    flex: 1;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 6px 10px;
+    border: 1px solid var(--panel-border-color);
+    border-radius: 6px;
+    background: var(--root-background-color);
+    color: var(--root-color);
+    font-family: #{$vw-mono};
+    font-size: 13px;
+  }
+
+  // 写すボタンは共通の Button。幅を縮ませない
+  > button {
+    flex: none;
+  }
+}
+
 .vw-profile {
   align-items: center;
   gap: 14px;

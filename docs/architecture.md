@@ -80,6 +80,18 @@ All note bodies live in the browser because backlinks, the graph, tags, and full
 - Access tokens expire after 8 hours, and refresh tokens are single-use. When a token expires, `/api/gh` returns 401 `{error:"refresh"}`. The client and Service Worker run `POST /.auth/refresh` once under a Web Lock and retry once (`client/vault_web_fetch.ts`).
 - Pin the REST `X-GitHub-Api-Version` header. `2022-11-28` remains valid until 2028-03-10; the current version is `2026-03-10`.
 
+### Remote MCP (Worker)
+
+Added on 2026-12-08 so AI tools on other computers and in the cloud can read notes without the Mac app.
+
+- `/mcp` is a Streamable HTTP MCP server with three read-only tools, `search_notes`, `read_note`, and `list_notes`. Their names, arguments, and results match the Mac app's local server (`desktop/src-tauri/src/mcp.rs`, `mcp.js`), so an AI sees the same tools either way. The note filter, search, and scoring live in `worker/notes.ts`; change both places together.
+- Authorization follows the MCP authorization spec (OAuth 2.1). The Worker is the authorization server, built on `@cloudflare/workers-oauth-provider` (`worker/main.ts`), which handles discovery (`/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`), dynamic registration and Client ID Metadata Documents, PKCE, token issuance, refresh, and revocation. The MCP handler is `createMcpHandler` from `@modelcontextprotocol/server` (stateless; no Durable Object). The OAuth endpoints sit under `/.auth/mcp` because the landing-page Worker that owns rootlore.app already forwards `/.auth`; it also forwards `/mcp` and the two `/.well-known` documents.
+- Identity comes from the existing GitHub sign-in. `/.auth/mcp` shows a consent page (client name, verified domain or an "unverified" note, the redirect host, and a warning for local apps); on Allow it runs the same flow as the desktop and CLI sign-in (`worker/auth.ts`): GitHub authorize → App install if needed → repository choice. The approved request waits in `APP_KV` for 15 minutes, encrypted, and only its random ID travels in the login cookies. The sign-in issues its own GitHub token, separate from the browser's, because refresh tokens are single-use.
+- The grant's props are the same `Session` the browser keeps in its cookie (GitHub tokens and the chosen repository). The library encrypts props with a key derived from the token and stores tokens only as hashes in `OAUTH_KV`. Every tool call reads GitHub with that user's token and only the chosen repository, so one user's token cannot reach another user's notes.
+- MCP access tokens last at most one hour and never outlive the GitHub token. Every MCP refresh also refreshes the GitHub token; if GitHub refuses (the user revoked Rootlore), the refresh answers `invalid_grant` and the library revokes the grant, so the AI app must sign in again. Removing an account from `ALLOWED_LOGINS` stops both tool calls and refreshes. The grant expires with the GitHub refresh token (about six months).
+- Search fetches note bodies on each call (GraphQL, 250 per request, 5 requests at a time) and keeps nothing afterwards. A 3,400-note vault takes 14 GraphQL requests.
+- `global_fetch_strictly_public` is on so the Worker cannot be pointed at internal addresses when it fetches a client's metadata document.
+
 ## Security
 
 - SilverBullet executes `space-lua` blocks in notes and exposes network functions such as `net.proxyFetch`. Rootlore notes are written largely by AI, so prompt injection in a document the AI reads could plant malicious code in a note. Running with the signed-in user's permissions could then rewrite the repository or exfiltrate its contents.
