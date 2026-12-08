@@ -31,10 +31,12 @@ async function github(token: string, path: string, init: RequestInit = {}): Prom
   if (res.status === 401) throw new GitHubUnauthorized("GitHub rejected the token");
   // 利用上限（1時間あたり。検索は呼ぶたびに本文を取り直すので当たりうる）。アクセス権の問題と取り違えさせない
   if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) {
-    throw new NotesError("GitHub の利用上限に達しました。しばらく待ってから、もう一度試してください。");
+    throw new NotesError(RATE_LIMITED);
   }
   return res;
 }
+
+const RATE_LIMITED = "GitHub の利用上限に達しました。しばらく待ってから、もう一度試してください。";
 
 function repoPath({ owner, repo }: Repo): string {
   return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
@@ -86,7 +88,12 @@ async function eachNoteText(token: string, repo: NotesRepo, list: Note[], visit:
       body: JSON.stringify(blobsGraphQL({ shas }, repo)),
     });
     if (!res.ok) throw new Error(`GitHub GraphQL failed: ${res.status}`);
-    const body = (await res.json()) as { data?: { repository?: Record<string, GqlBlob> | null } };
+    const body = (await res.json()) as {
+      data?: { repository?: Record<string, GqlBlob> | null } | null;
+      errors?: { type?: string }[];
+    };
+    // GraphQL の利用上限は 200 のまま errors で返る
+    if (body.errors?.some((e) => e.type === "RATE_LIMITED")) throw new NotesError(RATE_LIMITED);
     const found = body.data?.repository;
     if (!found) throw new Error("GitHub GraphQL returned no repository");
     const texts = new Map<string, string>();
