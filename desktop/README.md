@@ -1,6 +1,6 @@
 # Rootlore desktop
 
-The macOS app for Rootlore (Tauri 2). It bundles the same interface as the web app, serves it from a local server, and exposes "search" and "read" to AI tools over MCP. The app writes a diagnostic log to `~/Library/Logs/rootlore-desktop.log`.
+Rootlore uses Tauri 2 on macOS and Windows x64. It bundles the same interface as the web app, serves it from a local server, and exposes "search" and "read" to AI tools over MCP. The diagnostic log is `~/Library/Logs/rootlore-desktop.log` on macOS and `%LOCALAPPDATA%\jp.hibachi.rootlore\logs\rootlore-desktop.log` on Windows.
 
 The macOS menu lives in `src-tauri/src/menu.rs`. The client reports the UI language and save-button state from `client/vault_web_desktop_menu.ts` through `set_menu_state`. Menu actions pass only allowlisted IDs to existing client commands; cut, copy, and paste use the operating system.
 
@@ -17,7 +17,7 @@ Any web page or app can open a `rootlore://` link, so this link does one thing: 
 - A refused link shows one message as a sheet on the app window. Further refusals are ignored until that sheet is closed, and quitting the app closes it. If the window cannot be found, no message is shown (`page-link-dialog-no-parent` in the log) rather than a system alert that would outlive the app. It writes `page-link-rejected` or `page-link-other-repository` to the log; an opened one writes `page-link-open`. The log never contains the link.
 - A link that launches the app arrives before the app has set up its handler, so the app opens it from `get_current()` once the window exists.
 - The note opens by loading its URL, like View → Reload. A draft being edited stays in local storage.
-- `rootlore://auth` (the sign-in return) is handled separately and is unchanged.
+- The Windows installer registers `rootlore://`. A browser callback starts another process briefly, which forwards the URL to the running app. `rootlore://auth` returns to the sign-in attempt started by that app.
 
 ## Crash safety
 
@@ -31,7 +31,9 @@ The first time a new version opens, the app shows Update History (`silverbullet/
 
 - Manifest: `https://github.com/tanakaisworking/rootlore/releases/latest/download/latest.json`, a file attached to the latest app release.
 - Before building a release, add its notes (Japanese and English) to the top of `silverbullet/client/vault_web_releases.ts`, with the same version as `src-tauri/tauri.conf.json`.
-- To release the app: create a `v<version>` release of `tanakaisworking/rootlore` with `Rootlore.app.tar.gz`, its `.sig`, `latest.json` (this release's download URL and signature), and the current `cli-latest.json`. Mark it as the latest release. The manifest goes live with the release, so attach everything in one step.
+- To release the app (macOS only, the current release): create a `v<version>` release of `tanakaisworking/rootlore` with `Rootlore.app.tar.gz`, its `.sig`, `latest.json` (this release's download URL and signature), and the current `cli-latest.json`. Mark it as the latest release. The manifest goes live with the release, so attach everything in one step.
+- The Windows app is not released yet. Until the owner approves the Windows release, keep using the macOS-only step above, and do not run `scripts/publish-desktop-release.sh`: it adds a `windows-x86_64` entry to `latest.json` and publishes the Windows installer.
+- After the Windows release is approved, a Mac and Windows release uses this instead. Build from the same approved main commit. Build and sign the macOS arm64 updater as usual. Start the Windows build with `gh workflow run desktop-windows.yml --ref main -f sign_updater=true` and wait for it to finish. Then put `Rootlore.app.tar.gz` and its `.sig` in a fresh directory, and from the approved checkout run `bash scripts/publish-desktop-release.sh "$windows_run_id" "$assets" "$notes"`. It downloads the signed installer from the matching Windows run, prepares the manifest, carries forward `cli-latest.json`, publishes the assets together, and compares the public manifest and Windows installer with the built files.
 - Apps up to 0.0.8 read `https://raw.githubusercontent.com/tanakaisworking/rootlore-releases/main/latest.json` instead. That archived repository points them to 0.0.9, which reads the new location.
 - Update archives are signed with the updater key. The public key is in `src-tauri/tauri.conf.json` under `plugins.updater.pubkey`, so the app installs only builds signed by the matching private key.
 
@@ -51,7 +53,7 @@ The app **bundles the UI** instead of loading the hosted site. It copies the out
 
 Both use the same sign-in screen (`/.auth`). The token field appears only in the locally running app; the client checks whether `/connect/available` exists.
 
-- The token is stored in the macOS Keychain. It is never exposed to page JavaScript.
+- The desktop stores credentials in the macOS Keychain or Windows Credential Manager. Page JavaScript has no access to them.
 - For development and automated checks, set `ROOTLORE_GITHUB_TOKEN` in the app's environment. The app then connects with the direct token and never reads, writes, or deletes Keychain items, so no Keychain prompt appears. The environment variable wins over a token entered in the form and over a previous GitHub App sign-in. The repository still comes from the saved connection (`connection.json`); connect once from the form if there is none. Start the app with the variable in one of these ways:
   - `ROOTLORE_GITHUB_TOKEN="$(gh auth token)" Rootlore.app/Contents/MacOS/rootlore-desktop`
   - `open --env "ROOTLORE_GITHUB_TOKEN=$(gh auth token)" -a Rootlore.app "rootlore://open?repo=…&page=…"` opens a note from a link while the app is not running. `open --env ROOTLORE_GITHUB_TOKEN` without `=value` does not pass the value, and the app falls back to the Keychain.
@@ -68,6 +70,8 @@ npx tauri build --bundles app   # unsigned, for local use
 ```
 
 The app is about 35 MB (19 MB UI + 15 MB app). After changing the UI, users do not receive it until a new build ships.
+
+On Windows, the **Windows Desktop** workflow builds the per-user NSIS installer with the web UI and `rootlore-cli.exe`. Pull requests run the installed-app smoke checks and test updating from an older installer with a temporary signing key on Windows Server x64. A second job installs the same x64 build on Windows 11 Arm using x64 emulation, checks protocol forwarding, and reads a GitHub Markdown note through the app's local server before and after restarting with a test connection profile and a read-only CI token. Owner-triggered runs on a branch in this repository also save, reopen, and edit a real GitHub note through the installed app on a disposable branch. The workflow uploads the installer as `rootlore-windows-x64`.
 
 ## Command-line tool
 

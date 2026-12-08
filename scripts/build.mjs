@@ -9,7 +9,7 @@
 
 import { createHash } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -120,7 +120,7 @@ const contentTypes = { md: "text/markdown", js: "application/javascript", base: 
 const base = join(dist, "_base_fs");
 const manifest = [];
 for (const path of await listFiles(base)) {
-  const name = relative(base, path);
+  const name = relative(base, path).split(sep).join("/");
   const ext = name.split(".").pop();
   if (!(ext in contentTypes)) continue;
   // GitHubSpacePrimitives が同梱として読むのは Library/Std/ の中だけ。base_fs にはほかに
