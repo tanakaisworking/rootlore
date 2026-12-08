@@ -1,5 +1,7 @@
 // ログインまわりの画面。アプリ本体（SilverBullet）が動く前に出すので、Worker が HTML を返す。
 
+import type { ConsentDescription } from "@cloudflare/workers-oauth-provider";
+
 export type Lang = "ja" | "en";
 
 /**
@@ -19,6 +21,15 @@ export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 }
 
+/**
+ * フォームがよそのサイトから送られたか。この画面は referrer を送らない（page() の meta）ので、
+ * ブラウザはこのサイトのフォームからの送信にも Origin を "null" と付ける。"null" と無しは、このサイトからとして通す
+ * （よそからの POST には SameSite=Lax の Cookie が付かないので、ログインの途中の状態も使えない）
+ */
+export function postedFromOtherSite(origin: string | undefined, url: string): boolean {
+  return !!origin && origin !== "null" && origin !== new URL(url).origin;
+}
+
 const style = `
 :root { color-scheme: light dark; --bg:#f7f6f3; --card:#fff; --text:#1f1e1b; --muted:#6b675f; --line:#e4e1da; --accent:#2f5d50; --accent-text:#fff; }
 @media (prefers-color-scheme: dark) { :root { --bg:#191917; --card:#22221f; --text:#ecebe6; --muted:#a19d93; --line:#34332e; --accent:#7fb3a2; --accent-text:#13201c; } }
@@ -34,6 +45,8 @@ code { font-size:.92em; background:var(--bg); border:1px solid var(--line); bord
 .button { display:block; width:100%; margin-top:20px; padding:13px 16px; border:0; border-radius:10px; background:var(--accent); color:var(--accent-text);
   font:inherit; font-weight:600; text-align:center; text-decoration:none; cursor:pointer; }
 .button:focus-visible { outline:3px solid var(--line); outline-offset:2px; }
+.button.secondary { margin-top:8px; background:transparent; color:var(--text); border:1px solid var(--line); font-weight:400; }
+.warning { color:var(--text); border-left:3px solid var(--accent); padding-left:10px; }
 .note { font-size:13px; margin-top:16px; }
 .note a { color:var(--text); }
 .repos { display:grid; gap:8px; margin:20px 0 0; }
@@ -93,6 +106,32 @@ export function installPage(lang: Lang, installUrl: string): string {
 <a class="button" href="${escapeHtml(installUrl)}">${tr(lang, "GitHubで許可", "Allow on GitHub")}</a>
 <p class="note">${tr(lang, "許可が完了すると、この画面に戻ります。", "You'll come back here once access is granted.")}</p>
 <p class="note">${tr(lang, "ノートのリポジトリがまだないときは、", "No notes repository yet? ")}<a href="https://github.com/new" target="_blank" rel="noopener noreferrer">${tr(lang, "GitHubで新しく作成", "Create one on GitHub")}</a>${tr(lang, "してから許可してください。非公開（Private）にできます。", " first. It can be private.")}</p>`,
+  );
+}
+
+/**
+ * MCP（AI アプリ）の接続を許可するかを聞く画面（worker/mcp_auth.ts）。
+ * アプリの名前・戻し先は AI アプリが送ってきたものなので、必ずエスケープする。名前は確かめられていないことも書く
+ */
+export function consentPage(lang: Lang, details: ConsentDescription, handle: string): string {
+  const name = `<strong>${escapeHtml(details.clientName)}</strong>`;
+  const host = `<strong>${escapeHtml(details.redirectHost)}</strong>`;
+  const origin = details.clientDomain
+    ? tr(lang, `提供元: <strong>${escapeHtml(details.clientDomain)}</strong>`, `Published by <strong>${escapeHtml(details.clientDomain)}</strong>.`)
+    : tr(lang, "アプリの名前はアプリ自身が名乗ったもので、Rootlore では確かめていません。", "The app's name comes from the app itself. Rootlore hasn't verified it.");
+  return page(
+    lang,
+    tr(lang, "AI アプリの接続", "Connect an AI app"),
+    `<h1>${tr(lang, `${name} に、ノートを読むことを許可しますか？`, `Allow ${name} to read your notes?`)}</h1>
+<p>${tr(lang, "許可すると、このアプリは GitHub でログインしたあなたとして、選んだリポジトリのノートを探して読めます。ノートを書き換えることはできません。", "If you allow it, this app can search and read the notes in the repository you choose, signed in as you on GitHub. It can't change your notes.")}</p>
+<p>${origin}</p>
+<p>${tr(lang, `許可したあとは ${host} に戻ります。`, `After you allow it, you'll go back to ${host}.`)}</p>
+${details.redirectIsLoopback ? `<p class="warning">${tr(lang, "このパソコンで動いているアプリに戻ります。いま自分で接続を始めたときだけ許可してください。", "This goes back to an app running on this computer. Allow it only if you just started connecting from that app.")}</p>` : ""}
+<form method="post" action="/.auth/mcp">
+<input type="hidden" name="handle" value="${escapeHtml(handle)}">
+<button class="button" type="submit" name="decision" value="approve">${tr(lang, "許可して GitHub でログイン", "Allow and sign in with GitHub")}</button>
+<button class="button secondary" type="submit" name="decision" value="deny">${tr(lang, "キャンセル", "Cancel")}</button>
+</form>`,
   );
 }
 
@@ -184,6 +223,20 @@ export function messages(lang: Lang) {
       title: tr(lang, "ページを表示できませんでした", "Couldn't display this page"),
       message: tr(lang, "時間をおいて、もう一度お試しください。", "Please wait a moment and try again."),
       link: { href: "/", label: tr(lang, "ホームに戻る", "Go to home") },
+    },
+    mcpStartFailed: {
+      title: tr(lang, "接続を始められませんでした", "Couldn't start connecting"),
+      message: tr(lang, "AI アプリから届いた接続の情報を確かめられませんでした。AI アプリから、もう一度接続してください。", "Rootlore couldn't verify the connection request from the AI app. Start connecting again from the app."),
+    },
+    mcpExpired: {
+      title: tr(lang, "接続の有効期限が切れました", "This connection request expired"),
+      message: tr(lang, "時間がたったか、別のブラウザで開かれました。AI アプリから、もう一度接続してください。", "It timed out or was opened in another browser. Start connecting again from your AI app."),
+    },
+    mcpDenied: {
+      title: tr(lang, "接続をキャンセルしました", "Connection canceled"),
+      message: tr(lang, "AI アプリはノートを読めません。このタブは閉じてかまいません。", "The AI app can't read your notes. You can close this tab."),
+      // 行き先は、キャンセルを AI アプリに伝える URL（worker/mcp_auth.ts が差し替える）
+      link: { href: "/", label: tr(lang, "AI アプリに戻る", "Return to the AI app") },
     },
   } satisfies Record<string, Message>;
 }

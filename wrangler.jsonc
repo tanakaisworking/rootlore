@@ -2,8 +2,12 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "rootlore",
   "account_id": "2411aff86697455e163f1737e02bbd85",
-  "main": "./worker/index.ts",
+  // 入口は worker/main.ts（リモートの MCP の OAuth をかぶせ、それ以外は worker/index.ts のアプリへ）
+  "main": "./worker/main.ts",
   "compatibility_date": "2026-11-01",
+  // MCP の OAuth（workers-oauth-provider）が AI アプリの情報（Client ID Metadata Document）を取りに行くとき、
+  // 同じゾーンの中や内側の宛先に向かわせない（SSRF 対策）。Worker のほかの fetch は GitHub と Sentry だけ
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -20,11 +24,20 @@
       "/.ping",
       "/.events",
       "/.logs",
-      "/.logout"
+      "/.logout",
+      // リモートの MCP（worker/mcp.ts）と、AI アプリが OAuth の口を探す場所
+      "/mcp",
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-protected-resource/*"
     ]
   },
   // ログインの途中の状態などを置く KV
-  "kv_namespaces": [{ "binding": "APP_KV", "id": "0d6d106b51914a769167990c7d161c08" }],
+  "kv_namespaces": [
+    { "binding": "APP_KV", "id": "0d6d106b51914a769167990c7d161c08" },
+    // リモートの MCP の許可とトークン（workers-oauth-provider。トークンはハッシュ、ログインのセッションは暗号化して置かれる）
+    { "binding": "OAUTH_KV", "id": "86fd6f91b9bc47aeb9630be1cf91c98d" }
+  ],
   "workers_dev": true,
   "observability": { "enabled": true },
   // エラーの報告（/api/errors、worker/errors.ts）の回数の上限。接続元の IP ごとに1分30件。

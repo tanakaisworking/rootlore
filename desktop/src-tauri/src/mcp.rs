@@ -26,6 +26,7 @@ pub fn mcp_result(state: tauri::State<McpState>, id: u64, ok: bool, payload: Str
     });
 }
 
+// 道具の名前・説明・引数は、Web 版のリモートの MCP（worker/mcp.ts の createServer）と同じにする
 fn tools_list() -> Value {
     json!([
       {"name":"search_notes","description":"Rootlore の Vault（GitHub が正本の Markdown ノート）を、言葉で探す。名前と本文の両方を見て、当たった行を返す。言い換えて何度か探すとよい。",

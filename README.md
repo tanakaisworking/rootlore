@@ -47,7 +47,7 @@ The home screen reads your Git history: a year of contributions, how each folder
 - Keep an in-browser draft while editing. Close the tab or navigate away without losing your work.
 - Drag files between folders. If a move would conflict, Rootlore returns the file and tells you.
 - Use familiar shortcuts: `⌘Z` to undo a move, `⌘,` for settings, and more.
-- Let AI tools search and read your notes through the Mac app's built-in MCP server.
+- Let AI tools search and read your notes over MCP: from the Mac app's built-in server, or from any computer through the web version's server at `https://rootlore.app/mcp`.
 - Work from the CLI when you want to automate.
 
 ## Getting started
@@ -67,6 +67,25 @@ The token is stored in the macOS Keychain, and the app sends your notes only to 
 3. Install the GitHub App on that repository only. If you installed it on several repositories, Rootlore asks which one to open. You can switch later on the Account page.
 
 The App requests read and write access to Contents for the repositories you install it on, and no others. Rootlore reads and writes only the one you open. You can remove the App from any repository in your GitHub settings. Sign-in and repository access are separate steps, so you can see exactly what you are granting.
+
+### With AI apps (MCP)
+
+The web version runs a remote MCP server at `https://rootlore.app/mcp`. AI apps that support remote MCP servers can search and read the notes in your repository with three read-only tools: `search_notes`, `read_note`, and `list_notes`. They can't change your notes.
+
+Add the server to your app, then sign in with GitHub when the app asks:
+
+```sh
+# Claude Code
+claude mcp add --transport http rootlore https://rootlore.app/mcp
+# Codex
+codex mcp add rootlore --url https://rootlore.app/mcp
+```
+
+In Claude on the web or desktop, add the URL under Settings → Connectors. The Account page of the web version shows the same URL and commands.
+
+When an app connects, Rootlore first asks whether to allow it. Then you sign in with GitHub and choose a repository, as in the browser. The app gets a token that works only at `/mcp` and only for that repository. Tokens last up to an hour, and each renewal also renews your GitHub sign-in. If you revoke Rootlore on GitHub (Settings → Applications → Authorized GitHub Apps), connected apps lose access within the hour and must sign in again. If you remove the GitHub App from the repository, its notes stop being readable right away.
+
+The Mac app has its own local MCP server. The remote one is for other computers and for AI services in the cloud.
 
 ### On the command line
 
@@ -118,6 +137,7 @@ Opening the first link (a click, or `open '<link>'` in the terminal) brings the 
 
 - Rootlore does not store note bodies on its servers. Notes travel only between GitHub and your browser.
 - Rootlore keeps only what it needs for sign-in, and the name of the repository you chose, inside your encrypted session cookie. There is no note database.
+- When you connect an AI app over MCP, Rootlore's server keeps that connection so the app can keep reading: your GitHub login name and an encrypted copy of your sign-in and repository choice. Tokens are stored only as hashes. Note bodies pass through to the app and are not stored.
 - On the web version, the operator can technically access the repository you connect. We minimize permissions and do not store notes server-side. If you prefer that no server is involved, use the Mac app with your own token.
 - You can revoke access from GitHub at any time.
 - The app sends error reports (the error type, the stack trace, and browser error messages) to help fix problems. Note contents, file names, and page locations are removed before they leave Rootlore's server. Turn it off in Settings → Error reports. Self-hosted instances send nothing unless they set their own Sentry DSN.

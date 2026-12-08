@@ -13,7 +13,10 @@
     "build:desktop": "npm run build && npm run build:cli && rsync -a --delete dist/ desktop/frontend/"
   },
   "dependencies": {
-    "hono": "^4.13.16"
+    "@cloudflare/workers-oauth-provider": "^1.4.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "hono": "^4.13.16",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261102.1",

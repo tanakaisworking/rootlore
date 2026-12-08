@@ -1,7 +1,16 @@
+import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+
 export type Env = {
   ASSETS: Fetcher;
   /** GitHub App の設定を置く */
   APP_KV: KVNamespace;
+  /**
+   * リモートの MCP の許可とトークン（workers-oauth-provider が使う。worker/main.ts）。
+   * トークンはハッシュだけ、ログインのセッションは暗号化して置かれる
+   */
+  OAUTH_KV: KVNamespace;
+  /** workers-oauth-provider が、/mcp 以外の口（Hono のアプリ）に渡す helper */
+  OAUTH_PROVIDER: OAuthHelpers;
   /**
    * ログインしてよい GitHub アカウント（カンマ区切り）。空か無ければ、誰でもログインできる。
    * セルフホストで自分だけに絞るときに使う

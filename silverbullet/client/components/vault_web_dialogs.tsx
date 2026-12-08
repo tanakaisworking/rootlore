@@ -32,6 +32,7 @@ import { HomeView } from "./vault_web_home_view.tsx";
 import { ShareView } from "./vault_web_share_view.tsx";
 import { SkillsView } from "./vault_web_skills_view.tsx";
 import { FeedbackView, isDesktopApp } from "./vault_web_feedback_view.tsx";
+import { McpSection } from "./vault_web_mcp_section.tsx";
 import { ReleaseNotesView } from "./vault_web_release_notes_view.tsx";
 import { PageFrame as CommonPageFrame } from "./vault_web_page_frame.tsx";
 import { githubApiFetch } from "../vault_web_fetch.ts";
@@ -845,6 +846,8 @@ function AccountPage({ client }: { client: Client }) {
           )}
         </Section>
       )}
+      {/* AI アプリからノートを読む（リモートの MCP）。デスクトップ版は手元の MCP があるので出さない */}
+      {repo && !isDesktopApp() && <McpSection client={client} />}
       <Section>
         <ConfirmAction
           label={t("ログアウト", "Sign out")}

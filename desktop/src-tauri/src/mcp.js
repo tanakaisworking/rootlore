@@ -1,6 +1,7 @@
 
 // Rootlore のデスクトップ版: MCP の道具の中身。アプリ（Rust）が eval で handle を呼び、答えを mcp_result で返す。
 // ノートは Rootlore の本体（globalThis.client）がブラウザの中に持っている分を使う（GitHub には問い合わせない）
+// Web 版のリモートの MCP（worker/notes.ts）も、同じ道具・同じ探し方・同じ返す形にしている。片方を変えたら、もう片方も変える
 (() => {
   // 画面は、公開中のサイト（rootlore.app）か、アプリが同梱した手元のサーバーのどちらでも動く
   const host = location.host;
