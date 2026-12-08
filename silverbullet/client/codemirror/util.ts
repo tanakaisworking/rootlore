@@ -2,6 +2,7 @@
 // Original author: Pranav Karawale
 // License: Apache License 2.0.
 import {
+  Facet,
   type EditorState,
   type Range,
   StateField,
@@ -11,7 +12,6 @@ import type { DecorationSet } from "@codemirror/view";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import type { Client } from "../client.ts";
 import { createIconElement } from "../lib/icon.ts";
-import { programmaticSelection } from "./vault_web_programmatic_selection.ts";
 
 type LinkOptions = {
   text: string;
@@ -179,31 +179,6 @@ export function checkRangeSubset(
   return child[0] >= parent[0] && child[1] <= parent[1];
 }
 
-export const readOnlyCursorActive = StateField.define<boolean>({
-  // vault-web: 作られた時点のカーソルは、読む人が置いたものではない（ページを開いたときの位置や、
-  // 読むだけの設定を後から組み込んだときの位置）。上流は先頭以外なら置いたとみなすが、
-  // それだと開いただけで最初の見出しの `##` が出るので、常に「置いていない」から始める
-  create() {
-    return false;
-  },
-  update(value, tr) {
-    if (value) {
-      return true;
-    }
-    if (tr.annotation(programmaticSelection)) {
-      return false;
-    }
-    // Treat the cursor as active once a transaction *actually moves* the
-    // selection. We compare start/end positions because widgets dispatch a
-    // no-op `{ selection: currentSelection }` on render (to re-measure their
-    // DOM) — that carries `tr.selection` but doesn't move the caret, and must
-    // not count as a deliberate placement.
-    return (
-      tr.selection !== undefined && !tr.startState.selection.eq(tr.newSelection)
-    );
-  },
-});
-
 /**
  * Check if any of the editor cursors is in the given range
  * @param state - Editor state
@@ -211,12 +186,25 @@ export const readOnlyCursorActive = StateField.define<boolean>({
  * @returns True if the cursor is in the range
  */
 export function isCursorInRange(state: EditorState, range: [number, number]) {
-  if (state.readOnly && !state.field(readOnlyCursorActive, false)) {
+  if (isReading(state)) {
     return false;
   }
   return state.selection.ranges.some((selection) =>
     checkRangeOverlap(range, [selection.from, selection.to]),
   );
+}
+
+// Inline edits are temporarily locked during a save, but still look editable.
+export const inlineEditingPresentation = Facet.define<boolean, boolean>({
+  combine: (values) => values.includes(true),
+});
+
+export function isReading(state: EditorState): boolean {
+  return state.readOnly && !state.facet(inlineEditingPresentation);
+}
+
+export function showsMarkdownSource(state: EditorState, client: Client): boolean {
+  return !isReading(state) && client.ui.viewState.uiOptions.markdownSyntaxRendering;
 }
 
 /**

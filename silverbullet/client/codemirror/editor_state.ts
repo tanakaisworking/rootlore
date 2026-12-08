@@ -75,7 +75,6 @@ import { plugLinter } from "./lint.ts";
 import { customEnterCommand } from "./markdown_enter.ts";
 import { createSmartQuoteKeyBindings } from "./smart_quotes.ts";
 import { postScriptPrefacePlugin } from "./top_bottom_panels.ts";
-import { readOnlyCursorActive } from "./util.ts";
 import { captureInlineChange, inlineEditExtensions, inlineEditTransaction, isInlineEditing } from "../vault_web_inline_edit.ts";
 
 export type EditorMode =
@@ -107,10 +106,18 @@ export function createEditorState(
       ),
       buildSharedEditorExtensions(client, mode, readOnly),
       mode.kind === "page"
-        ? buildPageExtensions(client, mode.pageName)
+        ? buildPageExtensions(
+            client,
+            mode.pageName,
+            hasReadOnlyFallback(client, readOnly) && !isInlineEditing(client),
+          )
         : buildTextDocumentExtensions(mode.language),
     ],
   });
+}
+
+function hasReadOnlyFallback(client: Client, readOnly: boolean): boolean {
+  return readOnly || client.ui.viewState.uiOptions.forcedROMode || client.bootConfig.readOnly;
 }
 
 export function createInactiveEditorState(
@@ -158,13 +165,10 @@ export function buildSharedEditorExtensions(
   }
 
   const readOnlyExtensions: Extension[] =
-    readOnly ||
-    client.ui.viewState.uiOptions.forcedROMode ||
-    client.bootConfig.readOnly
+    hasReadOnlyFallback(client, readOnly)
       ? [
           EditorView.editable.of(false),
           EditorState.readOnly.of(true),
-          readOnlyCursorActive,
         ]
       : [];
 
@@ -207,6 +211,7 @@ export function buildSharedEditorExtensions(
 export function buildPageExtensions(
   client: Client,
   pageName: string,
+  readOnly = false,
 ): Extension[] {
   let touchCount = 0;
   let lastMouseDown: { x: number; y: number } | null = null;
@@ -260,7 +265,7 @@ export function buildPageExtensions(
     frontmatterFoldingExtension(client, (state) =>
       Boolean(frontmatterPreviewForState(state, client)),
     ),
-    ...cleanModePlugins(client),
+    ...cleanModePlugins(client, readOnly),
     EditorView.lineWrapping,
     plugLinter(client),
     postScriptPrefacePlugin(client),

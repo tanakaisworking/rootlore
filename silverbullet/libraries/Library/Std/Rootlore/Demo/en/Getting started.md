@@ -35,7 +35,7 @@ You can include a folder, like `[[Demo/Meeting notes]]`.
 
 ## Draw a diagram
 
-A code block whose language is `mermaid` is drawn as a diagram; move the cursor into it to see the source.
+A code block with the language `mermaid` displays a diagram. While editing, place the cursor in the block to see its source.
 
 ```mermaid
 flowchart LR

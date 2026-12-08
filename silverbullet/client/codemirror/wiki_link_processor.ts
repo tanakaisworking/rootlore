@@ -16,7 +16,7 @@ import {
 } from "@silverbulletmd/silverbullet/lib/resolve_path";
 import type { PageMeta } from "@silverbulletmd/silverbullet/type/index";
 import type { Client } from "../client.ts";
-import { isCursorInRange, LinkWidget } from "./util.ts";
+import { isCursorInRange, LinkWidget, showsMarkdownSource } from "./util.ts";
 
 // Cache by page-list identity to avoid parsing every page path for every
 // rendered link on each editor update (O(links * pages)).
@@ -98,7 +98,7 @@ export function processWikiLink(options: WikiLinkProcessorOptions): any[] {
     default: "",
   }[linkStatus];
 
-  const renderingSyntax = client.ui.viewState.uiOptions.markdownSyntaxRendering;
+  const renderingSyntax = showsMarkdownSource(state, client);
 
   if (isCursorInRange(state, [from, to]) || renderingSyntax) {
     if (linkStatus !== "default") {

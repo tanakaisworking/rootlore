@@ -6,6 +6,7 @@ import { sync } from "@silverbulletmd/silverbullet/syscalls";
 import type { Client } from "./client.ts";
 import { customEnterCommand } from "./codemirror/markdown_enter.ts";
 import { diffAndPrepareChanges } from "./codemirror/cm_util.ts";
+import { inlineEditingPresentation } from "./codemirror/util.ts";
 import { decodeNote, gitBlobSha, listDrafts, writeDraft, clearDraft, newDraftId, saveNote, SaveError, type Base } from "./vault_web_save.ts";
 import { t } from "./vault_web_i18n.ts";
 
@@ -54,6 +55,8 @@ export class InlineNoteEditor {
     if (!this.state) return this.fallback;
     return [
       EditorState.readOnly.of(this.state.saving), EditorView.editable.of(!this.state.saving),
+      inlineEditingPresentation.of(true),
+      EditorView.editorAttributes.of({ "data-vw-inline-editing": "true" }),
       Prec.highest(keymap.of([
         { key: "Mod-s", run: () => { void this.save(); return true; } },
         { key: "Escape", run: (view) => { if (!closeCompletion(view)) void this.close(); return true; } },

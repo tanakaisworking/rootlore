@@ -1,4 +1,4 @@
-import { EditorState, type StateField } from "@codemirror/state";
+import { Compartment, EditorState, type StateField } from "@codemirror/state";
 import type { DecorationSet } from "@codemirror/view";
 import { describe, expect, test, vi } from "vitest";
 import { buildExtendedMarkdownLanguage } from "../markdown_parser/parser.ts";
@@ -173,6 +173,27 @@ describe("frontmatter preview policy", () => {
         ranges.push([from, to]);
       });
     expect(ranges).toEqual([[0, doc.indexOf("\nBody")]]);
+  });
+
+  test("hides raw YAML in reading mode even without a custom preview", () => {
+    const extension = frontmatterPreviewPlugin(client({ scriptsLoaded: false }) as never);
+    const mode = new Compartment();
+    let editor = EditorState.create({
+      doc,
+      selection: { anchor: 6 },
+      extensions: [
+        buildExtendedMarkdownLanguage(),
+        mode.of(EditorState.readOnly.of(true)),
+        extension,
+      ],
+    });
+    const ranges: Array<[number, number]> = [];
+    editor.field(extension as StateField<DecorationSet>).between(0, doc.length, (from, to) => {
+      ranges.push([from, to]);
+    });
+    expect(ranges).toEqual([[0, doc.indexOf("\nBody")]]);
+    editor = editor.update({ effects: mode.reconfigure([]) }).state;
+    expect(editor.field(extension as StateField<DecorationSet>).size).toBe(0);
   });
 
   test("does not reuse a preview for another page with identical YAML", () => {

@@ -8,11 +8,13 @@ export type MenuItem = {
 };
 
 export function AnchoredMenu({
+  id,
   trigger,
   header,
   items,
   onClose,
 }: {
+  id?: string;
   trigger: HTMLElement;
   header?: { title: string; subtitle?: string };
   items: MenuItem[];
@@ -73,6 +75,7 @@ export function AnchoredMenu({
 
   return createPortal(
     <div
+      id={id}
       ref={ref}
       className="sb-anchored-menu"
       style={{

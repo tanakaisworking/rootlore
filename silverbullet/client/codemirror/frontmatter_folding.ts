@@ -9,6 +9,7 @@ import type { EditorState, Extension } from "@codemirror/state";
 import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import YAML from "js-yaml";
 import type { Client } from "../client.ts";
+import { isReading, showsMarkdownSource } from "./util.ts";
 import { tagPrefix } from "../../plugs/index/constants.ts";
 import {
   encodePageURI,
@@ -131,6 +132,15 @@ export function selectionIntersectsRange(
     }
     return range.from < to && range.to > from;
   });
+}
+
+export function hasExactFoldedRange(state: EditorState, from: number, to: number): boolean {
+  const folded = foldedRanges(state).iter();
+  while (folded.value) {
+    if (folded.from === from && folded.to === to) return true;
+    folded.next();
+  }
+  return false;
 }
 
 export function shouldAutoFoldFrontmatter(args: {
@@ -266,6 +276,7 @@ export function frontmatterFoldPlaceholderDOM(
     element.onclick = (event) => {
       event.preventDefault();
       event.stopPropagation();
+      if (view.state.readOnly) return;
       view.dispatch({
         effects: unfoldEffect.of({ from: prepared.from, to: prepared.to }),
         selection: { anchor: prepared.editPos },
@@ -335,25 +346,27 @@ export function frontmatterFoldingExtension(
         });
       }
 
-      update(_update: ViewUpdate): void {
-        const block = findFrontmatterBlock(this.view.state);
+      update({ state, startState }: ViewUpdate): void {
+        if (isReading(state)) return;
+        if (isReading(startState)) {
+          queueMicrotask(() => this.foldInitialFrontmatter());
+        }
+        const block = findFrontmatterBlock(state);
         if (
           !block ||
-          (!client.ui.viewState.uiOptions.markdownSyntaxRendering &&
-            !previewAvailable(this.view.state) &&
-            !malformedFrontmatter(this.view.state, block))
+          !hasExactFoldedRange(state, block.from, block.to) ||
+          (!showsMarkdownSource(state, client) &&
+            !previewAvailable(state) &&
+            !malformedFrontmatter(state, block))
         )
           return;
-        const ranges = foldedRanges(this.view.state).iter();
-        while (ranges.value) {
-          if (ranges.from === block.from && ranges.to === block.to) {
+        queueMicrotask(() => {
+          if (!this.destroyed && this.view.state === state) {
             this.view.dispatch({
               effects: unfoldEffect.of({ from: block.from, to: block.to }),
             });
-            return;
           }
-          ranges.next();
-        }
+        });
       }
 
       destroy(): void {
@@ -361,7 +374,7 @@ export function frontmatterFoldingExtension(
       }
 
       private foldInitialFrontmatter(): void {
-        if (this.destroyed) {
+        if (this.destroyed || this.view.state.readOnly) {
           return;
         }
 
@@ -382,8 +395,7 @@ export function frontmatterFoldingExtension(
             ),
             previewAvailable: previewAvailable(this.view.state),
             malformed: malformedFrontmatter(this.view.state, block),
-            syntaxRendering:
-              client.ui.viewState.uiOptions.markdownSyntaxRendering,
+            syntaxRendering: showsMarkdownSource(this.view.state, client),
           })
         ) {
           this.view.dispatch({

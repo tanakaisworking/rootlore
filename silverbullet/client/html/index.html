@@ -8,6 +8,7 @@
         />
         <base href="{{ host_prefix | safe }}/" />
         <link href=".client/apple-touch-icon.png" rel="apple-touch-icon" sizes="180x180" />
+        <meta id="vw-theme-color" name="theme-color" />
         <meta
             content="#e1e1e1"
             media="(prefers-color-scheme: light)"
@@ -45,6 +46,28 @@
             markdown for half a second before live preview kicks in.
         -->
         <script>
+            // Apply the saved Rootlore appearance before the editor or its
+            // settings load. Keep browser chrome in sync with editor_ui.tsx.
+            const root = document.documentElement;
+            const themeColor = document.getElementById("vw-theme-color");
+            const syncThemeColor = () => {
+                const fallback = document.querySelector(
+                    `meta[name="theme-color"][media="(prefers-color-scheme: ${root.dataset.theme})"]`,
+                );
+                if (fallback) themeColor.content = fallback.content;
+            };
+            let savedTheme;
+            try {
+                savedTheme = localStorage.getItem("vw-color-scheme");
+            } catch {}
+            root.dataset.theme = savedTheme === "dark" || savedTheme === "light"
+                ? savedTheme
+                : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+            syncThemeColor();
+            new MutationObserver(syncThemeColor).observe(root, {
+                attributeFilter: ["data-theme"],
+            });
+
             globalThis.requestIdleCallback ||= (callback) =>
                 setTimeout(() => {
                     const start = Date.now();

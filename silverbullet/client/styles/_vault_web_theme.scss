@@ -206,10 +206,9 @@ html[data-theme="dark"] {
   }
 
   // サイドバーの上の部分はサイドバーと同じ色にして、一続きに見せる
-  .sb-nav-spacer,
-  .vw-sidebar-rail-spacer {
+  .sb-nav-spacer {
     background: var(--panel-background-color);
-    border-right: 1px solid var(--panel-border-color);
+    box-shadow: inset -1px 0 var(--panel-border-color);
   }
 }
 
@@ -275,7 +274,7 @@ html[data-theme="dark"] {
 
 // 左のサイドバーを閉じたときの細い帯（components/vault_web_sidebar_rail.tsx）
 #sb-main .vw-sidebar-rail {
-  flex: 0 0 44px;
+  width: var(--vw-sidebar-rail-width);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -295,6 +294,14 @@ html[data-theme="dark"] {
   &:empty {
     display: none;
   }
+}
+
+#sb-top .sb-actions .vw-note-actions-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
 }
 
 // 押して名前を変えられるタイトル（components/top_bar.tsx）。見た目はふつうのタイトルのまま、乗せたときだけ下線
@@ -400,10 +407,6 @@ html[data-theme="dark"] {
     background: var(--ui-surface-hover-background-color);
     color: inherit;
   }
-}
-
-#sb-top .vw-sidebar-rail-spacer {
-  flex: 0 0 44px;
 }
 
 // 左のサイドバーと細い帯の下: 設定とアカウントのボタン（components/vault_web_dialogs.tsx）
@@ -1733,40 +1736,105 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   }
 }
 
-// 左のサイドバーと細い帯は、上部のバーの高さぶん上に伸ばし、画面のいちばん上から始める。
-// 上部のバーの左側（.sb-nav-spacer / .vw-sidebar-rail-spacer）は、ページ名の位置を本文に
-// そろえるために残し、その上にサイドバーを重ねる（上部のバーの z-index は 20）。
-// スマートフォンでは、サイドバーは本文の上に重なって開くので、元のまま
-@media only screen and (min-width: 601px) {
-  #sb-main .sb-nav-root-lhs,
-  #sb-main .vw-sidebar-rail {
-    --vw-top-total: calc(
-      var(--sb-top-height) + var(--sb-standalone-top-offset, 0px)
-    );
-    position: relative;
-    z-index: 21;
-    height: calc(100% + var(--vw-top-total));
-    margin-top: calc(-1 * var(--vw-top-total));
-    padding-top: var(--sb-standalone-top-offset, 0px);
-    box-sizing: border-box;
-  }
+#sb-root {
+  --vw-sidebar-rail-width: 44px;
+  --vw-sidebar-motion: 200ms ease-in-out;
+}
 
-  #sb-main .vw-sidebar-rail {
-    padding-top: calc(8px + var(--sb-standalone-top-offset, 0px));
+.vw-sidebar-size {
+  flex: 0 0 0px;
+  min-width: 0;
+  transition: flex-basis var(--vw-sidebar-motion);
+
+  &[data-rail] {
+    flex-basis: var(--vw-sidebar-rail-width);
   }
 }
 
-// スマートフォンでは帯を出さない（上部のボタンで開く）
+// Resize drags track the pointer directly; only opening and closing need easing.
+#sb-root:has(.sb-resizer-lhs:active) .vw-sidebar-size-lhs,
+#sb-root:has(.sb-resizer-rhs:active) .vw-sidebar-size-rhs {
+  transition: none;
+}
+
+#sb-main .vw-sidebar-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+@media only screen and (min-width: 601px) {
+  #sb-main .vw-sidebar-dock {
+    position: relative;
+    overflow: hidden;
+  }
+
+  // The left dock covers its matching spacer above the editor.
+  #sb-main .vw-sidebar-dock-lhs {
+    --vw-top-total: calc(
+      var(--sb-top-height) + var(--sb-standalone-top-offset, 0px)
+    );
+    z-index: 21;
+    height: calc(100% + var(--vw-top-total));
+    margin-top: calc(-1 * var(--vw-top-total));
+  }
+
+  #sb-main .vw-sidebar-rail {
+    height: 100%;
+    padding-top: calc(8px + var(--sb-standalone-top-offset, 0px));
+  }
+
+  #sb-main .sb-nav-root-lhs {
+    padding-top: var(--sb-standalone-top-offset, 0px);
+  }
+
+  #sb-main .vw-sidebar-dock-rhs .vw-sidebar-panel {
+    justify-content: flex-end;
+  }
+}
+
 @media only screen and (max-width: 600px) {
-  #sb-main .vw-sidebar-rail,
-  #sb-top .vw-sidebar-rail-spacer {
+  #sb-main .vw-sidebar-rail {
     display: none;
+  }
+
+  #sb-main .vw-sidebar-dock:not([data-open]) {
+    pointer-events: none;
+  }
+
+  #sb-main .vw-sidebar-panel {
+    transition: transform var(--vw-sidebar-motion);
+  }
+
+  #sb-main .vw-sidebar-dock-lhs:not([data-open]) .vw-sidebar-panel {
+    transform: translateX(-100%);
+  }
+
+  #sb-main .vw-sidebar-dock-rhs:not([data-open]) .vw-sidebar-panel {
+    transform: translateX(100%);
+  }
+
+  #sb-main .sb-nav-root-lhs,
+  #sb-main .sb-nav-root-rhs {
+    flex: 0 0 100% !important;
+    border: 0;
+  }
+
+  #sb-main .vw-sidebar-dock[data-open] .sb-nav-root {
+    box-shadow: 0 0 18px rgba(0, 0, 0, 0.18);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vw-sidebar-size,
+  #sb-main .vw-sidebar-panel {
+    transition: none;
   }
 }
 
 // スマートフォンで左のサイドバーが開いているとき、裏に見えている本文の帯をタップ
 // すると閉じる（vault_web_sidebar_backdrop.tsx）。サイドバー自身は z-index 15
-// （main.scss の .sb-nav-root-lhs）より手前にあるので、その領域のタップはサイドバー
+// （main.scss の .vw-sidebar-dock）より手前にあるので、その領域のタップはサイドバー
 // が先に受け取る
 @media only screen and (max-width: 600px) {
   #sb-main .vw-sidebar-backdrop {

@@ -34,11 +34,10 @@ const bootIndicator = [
   '<div class="vw-boot" role="status"><span class="vw-boot-spinner" aria-hidden="true"></span><span class="vw-boot-text">Loading…</span></div>',
   "<style>",
   ".vw-boot{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;",
-  'font:14px -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;color:#777;opacity:0;animation:vw-boot-in .2s .4s forwards}',
+  'font:14px -apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif;color:var(--subtle-color);opacity:0;animation:vw-boot-in .2s .4s forwards}',
   ".vw-boot-spinner{width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:vw-boot-spin .8s linear infinite}",
   "@keyframes vw-boot-spin{to{transform:rotate(360deg)}}@keyframes vw-boot-in{to{opacity:1}}",
   "@media (prefers-reduced-motion:reduce){.vw-boot-spinner{animation:none}}",
-  "@media (prefers-color-scheme:dark){html{background:#262626}.vw-boot{color:#aaa}}",
   "</style>",
   '<script>(()=>{let s;try{s=localStorage.getItem("vw-language")}catch{}',
   'const ja=s==="ja"||(s!=="en"&&(navigator.language||"").toLowerCase().startsWith("ja"));',
@@ -80,7 +79,10 @@ const appManifest = {
   display: "standalone",
   display_override: ["window-controls-overlay"],
   scope: "/v/",
-  theme_color: "#e1e1e1",
+  // Android can paint the navigation bar from the installed manifest.
+  // Use a subdued fallback for both themes where the page cannot override it.
+  theme_color: "#262626",
+  background_color: "#262626",
   description: values.description,
 };
 await writeFile(join(dist, ".client/manifest.json"), `${JSON.stringify(appManifest, null, 2)}\n`);

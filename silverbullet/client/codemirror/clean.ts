@@ -1,4 +1,4 @@
-import type { Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import type { ClickEvent } from "@silverbulletmd/silverbullet/type/client";
 import type { Client } from "../client.ts";
 import { admonitionPlugin } from "./admonition.ts";
@@ -22,9 +22,10 @@ import { listIndentPlugin } from "./list_indent.ts";
 import { luaDirectivePlugin } from "./lua_directive.ts";
 import { tablePlugin } from "./table.ts";
 import { taskListPlugin } from "./task.ts";
+import { isReading } from "./util.ts";
 import { cleanWikiLinkPlugin } from "./wiki_link.ts";
 
-export function cleanModePlugins(client: Client) {
+export function cleanModePlugins(client: Client, reading: boolean) {
   const pluginsNeededEvenWhenRenderingSyntax = [
     luaDirectivePlugin(client),
     cleanWikiLinkPlugin(client),
@@ -36,12 +37,7 @@ export function cleanModePlugins(client: Client) {
     customSyntaxPlugin(client),
   ];
 
-  if (client.ui.viewState.uiOptions.markdownSyntaxRendering) {
-    return pluginsNeededEvenWhenRenderingSyntax;
-  }
-
-  return [
-    ...pluginsNeededEvenWhenRenderingSyntax,
+  const preview = [
     linkPlugin(client),
     blockquotePlugin(),
     admonitionPlugin(),
@@ -83,4 +79,21 @@ export function cleanModePlugins(client: Client) {
     cleanEscapePlugin(),
     ...footnotePlugin(() => client.editorView),
   ] as Extension[];
+
+  if (!client.ui.viewState.uiOptions.markdownSyntaxRendering) {
+    return [...pluginsNeededEvenWhenRenderingSyntax, ...preview];
+  }
+
+  // Inline editing changes the read-only facet without rebuilding the editor.
+  const mode = new Compartment();
+  return [
+    ...pluginsNeededEvenWhenRenderingSyntax,
+    mode.of(reading ? preview : []),
+    EditorState.transactionExtender.of((transaction) => {
+      if (!transaction.effects.length) return null;
+      const reading = isReading(transaction.state);
+      if (reading === isReading(transaction.startState)) return null;
+      return { effects: mode.reconfigure(reading ? preview : []) };
+    }),
+  ];
 }

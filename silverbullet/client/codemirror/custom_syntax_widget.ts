@@ -5,6 +5,7 @@ import {
   decoratorStateField,
   invisibleDecoration,
   isCursorInRange,
+  showsMarkdownSource,
 } from "./util.ts";
 import type { Client } from "../client.ts";
 import { LuaWidget, type LuaWidgetContent } from "./lua_widget.ts";
@@ -131,7 +132,7 @@ export function customSyntaxPlugin(client: Client) {
             }).range(node.to),
           );
 
-          if (!client.ui.viewState.uiOptions.markdownSyntaxRendering) {
+          if (!showsMarkdownSource(state, client)) {
             widgets.push(invisibleDecoration.range(node.from, node.to));
           }
         }

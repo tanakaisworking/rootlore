@@ -27,6 +27,7 @@ import {
   decoratorStateField,
   invisibleDecoration,
   isCursorInRange,
+  showsMarkdownSource,
   widgetRenderMode,
 } from "./util.ts";
 import { buildResolveTransclusion, buildTranslateUrls } from "./widget_util.ts";
@@ -58,7 +59,7 @@ export function inlineContentPlugin(client: Client) {
         );
 
         const renderingSyntax =
-          client.ui.viewState.uiOptions.markdownSyntaxRendering;
+          showsMarkdownSource(state, client);
         const cursorIsInRange = isCursorInRange(state, [from, to]);
         if (cursorIsInRange) {
           return;

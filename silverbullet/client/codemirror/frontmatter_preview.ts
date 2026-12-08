@@ -10,11 +10,14 @@ import YAML from "js-yaml";
 import type { Client } from "../client.ts";
 import {
   findFrontmatterBlock,
+  frontmatterFoldPlaceholderDOM,
+  hasExactFoldedRange,
+  prepareFrontmatterFoldPlaceholder,
   selectionIntersectsRange,
 } from "./frontmatter_folding.ts";
 import { luaDefinitionRef } from "../space_lua.ts";
 import { LuaWidget, type LuaWidgetContent } from "./lua_widget.ts";
-import { widgetRenderMode } from "./util.ts";
+import { isReading, showsMarkdownSource, widgetRenderMode } from "./util.ts";
 
 export type FrontmatterRenderer = (
   pageMeta: Record<string, unknown>,
@@ -89,12 +92,12 @@ export function frontmatterPreviewForState(
   | undefined {
   if (
     widgetRenderMode(client) !== "ready" ||
-    client.ui.viewState.uiOptions.markdownSyntaxRendering
+    showsMarkdownSource(state, client)
   ) {
     return;
   }
   const source = parseFrontmatterPreview(state, client.currentName());
-  if (!source || selectionIntersectsRange(state, source.from, source.to)) {
+  if (!source || (!isReading(state) && selectionIntersectsRange(state, source.from, source.to))) {
     return;
   }
   const render = selectFrontmatterRenderer(source.pageMeta, (tag) =>
@@ -195,10 +198,37 @@ class FrontmatterPreviewWidget extends WidgetType {
   }
 }
 
+class FrontmatterReadingWidget extends WidgetType {
+  constructor(
+    private readonly client: Client,
+    private readonly prepared: ReturnType<typeof prepareFrontmatterFoldPlaceholder>,
+    private readonly source: string,
+  ) {
+    super();
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    return frontmatterFoldPlaceholderDOM(view, () => {}, this.prepared, this.client);
+  }
+
+  override eq(other: WidgetType): boolean {
+    return other instanceof FrontmatterReadingWidget && other.source === this.source;
+  }
+}
+
 export function frontmatterPreviewPlugin(client: Client): Extension {
   const decorate = (state: EditorState): DecorationSet => {
     const preview = frontmatterPreviewForState(state, client);
-    if (!preview) return Decoration.none;
+    if (!preview) {
+      if (!isReading(state)) return Decoration.none;
+      const block = findFrontmatterBlock(state);
+      if (!block || hasExactFoldedRange(state, block.from, block.to)) return Decoration.none;
+      const prepared = prepareFrontmatterFoldPlaceholder(state, block);
+      const widget = prepared.type === "frontmatter" && prepared.tags.length > 0
+        ? new FrontmatterReadingWidget(client, prepared, state.sliceDoc(block.from, block.to))
+        : undefined;
+      return Decoration.set([Decoration.replace({ widget, block: true }).range(block.from, block.to)]);
+    }
     return Decoration.set([
       Decoration.replace({
         widget: new FrontmatterPreviewWidget(

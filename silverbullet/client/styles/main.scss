@@ -144,8 +144,7 @@ body {
   }
 
   // Drawers overlay the editor, leaving a strip visible on the other side.
-  #sb-main .sb-nav-root-lhs,
-  #sb-main .sb-nav-root-rhs {
+  #sb-main .vw-sidebar-dock {
     position: absolute;
     top: 0;
     bottom: 0;
@@ -153,14 +152,13 @@ body {
     z-index: 15;
     border: 0;
     flex: none !important;
-    box-shadow: 0 0 18px rgba(0, 0, 0, 0.18);
   }
 
-  #sb-main .sb-nav-root-lhs {
+  #sb-main .vw-sidebar-dock-lhs {
     left: 0;
   }
 
-  #sb-main .sb-nav-root-rhs {
+  #sb-main .vw-sidebar-dock-rhs {
     right: 0;
   }
 

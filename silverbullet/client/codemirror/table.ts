@@ -1,6 +1,6 @@
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
-import { Decoration, WidgetType } from "@codemirror/view";
+import { Decoration, type EditorView, WidgetType } from "@codemirror/view";
 import {
   type ParseTree,
   renderToText,
@@ -46,13 +46,14 @@ class TableViewWidget extends WidgetType {
     return cachedHeight > 0 ? cachedHeight : this.rowCount * 42;
   }
 
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const dom = document.createElement("span");
     dom.classList.add("sb-table-widget");
     // expandMarkdown is asynchronous. Reserve the widget's height until the
     // table is ready so its insertion does not collapse the scrollable area.
     dom.style.minHeight = `${this.estimatedHeight}px`;
     dom.addEventListener("click", (e) => {
+      if (view.state.readOnly) return;
       const dataAttributes = (e.target as any).dataset;
       const fallbackPos = this.client.editorView.posAtDOM(dom, 0);
       this.client.editorView.dispatch({

@@ -29,3 +29,24 @@ test("mobile dock controls flank the page title and actions on their matching si
   expect(right).toBeGreaterThan(title);
   expect(html).toContain('aria-expanded="true"');
 });
+
+test.each([true, false])("compact actions (%s) group the copy and edit controls", (compactActions) => {
+  const html = renderToString(
+    h(TopBar, {
+      pageName: "Project notes",
+      unsavedChanges: false,
+      isOnline: true,
+      isLoading: false,
+      notifications: [],
+      onRename: async () => {},
+      onDismissNotification: () => {},
+      actionButtons: [{ icon: () => null, description: "Edit", callback: () => {} }],
+      onCopyPath: () => {},
+      compactActions,
+      readOnly: false,
+    }),
+  );
+  expect(html.includes("vw-note-actions-button")).toBe(compactActions);
+  expect(html.includes("vw-copy-path")).toBe(!compactActions);
+  expect(html.includes('title="Edit"')).toBe(!compactActions);
+});

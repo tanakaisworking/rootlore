@@ -40,8 +40,8 @@ import {
   rememberLeftView,
   leftViewToOpen,
   SidebarRail,
-  SidebarRailSpacer,
 } from "./components/vault_web_sidebar_rail.tsx";
+import { SidebarDock } from "./components/vault_web_sidebar_dock.tsx";
 import {
   VaultWebPageView,
   vaultWebPageFor,
@@ -375,6 +375,8 @@ export class MainUI {
       return () => mql.removeEventListener("change", onChange);
     }, []);
 
+    const compactActions = narrowScreen || viewState.isMobile;
+
     useEffect(() => {
       if (viewState.current) {
         // vault-web: 設定とアカウントのページ、ホームは、場所（Library/Std/Rootlore/…）でなく「設定」などにする
@@ -451,9 +453,10 @@ export class MainUI {
     // sidebar panel does, falling back to that panel's mode when no dock is
     // open so nothing changes for a plug that has one.
     const sidebarSpacer = (slot: "lhs" | "rhs") => {
-      const mode = navSlots[slot]?.mode ?? viewState.panels[slot].mode;
-      if (!mode) {
-        return false;
+      const dockMode = navSlots[slot]?.mode;
+      const plugMode = viewState.panels[slot].mode;
+      if (!dockMode && plugMode) {
+        return <div className="panel" style={{ flex: plugMode }} />;
       }
       // The navigator's spacer deliberately doesn't carry the classic "panel"
       // class: space styles that target `#sb-top .panel` (a common hack to
@@ -461,8 +464,9 @@ export class MainUI {
       // alignment this spacer exists for.
       return (
         <div
-          className={navSlots[slot] ? "sb-nav-spacer" : "panel"}
-          style={{ flex: mode }}
+          className={`sb-nav-spacer vw-sidebar-size vw-sidebar-size-${slot}`}
+          data-rail={slot === "lhs" && showLeftRail ? "true" : undefined}
+          style={{ flex: dockMode }}
         />
       );
     };
@@ -597,9 +601,7 @@ export class MainUI {
             }
           }}
           actionButtons={[
-            // vault-web: 上部のバーには「履歴」と「編集」だけを右端に出す（ほかのボタンは左のサイドバー。
-            // vault_web_sidebar_actions.tsx）。メニューに入れるボタンがないので、スマートフォンの
-            // 「メニュー」（featherIcons.Menu）も出さない
+            // vault-web: ノートを操作するボタンだけを上部のバーに出す
             ...visibleActionButtons(actionButtons, {
               isMobile: viewState.isMobile,
               isStandalone: viewState.isStandalone,
@@ -645,7 +647,7 @@ export class MainUI {
                       : button.command === deleteNoteCommand
                         ? t("削除", "Delete")
                         : button.description || "";
-                if (button.command) {
+                if (button.command && !compactActions) {
                   const cmd = viewState.commands.get(button.command);
                   if (cmd) {
                     const hint = keyboardHint(cmd);
@@ -662,7 +664,7 @@ export class MainUI {
                     ? profileAvatarComponent
                     : resolveButtonIcon(button.icon),
                   description,
-                  dropdown: button.dropdown,
+                  destructive: button.command === deleteNoteCommand,
                   hasPopup: isProfileButton ? true : undefined,
                   expanded: isProfileButton
                     ? menuTrigger !== undefined
@@ -713,7 +715,7 @@ export class MainUI {
             ? () => void client.runCommandByName(renameNoteCommand).catch((e) => client.reportError(e, "rename note"))
             : undefined}
           rhs={sidebarSpacer("rhs")}
-          lhs={sidebarSpacer("lhs") || (showLeftRail && <SidebarRailSpacer />)}
+          lhs={sidebarSpacer("lhs")}
           // vault-web: スマートフォンの「☰」は、閉じたあとも左のサイドバーを開けるようにする
           leftDock={mobileDockButton("lhs", leftViewToOpen(leftDockTarget))}
           rightDock={mobileDockButton("rhs", rightDockTarget)}
@@ -724,11 +726,8 @@ export class MainUI {
           cssClass={(client.currentPageMeta()?.pageDecoration?.cssClasses ?? [])
             .join(" ")
             .replaceAll(/[^a-zA-Z0-9-_ ]/g, "")}
-          mobileMenuStyle={
-            viewState.isMobile
-              ? client.config.get<string>("mobileMenuStyle", "hamburger")
-              : undefined
-          }
+          compactActions={compactActions}
+          pagePath={viewState.current?.path}
           readOnly={
             viewState.uiOptions.forcedROMode || client.bootConfig.readOnly
           }
@@ -742,10 +741,12 @@ export class MainUI {
           />
         )}
         <div id="sb-main">
-          {showLeftRail && (
-            <SidebarRail dockTarget={leftDockTarget} client={client} />
-          )}
-          <NavigatorDock slot="lhs" state={navSlots.lhs} client={client} />
+          <SidebarDock
+            slot="lhs"
+            state={navSlots.lhs}
+            client={client}
+            rail={showLeftRail && <SidebarRail dockTarget={leftDockTarget} client={client} />}
+          />
           {viewState.panels.lhs.mode !== undefined && (
             <Panel config={viewState.panels.lhs} editor={client} slot="lhs" />
           )}
@@ -772,7 +773,7 @@ export class MainUI {
           {viewState.panels.rhs.mode !== undefined && (
             <Panel config={viewState.panels.rhs} editor={client} slot="rhs" />
           )}
-          <NavigatorDock slot="rhs" state={navSlots.rhs} client={client} />
+          <SidebarDock slot="rhs" state={navSlots.rhs} client={client} />
         </div>
         <NavigatorModal state={navSlots.modal} client={client} />
         <RevisionPreviewModal />
