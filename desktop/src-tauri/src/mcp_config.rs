@@ -1,4 +1,6 @@
 //! Persist the local MCP bearer token without exposing it to other users.
+//! Settings shows where this file is (localMcpConfigPath in
+//! silverbullet/client/components/vault_web_mcp_section.tsx). Change both together.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
