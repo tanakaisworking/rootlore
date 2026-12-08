@@ -34,4 +34,6 @@ export type Env = {
   SENTRY_APP_DSN?: string;
   /** /api/errors の回数の上限（wrangler.jsonc の ratelimits） */
   ERRORS_LIMIT?: RateLimit;
+  /** MCP のクライアント登録（/.auth/mcp/register）の回数の上限（wrangler.jsonc の ratelimits、worker/main.ts） */
+  MCP_REGISTER_LIMIT?: RateLimit;
 };

@@ -328,8 +328,10 @@ test("with several repositories, the login asks which one to open, and only list
     // よそのページからは送れない
     expect((await choose("me/wiki", "https://evil.example")).status).toBe(403);
 
-    // 画面は referrer を送らないので、ブラウザはこのサイトのフォームにも Origin: null を付ける
-    const done = await choose("me/wiki", "null");
+    // Origin が "null"（sandbox の iframe など）も、よそ扱い
+    expect((await choose("me/wiki", "null")).status).toBe(403);
+
+    const done = await choose("me/wiki");
     expect(done.headers.get("Location")).toBe("/v/");
     expect((await sessionOf(done))?.repo).toEqual({ owner: "me", repo: "wiki", branch: "trunk" });
     expect(cookieValue(done, "vw_pending")).toBe("");

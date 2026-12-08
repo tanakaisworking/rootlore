@@ -236,8 +236,7 @@ async function connect(env: Env) {
   const handle = await consentHandle(await go(authorizeUrl(clientId, challenge)));
   const approve = await go("/.auth/mcp", {
     method: "POST",
-    // 同意の画面は referrer を送らないので、ブラウザは Origin を "null" にして送る
-    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN },
     body: new URLSearchParams({ handle, decision: "approve" }),
   });
   expect(approve.status).toBe(302);
@@ -471,7 +470,7 @@ test("リポジトリが2つ以上なら選ぶ画面を通り、選んだもの�
   const handle = await consentHandle(await go(authorizeUrl(clientId, challenge)));
   const approve = await go("/.auth/mcp", {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN },
     body: new URLSearchParams({ handle, decision: "approve" }),
   });
   const state = new URL(approve.headers.get("Location")!).searchParams.get("state");
@@ -481,7 +480,7 @@ test("リポジトリが2つ以上なら選ぶ画面を通り、選んだもの�
   expect(await picker.text()).toContain('value="me/notes"');
   const done = await go("/.auth/repo", {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "null" },
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN },
     body: "repo=me%2Fnotes",
   });
   expect(done.status).toBe(200);
@@ -492,3 +491,24 @@ test("リポジトリが2つ以上なら選ぶ画面を通り、選んだもの�
   expect(cookies.some((c) => /^vw_session=[^;]/.test(c))).toBe(false);
   expect(github.calls.some((c) => c.includes("/repos/me/wiki"))).toBe(false);
 });
+
+test("クライアントの登録は、接続元ごとの回数の上限を超えると断る", async () => {
+  const env = await makeEnv();
+  fakeGitHub();
+  const seen: string[] = [];
+  env.MCP_REGISTER_LIMIT = { limit: async ({ key }: { key: string }) => (seen.push(key), { success: seen.length <= 1 }) } as unknown as RateLimit;
+  const register = () =>
+    send(
+      new Request(`${ORIGIN}/.auth/mcp/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.9" },
+        body: JSON.stringify({ client_name: "x", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" }),
+      }),
+      env,
+      ctx(),
+    );
+  expect((await register()).status).toBe(201);
+  expect((await register()).status).toBe(429);
+  expect(seen).toEqual(["203.0.113.9", "203.0.113.9"]);
+});
+

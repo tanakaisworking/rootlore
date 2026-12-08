@@ -126,6 +126,14 @@ jobs:
         if: env.RUN_UPDATER_E2E == 'true'
         run: ./scripts/test-windows-updater.ps1 -Installer $env:ROOTLORE_INSTALLER -LogPath $env:ROOTLORE_LOG
 
+      # If PowerShell itself ends without running the script's finally block, nothing explains the failure.
+      # Show the app log and the Rootlore processes still running, so the next failure can be told apart.
+      - name: Show the desktop log after a failure
+        if: failure()
+        run: |
+          if ($env:ROOTLORE_LOG -and (Test-Path $env:ROOTLORE_LOG)) { Get-Content $env:ROOTLORE_LOG -Tail 40 } else { 'No desktop log' }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*ootlore*' } | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-List
+
   windows-11:
     name: Windows 11 (emulated x64)
     if: github.event_name == 'pull_request' || inputs.test_updater

@@ -71,32 +71,38 @@ async function blobText(token: string, repo: NotesRepo, sha: string): Promise<st
   return new TextDecoder().decode(await res.arrayBuffer());
 }
 
-/** 本文をまとめて取る（画面と同じく GraphQL で250件ずつ）。返すのは SHA → 本文 */
-async function blobTexts(token: string, repo: NotesRepo, shas: string[]): Promise<Map<string, string>> {
-  const unique = [...new Set(shas)];
-  const batches: string[][] = [];
-  for (let i = 0; i < unique.length; i += MAX_BLOBS) batches.push(unique.slice(i, i + MAX_BLOBS));
-  const texts = new Map<string, string>();
-  const run = async (batch: string[]) => {
+/**
+ * 本文をまとめて取り（画面と同じく GraphQL で250件ずつ）、取れたものから visit に渡す。
+ * 渡し終えた本文は持ち続けない（大きな Vault でも、Worker のメモリに全部を載せない）
+ */
+async function eachNoteText(token: string, repo: NotesRepo, list: Note[], visit: (note: Note, text: string) => void) {
+  const batches: Note[][] = [];
+  for (let i = 0; i < list.length; i += MAX_BLOBS) batches.push(list.slice(i, i + MAX_BLOBS));
+  const run = async (batch: Note[]) => {
+    const shas = [...new Set(batch.map((n) => n.sha))];
     const res = await github(token, "/graphql", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(blobsGraphQL({ shas: batch }, repo)),
+      body: JSON.stringify(blobsGraphQL({ shas }, repo)),
     });
     if (!res.ok) throw new Error(`GitHub GraphQL failed: ${res.status}`);
     const body = (await res.json()) as { data?: { repository?: Record<string, GqlBlob> | null } };
     const found = body.data?.repository;
     if (!found) throw new Error("GitHub GraphQL returned no repository");
-    for (const [i, sha] of batch.entries()) {
+    const texts = new Map<string, string>();
+    for (const [i, sha] of shas.entries()) {
       const blob = found[`b${i}`];
       if (!blob || blob.isBinary) continue;
       texts.set(sha, blob.isTruncated || blob.text === null ? await blobText(token, repo, sha) : blob.text);
+    }
+    for (const note of batch) {
+      const text = texts.get(note.sha);
+      if (text !== undefined) visit(note, text);
     }
   };
   for (let i = 0; i < batches.length; i += CONCURRENT_BATCHES) {
     await Promise.all(batches.slice(i, i + CONCURRENT_BATCHES).map(run));
   }
-  return texts;
 }
 
 export async function listNotes(token: string, repo: NotesRepo, { prefix = "", limit = 500 }: { prefix?: string; limit?: number } = {}) {
@@ -121,13 +127,10 @@ export async function searchNotes(
   if (words.length === 0) throw new NotesError("query を指定してください");
   const started = Date.now();
   const list = (await notes(token, repo)).filter((n) => n.name.startsWith(prefix));
-  const texts = await blobTexts(token, repo, list.map((n) => n.sha));
   const results: { path: string; score: number; hits: { line: number; text: string }[] }[] = [];
-  for (const note of list) {
-    const text = texts.get(note.sha);
-    if (text === undefined) continue;
+  await eachNoteText(token, repo, list, (note, text) => {
     const hay = (note.name + "\n" + text).toLowerCase();
-    if (!words.every((w) => hay.includes(w))) continue;
+    if (!words.every((w) => hay.includes(w))) return;
     const hits: { line: number; text: string }[] = [];
     text.split("\n").forEach((line, n) => {
       const l = line.toLowerCase();
@@ -138,7 +141,8 @@ export async function searchNotes(
       0,
     );
     results.push({ path: note.name, score, hits });
-  }
-  results.sort((a, b) => b.score - a.score);
+  });
+  // 本文が届いた順は一定でないので、同点はノートの場所の順にする（デスクトップ版の一覧の順に近づける）
+  results.sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { total: results.length, scanned: list.length, ms: Date.now() - started, results: results.slice(0, limit) };
 }

@@ -21,13 +21,9 @@ export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 }
 
-/**
- * フォームがよそのサイトから送られたか。この画面は referrer を送らない（page() の meta）ので、
- * ブラウザはこのサイトのフォームからの送信にも Origin を "null" と付ける。"null" と無しは、このサイトからとして通す
- * （よそからの POST には SameSite=Lax の Cookie が付かないので、ログインの途中の状態も使えない）
- */
+/** フォームがよそのサイトから送られたか（Origin が付いていて、このサイトと違う。"null" もよそ扱い） */
 export function postedFromOtherSite(origin: string | undefined, url: string): boolean {
-  return !!origin && origin !== "null" && origin !== new URL(url).origin;
+  return !!origin && origin !== new URL(url).origin;
 }
 
 const style = `
@@ -62,9 +58,11 @@ main.wide { max-width:880px; }
 `;
 
 export function page(lang: Lang, title: string, body: string, { wide = false }: { wide?: boolean } = {}): string {
+  // よそのサイト（GitHub など）には referrer を送らない。same-origin にするのは、このサイトのフォームの送信に
+  // ブラウザが本当の Origin を付けるため（no-referrer だと Origin が "null" になり、上の確認で断ってしまう）
   return `<!doctype html>
 <html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>${escapeHtml(title)} · Rootlore</title><style>${style}</style></head>
+<meta name="referrer" content="same-origin"><title>${escapeHtml(title)} · Rootlore</title><style>${style}</style></head>
 <body><main${wide ? ' class="wide"' : ""}><p class="brand">Rootlore</p>${body}</main></body></html>`;
 }
 
