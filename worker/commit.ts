@@ -137,7 +137,12 @@ type Gql = { query: string; variables: Record<string, unknown> };
 type GqlError = { message: string; type?: string; path?: unknown[] };
 type GqlResult = { data?: any; errors?: GqlError[] };
 
-class GitHubUnauthorized extends Error {}
+/** GitHub がトークンを受け付けなかった。/api/gh/commit は 401、MCP（worker/notes.ts の writeNote）はログインし直しを頼む */
+export class GitHubUnauthorized extends Error {}
+/** GitHub の利用上限で断られた（コミットは作られていない）。MCP（writeNote）は上限の文で返す */
+export class GitHubRateLimited extends Error {}
+/** コミットを送る前、またはコミットが断られて止まった（何も保存されていない）。MCP はもう一度試せると返す */
+export class NothingSaved extends Error {}
 
 async function graphql(token: string, body: Gql): Promise<GqlResult> {
   const res = await fetch(GRAPHQL, {
@@ -146,8 +151,14 @@ async function graphql(token: string, body: Gql): Promise<GqlResult> {
     body: JSON.stringify(body),
   });
   if (res.status === 401) throw new GitHubUnauthorized();
+  if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) throw new GitHubRateLimited();
+  // ほかの 4xx（App が外れた、権限が足りない、など）は GitHub が要求ごと断ったもので、何も作られていない
+  if (res.status >= 400 && res.status < 500) throw new NothingSaved(`GitHub GraphQL: ${res.status}`);
   if (!res.ok) throw new Error(`GitHub GraphQL: ${res.status}`);
-  return (await res.json()) as GqlResult;
+  const result = (await res.json()) as GqlResult;
+  // GraphQL の利用上限は 200 のまま errors で返る。data が無いときだけ（何も作られていない）上限とみなす
+  if (!result.data && result.errors?.some((e) => e.type === "RATE_LIMITED")) throw new GitHubRateLimited();
+  return result;
 }
 
 function pathVariables(paths: string[]) {
@@ -276,7 +287,14 @@ export async function commitFiles(token: string, repo: Repo, branch: string, req
   // symlink を含むときだけ、別の道（GraphQL の createCommitOnBranch は symlink を作れない）
   if ((request.symlinks ?? []).length > 0) return commitWithLinks(token, repo, branch, request);
   for (let attempt = 1; ; attempt++) {
-    const check = await checkHead(token, repo, branch, request);
+    let check: HeadCheck;
+    try {
+      check = await checkHead(token, repo, branch, request);
+    } catch (e) {
+      // 確かめる段階の失敗は、まだ何も送っていない（ログインし直し・利用上限は、そのまま上で見分ける）
+      if (e instanceof GitHubUnauthorized || e instanceof GitHubRateLimited) throw e;
+      throw new NothingSaved(e instanceof Error ? e.message : String(e), { cause: e });
+    }
     if (check.status === "conflict") return check;
     const result = await graphql(token, commitMutation(repo, branch, check.headOid, request));
     const commit = result.data?.createCommitOnBranch?.commit as { oid?: string } | undefined;
@@ -290,7 +308,11 @@ export async function commitFiles(token: string, repo: Repo, branch: string, req
     }
     const message = result.errors?.[0]?.message ?? "no commit";
     // 確かめてからコミットするまでの間に、誰か（AI の push など）がブランチを進めた。確かめ直す
-    if (attempt < MAX_ATTEMPTS && /expected branch to point to/i.test(message)) continue;
+    if (/expected branch to point to/i.test(message)) {
+      if (attempt < MAX_ATTEMPTS) continue;
+      // GitHub がコミットを断ったまま回数を使い切った
+      throw new NothingSaved(`GitHub: ${message}`);
+    }
     throw new Error(`GitHub: ${message}`);
   }
 }
@@ -309,7 +331,8 @@ async function rest<T>(token: string, method: string, path: string, body?: unkno
   return (await res.json()) as T;
 }
 
-function base64Of(text: string): string {
+/** 文字（UTF-8）を base64 に。保存する本文（CommitFile.content）の形 */
+export function base64Of(text: string): string {
   const bytes = new TextEncoder().encode(text);
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {

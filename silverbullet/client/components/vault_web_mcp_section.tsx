@@ -63,8 +63,8 @@ export function McpSection({ client, desktop = isDesktopApp() }: { client: Clien
       <h3>{t("AIアプリ（MCP）", "AI apps (MCP)")}</h3>
       <p className="vw-account-sub">
         {t(
-          "Claude Code や Codex などの AI アプリから、ノートを探して読めます。AI アプリに追加すると、GitHub でのログインとリポジトリの選択を求められます。AI アプリはノートを読むだけで、書き換えません。",
-          "Let AI apps like Claude Code and Codex search and read your notes. When you add Rootlore, the app asks you to sign in with GitHub and choose a repository. AI apps can only read your notes, not change them.",
+          "Claude Code や Codex などの AI アプリから、ノートを探して読み、作ったり書き換えたりできます。AI アプリに追加すると、許可の画面、GitHub でのログイン、リポジトリの選択の順に進みます。読むだけにしたいときは、許可の画面で「読み取りだけを許可する」に印を付けます。変更は1件ずつ GitHub の履歴に残ります。ノートを消したり名前を変えたりはできません。",
+          "Let AI apps like Claude Code and Codex search, read, create, and edit your notes. When you add Rootlore, the app shows a consent page, then asks you to sign in with GitHub and choose a repository. To let it only read, check Only allow reading on the consent page. Each change is saved as a commit in your GitHub history. AI apps can't delete or rename notes.",
         )}
       </p>
       <CopyRow client={client} label={t("MCPサーバーのURL", "MCP server URL")} text={url} />
@@ -81,8 +81,8 @@ export function McpSection({ client, desktop = isDesktopApp() }: { client: Clien
           <h4>{t("このパソコンの内蔵サーバー", "Built-in server on this computer")}</h4>
           <p className="vw-account-sub">
             {t(
-              "上のURLは、どのパソコンからも、クラウドのAIからも使えます。このパソコンのAIアプリなら、アプリの内蔵サーバーも使えます。内蔵サーバーは Rootlore を開いている間だけ動き、ここで開いているノートを読みます。アドレスと鍵は次のファイルにあります。",
-              "The URL above works from any computer and from AI services in the cloud. AI apps on this computer can also use the server built into this app. It runs only while Rootlore is open and reads the notes open here. Its address and key are in this file.",
+              "上のURLは、どのパソコンからも、クラウドのAIからも使えます。このパソコンのAIアプリなら、アプリの内蔵サーバーも使えます。内蔵サーバーは Rootlore を開いている間だけ動き、ここで開いているノートを読むだけです。アドレスと鍵は次のファイルにあります。",
+              "The URL above works from any computer and from AI services in the cloud. AI apps on this computer can also use the server built into this app. It runs only while Rootlore is open and only reads the notes open here. Its address and key are in this file.",
             )}
           </p>
           <CopyRow

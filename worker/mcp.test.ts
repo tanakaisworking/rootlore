@@ -2,13 +2,15 @@
 // GitHub は偽物（fetch を差し替える）。
 //
 // 確かめること:
-//   1. 登録 → 同意 → GitHub でログイン → コードをトークンに → search・read・list が、その人のリポジトリだけで動く
+//   1. 登録 → 同意 → GitHub でログイン → コードをトークンに → rootlore_exec の search・read・list・write が、その人のリポジトリだけで動く
 //   2. トークンが無い・取り消した・GitHub で許可を取り消した・許可リストから外れた、ときは読めない
 //   3. 同意の画面はアプリが名乗った名前をエスケープし、キャンセルはアプリに access_denied で返す
+//   4. 書き込みは既定で許可。同意の画面で「読むだけ」を選んだ接続は書けない。読んだあとに変わったノートは上書きしない
 
 import { afterEach, expect, test, vi } from "vitest";
 import worker from "./main";
 import { saveAppConfig } from "./app_config";
+import { gitBlobSha } from "./commit";
 import type { Env } from "./env";
 
 // Cloudflare Workers だけにある関数の代わり（テストは Node で動くため）
@@ -113,11 +115,36 @@ type GitHubState = {
   calls: string[];
   /** GitHub の利用上限に当たった状態にする */
   limited?: boolean;
+  /** パス → blob SHA（ブランチの先頭）。書き込みで変わる */
+  files: Record<string, string>;
+  /** blob SHA → 本文 */
+  blobs: Record<string, string>;
+  /** ブランチの先頭のコミット */
+  head: string;
+  /** 書き込み（createCommitOnBranch）を GitHub の障害で失敗させる */
+  commitFails?: boolean;
+  /** 誰かがブランチを進め続けている（createCommitOnBranch が毎回断る） */
+  headMoves?: boolean;
+  /** createCommitOnBranch を権限なしで断る（403） */
+  commitDenied?: boolean;
+  /** GraphQL だけが利用上限（200 のまま errors で返す） */
+  graphqlLimited?: boolean;
+  /** 届いたコミットの見出し */
+  commits: string[];
 };
 
 /** repos: App を入れたリポジトリ（1つなら選ぶ画面を出さずに進む） */
 function fakeGitHub(repos = ["notes"]): GitHubState {
-  const state: GitHubState = { tokens: new Set(), refresh: new Set(), issued: 0, calls: [] };
+  const state: GitHubState = {
+    tokens: new Set(),
+    refresh: new Set(),
+    issued: 0,
+    calls: [],
+    files: { "日記/11-07.md": sha(1), "買い物.md": sha(2), ".obsidian/workspace.md": sha(3) },
+    blobs: { [sha(1)]: "# 11月7日\nRootlore の MCP を足した\n", [sha(2)]: "# 買い物\n牛乳\n" },
+    head: "c".repeat(40),
+    commits: [],
+  };
   const issue = () => {
     state.issued += 1;
     const access = `gh-access-${state.issued}`;
@@ -126,10 +153,7 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
     state.refresh.add(refresh);
     return Response.json({ access_token: access, expires_in: 28800, refresh_token: refresh, refresh_token_expires_in: 15897600 });
   };
-  const notes: Record<string, string> = {
-    [sha(1)]: "# 11月7日\nRootlore の MCP を足した\n",
-    [sha(2)]: "# 買い物\n牛乳\n",
-  };
+  const notes = state.blobs;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -158,16 +182,46 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
         return Response.json({
           truncated: false,
           tree: [
-            { path: "日記/11-07.md", type: "blob", sha: sha(1) },
-            { path: "買い物.md", type: "blob", sha: sha(2) },
-            { path: ".obsidian/workspace.md", type: "blob", sha: sha(3) },
+            ...Object.entries(state.files).map(([path, blob]) => ({ path, type: "blob", sha: blob })),
             { path: "日記", type: "tree", sha: sha(4) },
           ],
         });
       }
       if (url === "https://api.github.com/graphql" && method === "POST") {
+        if (state.limited) return new Response("rate limited", { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+        if (state.graphqlLimited) return Response.json({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] });
         expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
-        const { query, variables } = JSON.parse(init.body as string) as { query: string; variables: { owner: string; name: string } };
+        const { query, variables } = JSON.parse(init.body as string) as { query: string; variables: Record<string, any> };
+        // 書き込みの前の確認（worker/commit.ts の headQuery）: ブランチの先頭と、各パスの今の blob SHA
+        if (query.includes("ref(qualifiedName")) {
+          expect(variables).toMatchObject({ owner: "me", name: "notes", ref: "refs/heads/main" });
+          const target: Record<string, unknown> = { oid: state.head };
+          const errors: unknown[] = [];
+          for (const [key, path] of Object.entries(variables).filter(([k]) => /^p\d+$/.test(k))) {
+            const field = "f" + key.slice(1);
+            const blob = state.files[path as string];
+            target[field] = blob ? { oid: blob, type: "blob" } : null;
+            if (!blob) errors.push({ type: "NOT_FOUND", message: "missing", path: ["repository", "ref", "target", field] });
+          }
+          return Response.json({ data: { repository: { ref: { target } } }, ...(errors.length ? { errors } : {}) });
+        }
+        if (query.includes("createCommitOnBranch")) {
+          if (state.commitFails) return new Response("bad gateway", { status: 502 });
+          if (state.commitDenied) return new Response("Resource not accessible by integration", { status: 403 });
+          const input = variables.input;
+          expect(input.branch).toEqual({ repositoryNameWithOwner: "me/notes", branchName: "main" });
+          if (state.headMoves || input.expectedHeadOid !== state.head) {
+            return Response.json({ errors: [{ message: "Expected branch to point to something else" }] });
+          }
+          for (const { path, contents } of input.fileChanges.additions as { path: string; contents: string }[]) {
+            const blob = await gitBlobSha(contents);
+            state.files[path] = blob;
+            state.blobs[blob] = new TextDecoder().decode(Uint8Array.from(atob(contents), (ch) => ch.charCodeAt(0)));
+          }
+          state.commits.push(input.message.headline);
+          state.head = String(state.commits.length).repeat(40).slice(0, 40);
+          return Response.json({ data: { createCommitOnBranch: { commit: { oid: state.head } } } });
+        }
         expect(variables).toEqual({ owner: "me", name: "notes" });
         const repository: Record<string, unknown> = {};
         for (const [, alias, oid] of query.matchAll(/(b\d+): object\(oid: "([0-9a-f]{40})"\)/g)) {
@@ -228,8 +282,8 @@ async function consentHandle(res: Response): Promise<string> {
   return /name="handle" value="([^"]+)"/.exec(html)![1]!;
 }
 
-/** AI アプリがつなぐまでを通す。返すのはトークンの応答 */
-async function connect(env: Env) {
+/** AI アプリがつなぐまでを通す。返すのはトークンの応答。readonly は同意の画面で「読むだけ」に印を付ける */
+async function connect(env: Env, { readonly = false, tokenScope }: { readonly?: boolean; tokenScope?: string } = {}) {
   const go = browser(env);
   const clientId = await register(go);
   const { verifier, challenge } = await pkce();
@@ -237,7 +291,7 @@ async function connect(env: Env) {
   const approve = await go("/.auth/mcp", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN },
-    body: new URLSearchParams({ handle, decision: "approve" }),
+    body: new URLSearchParams({ handle, decision: "approve", ...(readonly ? { readonly: "yes" } : {}) }),
   });
   expect(approve.status).toBe(302);
   const github = new URL(approve.headers.get("Location")!);
@@ -259,6 +313,7 @@ async function connect(env: Env) {
       client_id: clientId,
       code_verifier: verifier,
       resource: RESOURCE,
+      ...(tokenScope ? { scope: tokenScope } : {}),
     }),
   });
   expect(token.status).toBe(200);
@@ -285,8 +340,9 @@ async function rpc(env: Env, token: string | undefined, method: string, params: 
   return { status: res.status, headers: res.headers, body: data ? (JSON.parse(data) as any) : null };
 }
 
-async function callTool(env: Env, token: string, name: string, args: unknown) {
-  const { status, body } = await rpc(env, token, "tools/call", { name, arguments: args });
+/** rootlore_exec でコマンドを1つ呼ぶ */
+async function exec(env: Env, token: string, command: string, params?: unknown) {
+  const { status, body } = await rpc(env, token, "tools/call", { name: "rootlore_exec", arguments: { command, params } });
   expect(status).toBe(200);
   const result = body.result as { content: { text: string }[]; isError?: boolean };
   return { isError: !!result.isError, text: result.content[0]!.text };
@@ -296,7 +352,8 @@ test("AI アプリは、GitHub でログインした人のノートだけを探�
   const env = await makeEnv();
   const github = fakeGitHub();
   const { tokens } = await connect(env);
-  expect(tokens.scope).toBe("notes:read");
+  // 書き込みは既定で許可
+  expect(tokens.scope).toBe("notes:read notes:write");
   // GitHub のトークン（8時間）より先に切れる
   expect(tokens.expires_in).toBeLessThanOrEqual(3600);
 
@@ -309,24 +366,27 @@ test("AI アプリは、GitHub でログインした人のノートだけを探�
   expect(init.body.result.serverInfo.name).toBe("rootlore");
 
   const list = await rpc(env, tokens.access_token, "tools/list");
-  expect(list.body.result.tools.map((t: { name: string }) => t.name).sort()).toEqual(["list_notes", "read_note", "search_notes"]);
+  // 道具は1つだけ。コマンドは中で振り分ける
+  const tools = list.body.result.tools as { name: string; annotations: Record<string, boolean> }[];
+  expect(tools.map((t) => t.name)).toEqual(["rootlore_exec"]);
+  expect(tools[0]!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
 
-  const search = await callTool(env, tokens.access_token, "search_notes", { query: "mcp" });
+  const search = await exec(env, tokens.access_token, "search", { query: "mcp" });
   expect(search.isError).toBe(false);
   const found = JSON.parse(search.text);
   expect(found.total).toBe(1);
   expect(found.scanned).toBe(2);
   expect(found.results[0]).toMatchObject({ path: "日記/11-07.md", hits: [{ line: 2, text: "Rootlore の MCP を足した" }] });
 
-  const read = JSON.parse((await callTool(env, tokens.access_token, "read_note", { path: "買い物" })).text);
-  expect(read).toEqual({ path: "買い物.md", text: "# 買い物\n牛乳\n" });
+  const read = JSON.parse((await exec(env, tokens.access_token, "read", { path: "買い物" })).text);
+  expect(read).toEqual({ path: "買い物.md", sha: sha(2), text: "# 買い物\n牛乳\n" });
 
   // 隠しフォルダはノートとして出さない（画面・デスクトップ版と同じ）
-  const all = JSON.parse((await callTool(env, tokens.access_token, "list_notes", {})).text);
+  const all = JSON.parse((await exec(env, tokens.access_token, "list", {})).text);
   expect(all).toEqual({ total: 2, notes: ["日記/11-07.md", "買い物.md"] });
-  const hidden = await callTool(env, tokens.access_token, "read_note", { path: ".obsidian/workspace.md" });
+  const hidden = await exec(env, tokens.access_token, "read", { path: ".obsidian/workspace.md" });
   expect(hidden).toEqual({ isError: true, text: "ノートが見つかりません: .obsidian/workspace.md" });
-  const outside = await callTool(env, tokens.access_token, "read_note", { path: "../other/notes/秘密.md" });
+  const outside = await exec(env, tokens.access_token, "read", { path: "../other/notes/秘密.md" });
   expect(outside.isError).toBe(true);
 
   // GitHub に問い合わせたのは、ログインした人が選んだリポジトリだけ
@@ -371,13 +431,13 @@ test("更新のたびに GitHub のトークンも更新し、GitHub で許可�
   const next = (await first.json()) as { access_token: string; refresh_token: string };
   // 新しい MCP のトークンは、新しい GitHub のトークン（gh-access-2）で読む
   expect(github.issued).toBe(2);
-  expect((await callTool(env, next.access_token, "list_notes", {})).isError).toBe(false);
+  expect((await exec(env, next.access_token, "list", {})).isError).toBe(false);
   expect(github.calls.at(-1)).toContain("/repos/me/notes/git/trees/main");
 
   // GitHub で Rootlore の許可を取り消した（トークンも refresh token も使えない）
   github.tokens.clear();
   github.refresh.clear();
-  const denied = await callTool(env, next.access_token, "list_notes", {});
+  const denied = await exec(env, next.access_token, "list", {});
   expect(denied).toEqual({ isError: true, text: expect.stringContaining("ログインし直して") });
   const second = await refresh(next.refresh_token);
   expect(second.status).toBe(400);
@@ -399,7 +459,7 @@ test("GitHub の利用上限に当たったときは、アクセス権の問題�
   const github = fakeGitHub();
   const { tokens } = await connect(env);
   github.limited = true;
-  const res = await callTool(env, tokens.access_token, "search_notes", { query: "mcp" });
+  const res = await exec(env, tokens.access_token, "search", { query: "mcp" });
   expect(res).toEqual({ isError: true, text: expect.stringContaining("利用上限") });
 });
 
@@ -414,6 +474,9 @@ test("同意の画面は、アプリが名乗った名前をそのまま HTML �
   expect(html).not.toContain("<img");
   expect(html).toContain("&#60;img");
   expect(html).toContain("127.0.0.1");
+  // 既定は読み書き。「読み取りだけ」を選ぶ欄がある
+  expect(html).toContain("read and write your notes");
+  expect(html).toContain('<input type="checkbox" name="readonly" value="yes">');
   expect(res.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
   const handle = await consentHandle(res);
 
@@ -512,3 +575,188 @@ test("クライアントの登録は、接続元ごとの回数の上限を超�
   expect(seen).toEqual(["203.0.113.9", "203.0.113.9"]);
 });
 
+
+test("書き込み: 新しいノートを作り、読んだ版から書き換える。読んだあとに変わっていたら上書きしない", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env);
+  const token = tokens.access_token;
+
+  // 作る（sha なし）
+  const created = JSON.parse((await exec(env, token, "write", { path: "Inbox/メモ", text: "# メモ\n一行目\n" })).text);
+  expect(created).toMatchObject({ path: "Inbox/メモ.md", created: true });
+  expect(github.files["Inbox/メモ.md"]).toBe(created.sha);
+  expect(github.blobs[created.sha]).toBe("# メモ\n一行目\n");
+  // 履歴で AI の書き込みと分かる
+  expect(github.commits).toEqual(["Rootlore: メモ (MCP)"]);
+
+  // 名前が長くても、見出しの (MCP) は残す
+  for (const long of ["a".repeat(220), "🗒".repeat(100)]) {
+    expect((await exec(env, token, "write", { path: long, text: "x" })).isError, long).toBe(false);
+    expect(github.commits.at(-1)).toMatch(/^Rootlore: .+ \(MCP\)$/u);
+    expect(github.commits.at(-1)!.length).toBeLessThanOrEqual(200);
+    github.commits.pop();
+  }
+
+  // もうあるノートを、sha なしで作ろうとしても上書きしない
+  const again = await exec(env, token, "write", { path: "Inbox/メモ.md", text: "上書き" });
+  expect(again).toEqual({ isError: true, text: expect.stringContaining("already exists") });
+  expect(github.blobs[github.files["Inbox/メモ.md"]!]).toBe("# メモ\n一行目\n");
+
+  // 読んだ版（sha）から書き換える
+  const read = JSON.parse((await exec(env, token, "read", { path: "Inbox/メモ.md" })).text);
+  expect(read.sha).toBe(created.sha);
+  const updated = JSON.parse((await exec(env, token, "write", { path: "Inbox/メモ.md", text: "# メモ\n二行目\n", sha: read.sha })).text);
+  expect(updated).toMatchObject({ path: "Inbox/メモ.md", created: false });
+  expect(github.blobs[github.files["Inbox/メモ.md"]!]).toBe("# メモ\n二行目\n");
+
+  // 古い版（read.sha）のまま書くと、今の版を返して書かない
+  const stale = await exec(env, token, "write", { path: "Inbox/メモ.md", text: "古い版からの変更", sha: read.sha });
+  expect(stale.isError).toBe(true);
+  expect(stale.text).toContain("changed after you read it");
+  expect(stale.text).toContain(updated.sha);
+  expect(github.blobs[github.files["Inbox/メモ.md"]!]).toBe("# メモ\n二行目\n");
+
+  // 消えたノートを sha 付きで書こうとしても作り直さない
+  delete github.files["Inbox/メモ.md"];
+  const gone = await exec(env, token, "write", { path: "Inbox/メモ.md", text: "x", sha: updated.sha });
+  expect(gone).toEqual({ isError: true, text: expect.stringContaining("no longer exists") });
+  expect(github.files["Inbox/メモ.md"]).toBeUndefined();
+  expect(github.commits).toHaveLength(2);
+});
+
+test("書き込み: 隠しフォルダ・Library/・リポジトリの外には書かない", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env);
+  for (const path of [".obsidian/workspace.md", ".claude/skills/x/SKILL.md", "Library/Std/a.md", "../other.md", "a//b.md", "a:b.md", "Inbox/Idea.MD"]) {
+    const res = await exec(env, tokens.access_token, "write", { path, text: "x" });
+    expect(res.isError, path).toBe(true);
+  }
+  expect(github.commits).toEqual([]);
+});
+
+test("書き込み: GitHub が途中で失敗したら、保存されたか分からないと返し、もう一度書かせない", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env);
+  github.commitFails = true;
+  const res = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
+  expect(res).toEqual({ isError: true, text: expect.stringContaining("couldn't confirm whether the note was saved") });
+});
+
+test("同意の画面で「読むだけ」を選んだ接続は、読めるが書けない", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env, { readonly: true });
+  expect(tokens.scope).toBe("notes:read");
+  const list = await rpc(env, tokens.access_token, "tools/list");
+  expect(list.body.result.tools[0]).toMatchObject({ name: "rootlore_exec", annotations: { readOnlyHint: true } });
+  expect(list.body.result.tools[0].description).toContain("read-only");
+
+  expect((await exec(env, tokens.access_token, "list", {})).isError).toBe(false);
+  const write = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
+  expect(write).toEqual({ isError: true, text: expect.stringContaining("can only read notes") });
+  expect((await exec(env, tokens.access_token, "describe", { command: "write" })).isError).toBe(true);
+  const caps = JSON.parse((await exec(env, tokens.access_token, "capabilities", {})).text);
+  expect(caps.commands.map((c: { command: string }) => c.command)).toEqual(["search", "read", "list"]);
+  expect(caps.notice).toContain("can only read notes");
+  expect(github.commits).toEqual([]);
+});
+
+test("help・capabilities・describe で使い方を案内し、引数の誤りや知らないコマンドは文で返す", async () => {
+  const env = await makeEnv();
+  fakeGitHub();
+  const { tokens } = await connect(env);
+  const token = tokens.access_token;
+
+  const help = JSON.parse((await exec(env, token, "help")).text);
+  expect(help.discovery).toEqual(["help", "capabilities", "describe"]);
+  expect(help.commands).toEqual(["search", "read", "list", "write"]);
+  expect(help.scopes).toEqual(["notes:read", "notes:write"]);
+
+  const caps = JSON.parse((await exec(env, token, "capabilities", {})).text);
+  expect(caps.commands).toContainEqual(expect.objectContaining({ command: "write", side_effect: "write", required_scope: "notes:write" }));
+  expect(caps.notice).toBeUndefined();
+
+  const described = JSON.parse((await exec(env, token, "describe", { command: "write" })).text);
+  expect(described.input_schema.required).toEqual(["path", "text"]);
+  expect(described.example.command).toBe("write");
+
+  const bad = await exec(env, token, "search", { query: "", extra: 1 });
+  expect(bad.isError).toBe(true);
+  expect(bad.text).toContain("describe");
+  const badSha = await exec(env, token, "write", { path: "a.md", text: "x", sha: "not-a-sha" });
+  expect(badSha.isError).toBe(true);
+
+  // 前の道具の名前や、オブジェクトの組み込みの名前はコマンドにならない
+  for (const name of ["search_notes", "toString", "__proto__", "constructor"]) {
+    const res = await exec(env, token, name, {});
+    expect(res, name).toEqual({ isError: true, text: expect.stringContaining("No such command") });
+  }
+  expect((await exec(env, token, "describe", { command: "toString" })).isError).toBe(true);
+});
+
+test("権限は同意の画面で決まる。AI アプリがトークンの要求で notes:read だけを求めても、書き込みは落ちない", async () => {
+  const env = await makeEnv();
+  fakeGitHub();
+  const { go, clientId, tokens } = await connect(env, { tokenScope: "notes:read" });
+  expect(tokens.scope).toBe("notes:read notes:write");
+  const refreshed = await go("/.auth/mcp/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId, scope: "notes:read" }),
+  });
+  expect(((await refreshed.json()) as { scope: string }).scope).toBe("notes:read notes:write");
+});
+
+test("書き込み: GitHub の利用上限に当たったら、保存されていないと分かる文で返す", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env);
+  github.limited = true;
+  const res = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
+  expect(res).toEqual({ isError: true, text: expect.stringContaining("利用上限") });
+  expect(github.commits).toEqual([]);
+  // GraphQL の上限は 200 のまま errors で返る
+  github.limited = false;
+  github.graphqlLimited = true;
+  const graphql = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
+  expect(graphql).toEqual({ isError: true, text: expect.stringContaining("利用上限") });
+  expect(github.commits).toEqual([]);
+});
+
+test("書き込み: ブランチが進み続けてコミットを断られたら、保存されていないと返す", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env);
+  github.headMoves = true;
+  const res = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
+  expect(res).toEqual({ isError: true, text: expect.stringContaining("nothing was changed") });
+  expect(github.files["新しい.md"]).toBeUndefined();
+
+  // GitHub がコミットを権限で断った（4xx）ときも、保存されていないと分かる
+  github.headMoves = false;
+  github.commitDenied = true;
+  const denied = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
+  expect(denied).toEqual({ isError: true, text: expect.stringContaining("nothing was changed") });
+  expect(github.files["新しい.md"]).toBeUndefined();
+});
+
+test("「読むだけ」の接続は、更新で notes:write を求めても書けるようにならない", async () => {
+  const env = await makeEnv();
+  fakeGitHub();
+  const { go, clientId, tokens } = await connect(env, { readonly: true, tokenScope: "notes:read notes:write" });
+  expect(tokens.scope).toBe("notes:read");
+  const refreshed = await go("/.auth/mcp/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId, scope: "notes:read notes:write" }),
+  });
+  const body = (await refreshed.json()) as { scope?: string; access_token?: string; error?: string };
+  // ライブラリは grant の外の scope を落とす（断らない）。書けるようにはならない
+  expect(refreshed.status).toBe(200);
+  expect(body.scope).toBe("notes:read");
+  const write = await exec(env, body.access_token!, "write", { path: "新しい.md", text: "x" });
+  expect(write).toEqual({ isError: true, text: expect.stringContaining("can only read notes") });
+});

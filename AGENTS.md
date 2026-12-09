@@ -39,7 +39,7 @@ New logic (Worker routes, sign-in, sync, saving) comes with tests.
 Notes are often written by AI, so note content must never change the interface or run code.
 
 - Lua runs only from the bundled `Library/Std/` (`silverbullet/client/vault_web_trust.ts`). Notes' `space-lua` blocks, `space-style`, and plugs are not loaded.
-- The Worker relays only an allowlist of GitHub API calls for the repository in the user's session (`worker/proxy.ts`). Writes go through `/api/gh/commit` and `/api/gh/move`, which check the base version.
+- The Worker relays only an allowlist of GitHub API calls for the repository in the user's session (`worker/proxy.ts`). Writes go through `/api/gh/commit` and `/api/gh/move`, which check the base version. The remote MCP's `write` command (`worker/mcp_commands.ts`) uses the same `commitFiles` and needs the `notes:write` scope.
 - Tokens stay in an encrypted, HttpOnly cookie. Page JavaScript never sees them.
 - Error reports (`worker/errors.ts`) are rebuilt from an allowlist, so note content and file names never reach Sentry.
 

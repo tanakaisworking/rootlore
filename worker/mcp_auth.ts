@@ -15,8 +15,10 @@ import type { Env } from "./env";
 import { consentPage, desktopReturnPage, messageFor, messages, pageCsp, pageLang, postedFromOtherSite } from "./pages";
 import { randomToken, seal, unseal, type Session } from "./session";
 
-/** 道具を使うのに要る権限。いまは読むだけ。書き込みを足すときは別の scope にして、読むだけで許可した人に書かせない */
+/** ノートを読む権限。MCP の口を使うのに必ず要る */
 export const READ_SCOPE = "notes:read";
+/** ノートを作る・書き換える権限。既定で付け、同意の画面で利用者が「読むだけ」を選んだときは付けない */
+export const WRITE_SCOPE = "notes:write";
 /** ログインの途中で運ぶ番号（worker/auth.ts の Handoff） */
 export const MCP_HANDOFF_ID = /^[A-Za-z0-9]{16,64}$/;
 const REQUEST_PREFIX = "mcp-request:";
@@ -80,8 +82,9 @@ export async function mcpDecide(c: C, start: (handoff: { mcp: string }) => Promi
       const m = messages(lang(c)).mcpDenied;
       return html(c, messageFor(lang(c), { ...m, link: { ...m.link, href: denied.redirectTo } }), 200, denied.headers);
     }
-    // 許可するのは読むことだけ（AI アプリが何を求めても）
-    const approved = await oauth.approveConsent(c.req.raw, handle, { scope: [READ_SCOPE] });
+    // 許可するのは、同意の画面で選んだものだけ（AI アプリが何を求めても）。既定は読み書き、「読むだけ」に印があれば読むだけ
+    const scope = form.readonly === "yes" ? [READ_SCOPE] : [READ_SCOPE, WRITE_SCOPE];
+    const approved = await oauth.approveConsent(c.req.raw, handle, { scope });
     const id = randomToken();
     await c.env.APP_KV.put(REQUEST_PREFIX + id, await seal(approved.request, c.env.SESSION_SECRET), {
       expirationTtl: REQUEST_TTL,
