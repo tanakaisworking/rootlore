@@ -156,8 +156,11 @@ export async function writeNote(
   if (!isNote(name) || !isWritablePath(name)) {
     throw new NotesError(`Can't write to ${name}. Use a Markdown path inside the repository, outside hidden folders and Library/.`);
   }
-  // 履歴で AI の書き込みと分かるように、コミットの見出しに (MCP) を付ける（見出しの上限200字に収まるよう名前を切る）
-  const headline = `${Array.from(commitHeadline([name])).slice(0, 190).join("").trim()} (MCP)`;
+  // 履歴で AI の書き込みと分かるように、コミットの見出しに (MCP) を付ける。見出しの上限（UTF-16 で200）に収まるよう、
+  // 文字を割らずに後ろから削る
+  let base = commitHeadline([name]);
+  while (base.length > 194) base = Array.from(base).slice(0, -1).join("");
+  const headline = `${base.trim()} (MCP)`;
   const request = parseCommitRequest({
     files: [{ path: name, content: base64Of(text), baseSha: sha ?? null }],
     message: headline,

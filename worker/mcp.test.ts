@@ -585,10 +585,12 @@ test("書き込み: 新しいノートを作り、読んだ版から書き換え
   expect(github.commits).toEqual(["Rootlore: メモ (MCP)"]);
 
   // 名前が長くても、見出しの (MCP) は残す
-  expect((await exec(env, token, "write", { path: "a".repeat(220), text: "x" })).isError).toBe(false);
-  expect(github.commits.at(-1)).toMatch(/^Rootlore: a+ \(MCP\)$/);
-  expect(github.commits.at(-1)!.length).toBeLessThanOrEqual(200);
-  github.commits.pop();
+  for (const long of ["a".repeat(220), "🗒".repeat(100)]) {
+    expect((await exec(env, token, "write", { path: long, text: "x" })).isError, long).toBe(false);
+    expect(github.commits.at(-1)).toMatch(/^Rootlore: .+ \(MCP\)$/u);
+    expect(github.commits.at(-1)!.length).toBeLessThanOrEqual(200);
+    github.commits.pop();
+  }
 
   // もうあるノートを、sha なしで作ろうとしても上書きしない
   const again = await exec(env, token, "write", { path: "Inbox/メモ.md", text: "上書き" });
