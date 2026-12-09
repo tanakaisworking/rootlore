@@ -152,6 +152,8 @@ async function graphql(token: string, body: Gql): Promise<GqlResult> {
   });
   if (res.status === 401) throw new GitHubUnauthorized();
   if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) throw new GitHubRateLimited();
+  // ほかの 4xx（App が外れた、権限が足りない、など）は GitHub が要求ごと断ったもので、何も作られていない
+  if (res.status >= 400 && res.status < 500) throw new NothingSaved(`GitHub GraphQL: ${res.status}`);
   if (!res.ok) throw new Error(`GitHub GraphQL: ${res.status}`);
   const result = (await res.json()) as GqlResult;
   // GraphQL の利用上限は 200 のまま errors で返る。data が無いときだけ（何も作られていない）上限とみなす

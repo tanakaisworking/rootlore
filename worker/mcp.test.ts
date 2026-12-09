@@ -125,6 +125,8 @@ type GitHubState = {
   commitFails?: boolean;
   /** 誰かがブランチを進め続けている（createCommitOnBranch が毎回断る） */
   headMoves?: boolean;
+  /** createCommitOnBranch を権限なしで断る（403） */
+  commitDenied?: boolean;
   /** GraphQL だけが利用上限（200 のまま errors で返す） */
   graphqlLimited?: boolean;
   /** 届いたコミットの見出し */
@@ -205,6 +207,7 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
         }
         if (query.includes("createCommitOnBranch")) {
           if (state.commitFails) return new Response("bad gateway", { status: 502 });
+          if (state.commitDenied) return new Response("Resource not accessible by integration", { status: 403 });
           const input = variables.input;
           expect(input.branch).toEqual({ repositoryNameWithOwner: "me/notes", branchName: "main" });
           if (state.headMoves || input.expectedHeadOid !== state.head) {
@@ -471,6 +474,9 @@ test("同意の画面は、アプリが名乗った名前をそのまま HTML �
   expect(html).not.toContain("<img");
   expect(html).toContain("&#60;img");
   expect(html).toContain("127.0.0.1");
+  // 既定は読み書き。「読み取りだけ」を選ぶ欄がある
+  expect(html).toContain("read and write your notes");
+  expect(html).toContain('<input type="checkbox" name="readonly" value="yes">');
   expect(res.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
   const handle = await consentHandle(res);
 
@@ -623,7 +629,7 @@ test("書き込み: 隠しフォルダ・Library/・リポジトリの外には�
   const env = await makeEnv();
   const github = fakeGitHub();
   const { tokens } = await connect(env);
-  for (const path of [".obsidian/workspace.md", ".claude/skills/x/SKILL.md", "Library/Std/a.md", "../other.md", "a//b.md", "a:b.md"]) {
+  for (const path of [".obsidian/workspace.md", ".claude/skills/x/SKILL.md", "Library/Std/a.md", "../other.md", "a//b.md", "a:b.md", "Inbox/Idea.MD"]) {
     const res = await exec(env, tokens.access_token, "write", { path, text: "x" });
     expect(res.isError, path).toBe(true);
   }
@@ -727,6 +733,13 @@ test("書き込み: ブランチが進み続けてコミットを断られたら
   github.headMoves = true;
   const res = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
   expect(res).toEqual({ isError: true, text: expect.stringContaining("nothing was changed") });
+  expect(github.files["新しい.md"]).toBeUndefined();
+
+  // GitHub がコミットを権限で断った（4xx）ときも、保存されていないと分かる
+  github.headMoves = false;
+  github.commitDenied = true;
+  const denied = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
+  expect(denied).toEqual({ isError: true, text: expect.stringContaining("nothing was changed") });
   expect(github.files["新しい.md"]).toBeUndefined();
 });
 

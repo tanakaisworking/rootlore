@@ -152,6 +152,10 @@ export async function writeNote(
   { path, text, sha }: { path: string; text: string; sha?: string | null },
 ) {
   const name = path.endsWith(".md") ? path : path + ".md";
+  // Idea.MD のような指定に .md を足すと、別のノート（Idea.MD.md）を作ってしまう
+  if (/\.md$/i.test(path) && !path.endsWith(".md")) {
+    throw new NotesError(`Note paths end in lowercase .md. Nothing was saved; write to ${path.slice(0, -3)}.md instead.`);
+  }
   // 読めるノート（isNote）と、画面が保存できる場所（isWritablePath）の両方に当たるものだけ。隠しフォルダや Library/ には書かない
   if (!isNote(name) || !isWritablePath(name)) {
     throw new NotesError(`Can't write to ${name}. Use a Markdown path inside the repository, outside hidden folders and Library/.`);
