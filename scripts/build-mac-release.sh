@@ -54,7 +54,7 @@ echo "==> Building $commit"
 conf_version=$(node -p 'require("./desktop/src-tauri/tauri.conf.json").version')
 [[ $conf_version == "$version" ]] || fail "tauri.conf.json is $conf_version, expected $version"
 # The About box and error reports read the Cargo version.
-cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' desktop/src-tauri/Cargo.toml | head -1)
+cargo_version=$(awk -F'"' '/^version = "/ { print $2; exit }' desktop/src-tauri/Cargo.toml)
 [[ $cargo_version == "$version" ]] || fail "desktop/src-tauri/Cargo.toml is $cargo_version, expected $version"
 # The release notes come from the top entry of the in-app Update History (English, then Japanese).
 node --input-type=module -e '
@@ -88,7 +88,7 @@ build_app() {
 with_secrets build_app
 app=$work/src/desktop/src-tauri/target/release/bundle/macos/Rootlore.app
 codesign --verify --deep --strict "$app"
-codesign -dvv "$app" 2>&1 | grep -q '^Authority=Developer ID Application' ||
+codesign -dvv "$app" 2>&1 | grep '^Authority=Developer ID Application' >/dev/null ||
   fail "the app is not signed with a Developer ID certificate"
 
 echo "==> Notarizing"
@@ -103,7 +103,7 @@ echo "Notarization: $status"
 [[ $status == Accepted* ]] || fail "notarization was not accepted (xcrun notarytool log <id> shows why)"
 xcrun stapler staple "$app" >/dev/null
 xcrun stapler validate "$app" >/dev/null
-spctl -a -t exec -vv "$app" 2>&1 | grep -q 'source=Notarized Developer ID' || fail "Gatekeeper does not accept the app"
+spctl -a -t exec -vv "$app" 2>&1 | grep 'source=Notarized Developer ID' >/dev/null || fail "Gatekeeper does not accept the app"
 
 echo "==> Packaging"
 mkdir -p "$(dirname "$out")"
@@ -124,7 +124,7 @@ mkdir "$work/unpacked"
 tar -xzf "$stage/Rootlore.app.tar.gz" -C "$work/unpacked"
 codesign --verify --deep --strict "$work/unpacked/Rootlore.app" || fail "the unpacked archive fails code signing"
 xcrun stapler validate "$work/unpacked/Rootlore.app" >/dev/null || fail "the unpacked archive has no notarization ticket"
-spctl -a -t exec -vv "$work/unpacked/Rootlore.app" 2>&1 | grep -q 'source=Notarized Developer ID' ||
+spctl -a -t exec -vv "$work/unpacked/Rootlore.app" 2>&1 | grep 'source=Notarized Developer ID' >/dev/null ||
   fail "Gatekeeper does not accept the unpacked archive"
 cargo run --quiet --locked --manifest-path cli/Cargo.toml --example verify_desktop_update -- \
   "$stage/Rootlore.app.tar.gz" "$version"
