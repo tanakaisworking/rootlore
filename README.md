@@ -25,9 +25,9 @@ Rootlore is an independent project and is not affiliated with Obsidian.
 
 ## Use with AI apps (MCP)
 
-Rootlore runs an MCP server at `https://rootlore.app/mcp`. AI apps that support remote MCP servers, such as Claude Code, Codex, and Claude, can search, read, create, and edit the notes in your repository. The server has one tool, `rootlore_exec`, that takes a command and its arguments: `search`, `read`, `list`, and `write`, plus `help`, `capabilities`, and `describe` so the app can look up how to use them. Each write is one commit in your repository. A write names the version of the note the app read, and if the note changed since then, Rootlore saves nothing and the app has to read it again. Apps can't delete or rename notes.
+Rootlore runs an MCP server at `https://rootlore.app/mcp`. AI apps that support remote MCP servers, such as Claude, ChatGPT, and Gemini, can search, read, create, and edit the notes in your repository. The server has one tool, `rootlore_exec`, that takes a command and its arguments: `search`, `read`, `list`, and `write`, plus `help`, `capabilities`, and `describe` so the app can look up how to use them. Each write is one commit in your repository. A write names the version of the note the app read, and if the note changed since then, Rootlore saves nothing and the app has to read it again. Apps can't delete or rename notes.
 
-Add the server to your app, then sign in with GitHub when the app asks:
+Add the URL in your AI app's connector or MCP settings, then sign in with GitHub when the app asks. For the command-line tools:
 
 ```sh
 # Claude Code
@@ -36,7 +36,7 @@ claude mcp add --transport http rootlore https://rootlore.app/mcp
 codex mcp add rootlore --url https://rootlore.app/mcp
 ```
 
-In Claude on the web or desktop, add the URL under Settings → Connectors. Settings in Rootlore (web and Mac app) shows the same URL and commands, with a copy button.
+In Claude on the web or desktop, the URL goes under Settings → Connectors. Settings in Rootlore (web and Mac app) shows the same URL and commands, with a copy button.
 
 When an app connects, Rootlore first asks whether to allow it. The app can read and write by default; check **Only allow reading** on that page to let it only search and read. To change this later, remove Rootlore from the app and add it again. Then you sign in with GitHub and choose a repository, as in the browser. The app gets a token that works only at `/mcp` and only for that repository. Tokens last up to an hour, and each renewal also renews your GitHub sign-in. If you revoke Rootlore on GitHub (Settings → Applications → Authorized GitHub Apps), connected apps lose access within the hour and must sign in again. If you remove the GitHub App from the repository, its notes stop being readable right away.
 
