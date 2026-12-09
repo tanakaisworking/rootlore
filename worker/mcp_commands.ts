@@ -172,7 +172,9 @@ async function run(ctx: CommandContext, command: Command, params: unknown, write
     }
     ctx.report(e);
     if (e instanceof NothingSaved) {
-      return fail("GitHub didn't save the note; nothing was changed. Try the write again in a moment.");
+      return fail(
+        "GitHub didn't save the note; nothing was changed. Try the write once more. If it fails again, tell the user: the repository or its branch may have changed, and connecting Rootlore again can fix that.",
+      );
     }
     if (write || e instanceof WriteUnknown) {
       return fail(

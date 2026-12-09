@@ -120,7 +120,8 @@ export const mcpApi = {
       return Response.json({ error: "forbidden" }, { status: 403 });
     }
     const report = (e: unknown) => {
-      console.error(e);
+      // GitHub のエラー文はノートのパスを引用することがある。Workers Logs には種類だけ残し、中身は伏せて Sentry に送る（errors.ts）
+      console.error(JSON.stringify({ stage: "mcp-error", name: e instanceof Error ? e.constructor.name : typeof e }));
       ctx.waitUntil(reportWorkerError(e, request, env.SENTRY_DSN));
     };
     const context: CommandContext = { token: session.accessToken, repo: session.repo, scopes: ctx.auth.scope, report };

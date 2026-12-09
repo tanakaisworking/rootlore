@@ -125,6 +125,8 @@ type GitHubState = {
   commitFails?: boolean;
   /** 誰かがブランチを進め続けている（createCommitOnBranch が毎回断る） */
   headMoves?: boolean;
+  /** GraphQL だけが利用上限（200 のまま errors で返す） */
+  graphqlLimited?: boolean;
   /** 届いたコミットの見出し */
   commits: string[];
 };
@@ -185,6 +187,7 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
       }
       if (url === "https://api.github.com/graphql" && method === "POST") {
         if (state.limited) return new Response("rate limited", { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+        if (state.graphqlLimited) return Response.json({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] });
         expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
         const { query, variables } = JSON.parse(init.body as string) as { query: string; variables: Record<string, any> };
         // 書き込みの前の確認（worker/commit.ts の headQuery）: ブランチの先頭と、各パスの今の blob SHA
@@ -581,6 +584,12 @@ test("書き込み: 新しいノートを作り、読んだ版から書き換え
   // 履歴で AI の書き込みと分かる
   expect(github.commits).toEqual(["Rootlore: メモ (MCP)"]);
 
+  // 名前が長くても、見出しの (MCP) は残す
+  expect((await exec(env, token, "write", { path: "a".repeat(220), text: "x" })).isError).toBe(false);
+  expect(github.commits.at(-1)).toMatch(/^Rootlore: a+ \(MCP\)$/);
+  expect(github.commits.at(-1)!.length).toBeLessThanOrEqual(200);
+  github.commits.pop();
+
   // もうあるノートを、sha なしで作ろうとしても上書きしない
   const again = await exec(env, token, "write", { path: "Inbox/メモ.md", text: "上書き" });
   expect(again).toEqual({ isError: true, text: expect.stringContaining("already exists") });
@@ -700,6 +709,12 @@ test("書き込み: GitHub の利用上限に当たったら、保存されて�
   github.limited = true;
   const res = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
   expect(res).toEqual({ isError: true, text: expect.stringContaining("利用上限") });
+  expect(github.commits).toEqual([]);
+  // GraphQL の上限は 200 のまま errors で返る
+  github.limited = false;
+  github.graphqlLimited = true;
+  const graphql = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
+  expect(graphql).toEqual({ isError: true, text: expect.stringContaining("利用上限") });
   expect(github.commits).toEqual([]);
 });
 

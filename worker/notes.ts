@@ -156,11 +156,11 @@ export async function writeNote(
   if (!isNote(name) || !isWritablePath(name)) {
     throw new NotesError(`Can't write to ${name}. Use a Markdown path inside the repository, outside hidden folders and Library/.`);
   }
-  // 履歴で AI の書き込みと分かるように、コミットの見出しに (MCP) を付ける（長すぎるときは付けない）
-  const headline = `${commitHeadline([name])} (MCP)`;
+  // 履歴で AI の書き込みと分かるように、コミットの見出しに (MCP) を付ける（見出しの上限200字に収まるよう名前を切る）
+  const headline = `${Array.from(commitHeadline([name])).slice(0, 190).join("").trim()} (MCP)`;
   const request = parseCommitRequest({
     files: [{ path: name, content: base64Of(text), baseSha: sha ?? null }],
-    ...(headline.length <= 200 ? { message: headline } : {}),
+    message: headline,
   });
   if (!request) throw new NotesError("The note is too large to save (the limit is 1 MB).");
   let outcome;
