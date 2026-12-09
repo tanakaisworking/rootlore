@@ -137,7 +137,8 @@ type Gql = { query: string; variables: Record<string, unknown> };
 type GqlError = { message: string; type?: string; path?: unknown[] };
 type GqlResult = { data?: any; errors?: GqlError[] };
 
-class GitHubUnauthorized extends Error {}
+/** GitHub がトークンを受け付けなかった。/api/gh/commit は 401、MCP（worker/notes.ts の writeNote）はログインし直しを頼む */
+export class GitHubUnauthorized extends Error {}
 
 async function graphql(token: string, body: Gql): Promise<GqlResult> {
   const res = await fetch(GRAPHQL, {
@@ -309,7 +310,8 @@ async function rest<T>(token: string, method: string, path: string, body?: unkno
   return (await res.json()) as T;
 }
 
-function base64Of(text: string): string {
+/** 文字（UTF-8）を base64 に。保存する本文（CommitFile.content）の形 */
+export function base64Of(text: string): string {
   const bytes = new TextEncoder().encode(text);
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {

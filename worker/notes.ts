@@ -1,9 +1,18 @@
-// リモートの MCP（worker/mcp.ts）が使う、ノートの読み出し。
+// リモートの MCP（worker/mcp.ts）が使う、ノートの読み書き。
 // ログインした本人の GitHub のトークンで、その人が選んだリポジトリだけを読む。本文は返すだけで、Worker には残さない。
+// 書き込み（writeNote）は、画面の保存（/api/gh/commit）と同じ commitFiles を通す。読んだときの版（sha）から変わっていたら書かない。
 //
-// 道具の中身（どのファイルをノートとみなすか、探し方、点数の付け方、返す形）はデスクトップ版の
-// desktop/src-tauri/src/mcp.js と同じにしている。AI から見て、どちらにつないでも同じに使えるように。片方を変えたら、もう片方も変える。
+// どのファイルをノートとみなすか、探し方、点数の付け方はデスクトップ版の desktop/src-tauri/src/mcp.js と同じにしている。
+// 片方を変えたら、もう片方も変える。道具の形（Web 版は rootlore_exec の1つ、デスクトップ版は3つ）と書き込みは Web 版だけ。
 
+import {
+  base64Of,
+  commitFiles,
+  commitHeadline,
+  GitHubUnauthorized as CommitUnauthorized,
+  isWritablePath,
+  parseCommitRequest,
+} from "./commit";
 import { githubHeaders } from "./github";
 import { blobsGraphQL, MAX_BLOBS, type Repo } from "./proxy";
 
@@ -124,7 +133,54 @@ export async function readNote(token: string, repo: NotesRepo, { path }: { path?
   const name = path.endsWith(".md") ? path : path + ".md";
   const note = (await notes(token, repo)).find((n) => n.name === name);
   if (!note) throw new NotesError("ノートが見つかりません: " + name);
-  return { path: name, text: await blobText(token, repo, note.sha) };
+  // sha は書き換えるとき（writeNote）に渡す版
+  return { path: name, sha: note.sha, text: await blobText(token, repo, note.sha) };
+}
+
+/** 書き込みの結果が分からない（GitHub に届いたあとで失敗したかもしれない）。AI に繰り返させず、読んで確かめさせる */
+export class WriteUnknown extends Error {}
+
+/**
+ * ノートを1つ作る・書き換える。sha が無ければ新しいノート（もうあれば書かない）、あれば読んだときの版からの書き換え。
+ * どちらも GitHub 上の今の版と比べ、違えば上書きせずに NotesError で今の版を返す。消す・名前を変えることはしない
+ */
+export async function writeNote(
+  token: string,
+  repo: NotesRepo,
+  { path, text, sha }: { path: string; text: string; sha?: string | null },
+) {
+  const name = path.endsWith(".md") ? path : path + ".md";
+  // 読めるノート（isNote）と、画面が保存できる場所（isWritablePath）の両方に当たるものだけ。隠しフォルダや Library/ には書かない
+  if (!isNote(name) || !isWritablePath(name)) {
+    throw new NotesError(`Can't write to ${name}. Use a Markdown path inside the repository, outside hidden folders and Library/.`);
+  }
+  // 履歴で AI の書き込みと分かるように、コミットの見出しに (MCP) を付ける（長すぎるときは付けない）
+  const headline = `${commitHeadline([name])} (MCP)`;
+  const request = parseCommitRequest({
+    files: [{ path: name, content: base64Of(text), baseSha: sha ?? null }],
+    ...(headline.length <= 200 ? { message: headline } : {}),
+  });
+  if (!request) throw new NotesError("The note is too large to save (the limit is 1 MB).");
+  let outcome;
+  try {
+    outcome = await commitFiles(token, repo, repo.branch, request);
+  } catch (e) {
+    if (e instanceof CommitUnauthorized) throw new GitHubUnauthorized("GitHub rejected the token");
+    throw new WriteUnknown(e instanceof Error ? e.message : String(e), { cause: e });
+  }
+  if (outcome.status === "conflict") {
+    const current = outcome.conflicts[0]?.sha ?? null;
+    if (!sha) {
+      throw new NotesError(`${name} already exists (sha ${current}). Nothing was saved. Read it, then write with that sha to change it.`);
+    }
+    if (!current) {
+      throw new NotesError(`${name} no longer exists; it was deleted or moved. Nothing was saved. Write without sha to create it again.`);
+    }
+    throw new NotesError(
+      `${name} changed after you read it (now sha ${current}). Nothing was saved. Read it again, apply your change to the new text, and write with the new sha.`,
+    );
+  }
+  return { path: name, sha: outcome.files[0]!.sha, commit: outcome.commit, created: !sha };
 }
 
 export async function searchNotes(

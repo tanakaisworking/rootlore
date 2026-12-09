@@ -43,6 +43,10 @@ code { font-size:.92em; background:var(--bg); border:1px solid var(--line); bord
 .button:focus-visible { outline:3px solid var(--line); outline-offset:2px; }
 .button.secondary { margin-top:8px; background:transparent; color:var(--text); border:1px solid var(--line); font-weight:400; }
 .warning { color:var(--text); border-left:3px solid var(--accent); padding-left:10px; }
+.choice { display:flex; gap:10px; align-items:flex-start; margin:16px 0 0; padding:12px 14px; border:1px solid var(--line); border-radius:10px;
+  color:var(--text); cursor:pointer; }
+.choice input { flex:none; width:18px; height:18px; margin:5px 0 0; accent-color:var(--accent); }
+.choice small { display:block; color:var(--muted); font-size:13px; line-height:1.6; }
 .note { font-size:13px; margin-top:16px; }
 .note a { color:var(--text); }
 .repos { display:grid; gap:8px; margin:20px 0 0; }
@@ -120,13 +124,14 @@ export function consentPage(lang: Lang, details: ConsentDescription, handle: str
   return page(
     lang,
     tr(lang, "AI アプリの接続", "Connect an AI app"),
-    `<h1>${tr(lang, `${name} に、ノートを読むことを許可しますか？`, `Allow ${name} to read your notes?`)}</h1>
-<p>${tr(lang, "許可すると、このアプリは GitHub でログインしたあなたとして、選んだリポジトリのノートを探して読めます。ノートを書き換えることはできません。", "If you allow it, this app can search and read the notes in the repository you choose, signed in as you on GitHub. It can't change your notes.")}</p>
+    `<h1>${tr(lang, `${name} に、ノートの読み書きを許可しますか？`, `Allow ${name} to read and write your notes?`)}</h1>
+<p>${tr(lang, "許可すると、このアプリは GitHub でログインしたあなたとして、選んだリポジトリのノートを探して読み、ノートを作ったり書き換えたりできます。変更は GitHub の履歴に残るので、あとから見て戻せます。ノートを消したり名前を変えたりはできません。", "If you allow it, this app can search and read the notes in the repository you choose, and create and edit notes, signed in as you on GitHub. Each change is saved in the GitHub history, so you can review and undo it. It can't delete or rename notes.")}</p>
 <p>${origin}</p>
 <p>${tr(lang, `許可したあとは ${host} に戻ります。`, `After you allow it, you'll go back to ${host}.`)}</p>
 ${details.redirectIsLoopback ? `<p class="warning">${tr(lang, "このパソコンで動いているアプリに戻ります。いま自分で接続を始めたときだけ許可してください。", "This goes back to an app running on this computer. Allow it only if you just started connecting from that app.")}</p>` : ""}
 <form method="post" action="/.auth/mcp">
 <input type="hidden" name="handle" value="${escapeHtml(handle)}">
+<label class="choice"><input type="checkbox" name="readonly" value="yes"><span>${tr(lang, "読み取りだけを許可する", "Only allow reading")}<small>${tr(lang, "印を付けると、このアプリはノートを探して読むだけで、作ったり書き換えたりできません。", "The app can search and read notes, but can't create or edit them.")}</small></span></label>
 <button class="button" type="submit" name="decision" value="approve">${tr(lang, "許可して GitHub でログイン", "Allow and sign in with GitHub")}</button>
 <button class="button secondary" type="submit" name="decision" value="deny">${tr(lang, "キャンセル", "Cancel")}</button>
 </form>`,

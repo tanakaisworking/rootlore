@@ -6,7 +6,7 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import app from "./index";
 import type { Env } from "./env";
 import { MCP_PATH, mcpApi, tokenExchange } from "./mcp";
-import { READ_SCOPE } from "./mcp_auth";
+import { READ_SCOPE, WRITE_SCOPE } from "./mcp_auth";
 
 // OAuth の口は /.auth の下に置く。rootlore.app の根を持つ LP の Worker が、/.auth をこの Worker に渡しているため
 // （/mcp と /.well-known/oauth-* も渡してもらう）。認可の画面（/.auth/mcp）は worker/auth.ts
@@ -33,7 +33,8 @@ function providerFor(origin: string): OAuthProvider<Env> {
       clientRegistrationEndpoint: REGISTER_ENDPOINT,
       // Claude など、クライアントの情報を URL で示す AI アプリ用（wrangler.jsonc の global_fetch_strictly_public と組で有効になる）
       clientIdMetadataDocumentEnabled: true,
-      scopesSupported: [READ_SCOPE],
+      // 書き込み（notes:write）は既定で付き、同意の画面で「読むだけ」を選ぶと付かない（worker/mcp_auth.ts）
+      scopesSupported: [READ_SCOPE, WRITE_SCOPE],
       requiredScopes: [READ_SCOPE],
       resourceMetadata: { resource: `${origin}${MCP_PATH}`, resource_name: "Rootlore" },
       tokenExchangeCallback: tokenExchange,

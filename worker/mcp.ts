@@ -3,7 +3,8 @@
 //   ライブラリは Cloudflare の workers-oauth-provider（worker/main.ts）。同意の画面と GitHub への受け渡しは worker/mcp_auth.ts
 // - MCP のトークンに結び付けて持つのは、ログインのセッション（GitHub のトークンと、選んだリポジトリ）。ライブラリが暗号化して KV に置く。
 //   ノートは、そのトークンで GitHub から読むだけ。読めるのは、その人が GitHub で許可したリポジトリのうち、ログインで選んだ1つ
-// - 道具は読むだけ（search_notes・read_note・list_notes）。名前と返す形はデスクトップ版（desktop/src-tauri/src/mcp.rs）と同じ
+// - 道具は rootlore_exec の1つ（worker/mcp_commands.ts）。書き込みは notes:write の許可があるときだけで、既定で許可し、
+//   同意の画面で「読むだけ」を選べる。書き込みは画面の保存と同じ commitFiles を通り、読んだときの版から変わっていたら書かない
 
 import { GrantType, OAuthError, type TokenExchangeCallbackOptions } from "@cloudflare/workers-oauth-provider";
 import { createMcpHandler, McpServer, originValidationResponse } from "@modelcontextprotocol/server";
@@ -14,7 +15,7 @@ import type { Env } from "./env";
 import { reportWorkerError } from "./errors";
 import { refreshToken, TokenRejected } from "./github";
 import { READ_SCOPE } from "./mcp_auth";
-import { GitHubUnauthorized, listNotes, NotesError, readNote, searchNotes, type NotesRepo } from "./notes";
+import { canWrite, execDescription, execute, type CommandContext } from "./mcp_commands";
 import type { Session } from "./session";
 
 /** MCP の口の場所 */
@@ -76,63 +77,27 @@ export async function tokenExchange(options: TokenExchangeCallbackOptions<Env>) 
   };
 }
 
-type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
-
-/** 道具の答え。デスクトップ版と同じく、結果の JSON を文字で返す。失敗は isError にして、AI に読める文で返す */
-async function answer(run: () => Promise<unknown>, report: (e: unknown) => void): Promise<ToolResult> {
-  try {
-    return { content: [{ type: "text", text: JSON.stringify(await run()) }] };
-  } catch (e) {
-    if (e instanceof NotesError) return { content: [{ type: "text", text: e.message }], isError: true };
-    if (e instanceof GitHubUnauthorized) {
-      return {
-        content: [{ type: "text", text: "GitHub がこのログインを受け付けませんでした。AI アプリで Rootlore にログインし直してください。" }],
-        isError: true,
-      };
-    }
-    report(e);
-    return {
-      content: [{ type: "text", text: "GitHub からノートを読めませんでした。少し待ってから、もう一度試してください。" }],
-      isError: true,
-    };
-  }
-}
-
-/** 道具の説明と引数は desktop/src-tauri/src/mcp.rs の tools_list と同じ */
-function createServer(token: string, repo: NotesRepo, report: (e: unknown) => void) {
-  const server = new McpServer({ name: "rootlore", version: "0.0.1" });
-  const readOnly = { readOnlyHint: true, openWorldHint: false };
+/**
+ * 道具は rootlore_exec の1つだけ。中で search・read・list・write などのコマンドに振り分ける（worker/mcp_commands.ts）。
+ * コマンドを足しても道具の形は変わらない（Reki の reki_exec と同じ作り）。読むだけの許可なら、読むだけの道具として出す
+ */
+function createServer(context: CommandContext) {
+  const server = new McpServer({ name: "rootlore", version: "0.0.2" });
+  const write = canWrite(context.scopes);
   server.registerTool(
-    "search_notes",
+    "rootlore_exec",
     {
-      description:
-        "Rootlore の Vault（GitHub が正本の Markdown ノート）を、言葉で探す。名前と本文の両方を見て、当たった行を返す。言い換えて何度か探すとよい。",
+      title: "Rootlore notes",
+      description: execDescription(context.scopes),
       inputSchema: z.object({
-        query: z.string().describe("探す言葉。空白で区切ると全部を含むノート"),
-        limit: z.number().optional(),
-        prefix: z.string().optional().describe("フォルダで絞る（例: 0_AgentBrain/）"),
+        command: z.string().min(1).max(100).describe("help, capabilities, describe, or a command such as search"),
+        params: z.record(z.string(), z.unknown()).optional().describe("Arguments of the command"),
       }),
-      annotations: readOnly,
+      annotations: write
+        ? { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+        : { readOnlyHint: true, openWorldHint: false },
     },
-    (args) => answer(() => searchNotes(token, repo, args), report),
-  );
-  server.registerTool(
-    "read_note",
-    {
-      description: "ノートを読む。path は Vault の中の場所（例: 0_AgentBrain/INDEX.md）。",
-      inputSchema: z.object({ path: z.string() }),
-      annotations: readOnly,
-    },
-    (args) => answer(() => readNote(token, repo, args), report),
-  );
-  server.registerTool(
-    "list_notes",
-    {
-      description: "ノートの場所の一覧。prefix でフォルダを絞る。",
-      inputSchema: z.object({ prefix: z.string().optional(), limit: z.number().optional() }),
-      annotations: readOnly,
-    },
-    (args) => answer(() => listNotes(token, repo, args), report),
+    ({ command, params }) => execute(context, command, params ?? {}),
   );
   return server;
 }
@@ -155,8 +120,9 @@ export const mcpApi = {
       console.error(e);
       ctx.waitUntil(reportWorkerError(e, request, env.SENTRY_DSN));
     };
-    const handler = createMcpHandler(() => createServer(session.accessToken, session.repo!, report), {
-      // 形の崩れた要求なども来る。記録だけにして、Sentry には道具の失敗（answer）だけを送る
+    const context: CommandContext = { token: session.accessToken, repo: session.repo, scopes: ctx.auth.scope, report };
+    const handler = createMcpHandler(() => createServer(context), {
+      // 形の崩れた要求なども来る。記録だけにして、Sentry にはコマンドの失敗（mcp_commands.ts）だけを送る
       onerror: (e) => console.error(e),
     });
     return handler.fetch(request);
