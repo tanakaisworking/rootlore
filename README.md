@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center"><strong>Your knowledge. Rooted in Git.</strong><br>Read, search, and edit the Markdown notes in your GitHub repository.</p>
+<p align="center"><strong>Obsidian Sync alternative — zero sync, GitHub as the source of truth.</strong><br>Your Markdown notes live in GitHub. Your Mac, your browser, and your AI all read and write the same latest copy.</p>
 
 <p align="center">
   <a href="https://github.com/tanakaisworking/rootlore/releases/latest"><strong>Download for macOS</strong></a> ·
@@ -19,7 +19,9 @@
   <img src="docs/readme/hero-light.webp" alt="Rootlore showing a project note with frontmatter, a callout, and task lists, next to a knowledge map of linked notes.">
 </picture>
 
-Rootlore is an open-source Mac app that turns a GitHub repository of Markdown notes into a workspace. Your repository stays the source of truth: no sync app, no export step. Connect it with your own GitHub token, and the app talks to GitHub directly. A web version is in open beta, and anyone with a GitHub account can try it.
+Rootlore is an open-source alternative to Obsidian Sync. Instead of syncing copies of your vault between devices, it uses your GitHub repository as the one source of truth. Keep your Obsidian vault (Markdown, `[[wikilinks]]`, frontmatter) in GitHub, and Rootlore reads and writes it directly: from the Mac app, from any browser, and from AI apps over remote MCP. Nothing is synced, so nothing drifts. A web version is in open beta, and anyone with a GitHub account can try it.
+
+Rootlore is an independent project and is not affiliated with Obsidian.
 
 ## Use with AI apps (MCP)
 
@@ -42,9 +44,11 @@ The Mac app also has a built-in MCP server for AI apps on the same computer. It 
 
 ## Why Rootlore
 
-**Your notes stay yours.** Switching note apps usually means moving your data. With Rootlore, your Markdown and its full history stay in your own repository, readable in Obsidian, on GitHub, or in any editor. If you stop using Rootlore, nothing is left behind.
+**Zero sync.** Obsidian Sync is a paid service that copies your vault between devices. Git plugins ask you to commit, pull, and resolve conflicts yourself. Rootlore skips the copying: every device opens the same repository, so there is no sync service to pay for, no conflicted copies, and no vault to keep in step.
 
-**Nothing to sync.** Every device opens the same repository. There is no sync service to pay for, no conflicted copies, and no vault to keep in step across machines.
+**The same latest notes everywhere.** The Mac app, the web app, and your AI apps all talk to GitHub. Open a note on any of them and you see the version everyone else sees. The web app and the remote MCP server work from computers and cloud AI services where Obsidian cannot run.
+
+**Your notes stay yours.** Your Markdown and its full history stay in your own repository, readable in Obsidian, on GitHub, or in any editor. If you stop using Rootlore, nothing is left behind.
 
 **Built for notes that AI writes.** When agents and scripts write into your notes, you need to see what changed. Every save is a Git commit, and the home screen starts with how your knowledge changed, not with a blank page.
 
