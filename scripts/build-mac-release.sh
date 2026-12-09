@@ -54,7 +54,7 @@ echo "==> Building $commit"
 conf_version=$(node -p 'require("./desktop/src-tauri/tauri.conf.json").version')
 [[ $conf_version == "$version" ]] || fail "tauri.conf.json is $conf_version, expected $version"
 # The About box and error reports read the Cargo version.
-cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' desktop/src-tauri/Cargo.toml | head -1)
+cargo_version=$(awk -F'"' '/^version = "/ { print $2; exit }' desktop/src-tauri/Cargo.toml)
 [[ $cargo_version == "$version" ]] || fail "desktop/src-tauri/Cargo.toml is $cargo_version, expected $version"
 # The release notes come from the top entry of the in-app Update History (English, then Japanese).
 node --input-type=module -e '
