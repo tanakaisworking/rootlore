@@ -4,7 +4,7 @@
 # Run it in a Terminal window on the Mac that has the Developer ID certificate (codesign needs the
 # logged-in session, so it does not work over ssh). It never prints secret values.
 #
-#   bash <(curl -fsSL https://raw.githubusercontent.com/tanakaisworking/rootlore/main/scripts/build-mac-release.sh) 0.0.17
+#   curl -fsSLo /tmp/build-mac-release.sh https://raw.githubusercontent.com/tanakaisworking/rootlore/main/scripts/build-mac-release.sh && bash /tmp/build-mac-release.sh 0.0.17
 #
 # Arguments: <version> [commit on main, default: main]
 # Reads: ~/.tauri/rootlore-updater.key (updater key, ROOTLORE_UPDATER_KEY overrides),
@@ -21,6 +21,7 @@ repo=tanakaisworking/rootlore
 key_file=${ROOTLORE_UPDATER_KEY:-$HOME/.tauri/rootlore-updater.key}
 apple_env=$HOME/.hermes/secrets/apple-signing.env
 out=${ROOTLORE_RELEASE_DIR:-$HOME/Downloads/rootlore-release-v$version}
+[[ $out == /* ]] || out=$PWD/$out
 
 fail() { echo "Stopped: $*" >&2; exit 1; }
 
@@ -51,6 +52,9 @@ echo "==> Building $commit"
 
 conf_version=$(node -p 'require("./desktop/src-tauri/tauri.conf.json").version')
 [[ $conf_version == "$version" ]] || fail "tauri.conf.json is $conf_version, expected $version"
+# The About box and error reports read the Cargo version.
+cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' desktop/src-tauri/Cargo.toml | head -1)
+[[ $cargo_version == "$version" ]] || fail "desktop/src-tauri/Cargo.toml is $cargo_version, expected $version"
 # The release notes come from the top entry of the in-app Update History (English, then Japanese).
 node --input-type=module -e '
   const { releases } = await import("./silverbullet/client/vault_web_releases.ts");
@@ -94,17 +98,23 @@ xcrun stapler validate "$app" >/dev/null
 spctl -a -t exec -vv "$app" 2>&1 | grep -q 'source=Notarized Developer ID' || fail "Gatekeeper does not accept the app"
 
 echo "==> Packaging"
-mkdir -p "$out"
+# Put everything together in the work directory and move it to $out only after every check passes,
+# so a failed run never leaves a signed archive or a partial latest.json where it could be published.
+stage=$work/out
+mkdir "$stage"
 # Rebuild the archive from the stapled app and sign it again; the one from tauri build has no ticket.
-COPYFILE_DISABLE=1 tar -czf "$out/Rootlore.app.tar.gz" -C "$(dirname "$app")" Rootlore.app
-(cd desktop && npx tauri signer sign -f "$key_file" -p "" "$out/Rootlore.app.tar.gz" >/dev/null)
-packed=$(tar -xOzf "$out/Rootlore.app.tar.gz" Rootlore.app/Contents/Info.plist |
+COPYFILE_DISABLE=1 tar -czf "$stage/Rootlore.app.tar.gz" -C "$(dirname "$app")" Rootlore.app
+(cd desktop && npx tauri signer sign -f "$key_file" -p "" "$stage/Rootlore.app.tar.gz" >/dev/null)
+packed=$(tar -xOzf "$stage/Rootlore.app.tar.gz" Rootlore.app/Contents/Info.plist |
   plutil -extract CFBundleShortVersionString raw -o - -)
 [[ $packed == "$version" ]] || fail "the archive contains version $packed"
-cargo run --quiet --locked --manifest-path cli/Cargo.toml --example verify_desktop_update -- "$out/Rootlore.app.tar.gz"
-cp "$work/release-notes.md" "$out/release-notes.md"
-node scripts/desktop-release-manifest.mjs "$out" "$out/release-notes.md" --mac-only > "$out/latest.json"
-echo "$commit" > "$out/COMMIT"
+cargo run --quiet --locked --manifest-path cli/Cargo.toml --example verify_desktop_update -- "$stage/Rootlore.app.tar.gz"
+cp "$work/release-notes.md" "$stage/release-notes.md"
+node scripts/desktop-release-manifest.mjs "$stage" "$stage/release-notes.md" --mac-only > "$work/latest.json"
+mv "$work/latest.json" "$stage/latest.json"
+echo "$commit" > "$stage/COMMIT"
+mkdir -p "$(dirname "$out")"
+mv "$stage" "$out"
 
 echo "==> Done: $out (version $version, commit $commit)"
 shasum -a 256 "$out/Rootlore.app.tar.gz"
