@@ -1,9 +1,9 @@
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const [assetDir, notesFile] = process.argv.slice(2);
-if (!assetDir || !notesFile) {
-  throw new Error('Usage: node scripts/desktop-release-manifest.mjs ASSET_DIR RELEASE_NOTES.md');
+const [assetDir, notesFile, mode] = process.argv.slice(2);
+if (!assetDir || !notesFile || (mode && mode !== '--mac-only')) {
+  throw new Error('Usage: node scripts/desktop-release-manifest.mjs ASSET_DIR RELEASE_NOTES.md [--mac-only]');
 }
 
 const { version } = JSON.parse(
@@ -14,7 +14,8 @@ if (!notes) throw new Error('Release notes are empty');
 
 const assets = {
   'darwin-aarch64': 'Rootlore.app.tar.gz',
-  'windows-x86_64': `Rootlore_${version}_x64-setup.exe`,
+  // --mac-only: the macOS-only release in desktop/README.md, used until the Windows release is approved
+  ...(mode ? {} : { 'windows-x86_64': `Rootlore_${version}_x64-setup.exe` }),
 };
 const platforms = {};
 for (const [platform, asset] of Object.entries(assets)) {

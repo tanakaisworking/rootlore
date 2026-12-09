@@ -111,7 +111,7 @@ curl -fL -o ~/.local/bin/rootlore "https://github.com/tanakaisworking/rootlore/r
 chmod +x ~/.local/bin/rootlore
 ```
 
-Linux files are published from the first CLI release after 0.2.1. Until then, build from source: `cargo build --release --manifest-path cli/Cargo.toml`.
+To build it from source instead: `cargo build --release --manifest-path cli/Cargo.toml`.
 
 Then run `rootlore update` to move to the newest version; it picks the file for your platform and checks the signature before replacing itself. A file downloaded with a browser is quarantined by macOS, so use `curl` as above.
 
