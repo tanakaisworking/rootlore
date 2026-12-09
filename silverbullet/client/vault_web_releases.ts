@@ -11,7 +11,7 @@ export const releases: Release[] = [
     ja: [
       "ほかのパソコンやクラウドの AI アプリから、ノートを読めるようにしました。https://rootlore.app/mcp を AI アプリに足し、GitHub でサインインすると、選んだリポジトリのノートを検索して読めます（書き込みはできません）。",
       "設定に「AIアプリ（MCP）」を足しました。URL と、Claude Code・Codex に足すコマンドをコピーできます。Mac アプリでは、このパソコンの中だけで使う内蔵サーバーとの使い分けも書いてあります。",
-      "読むときは、見出しや表、本文をクリックしても Markdown の記号が出ないようにしました。ノートの先頭の設定（frontmatter）は、中身の代わりにタグなどの表示になります。記号は編集のときだけ出ます。",
+      "読むときは、見出しや表、本文をクリックしても Markdown の記号が出ないようにしました。ノートの先頭の設定（frontmatter）は隠れ、タグなどがあればその表示になります。記号は編集のときだけ出ます。",
       "サイドバーの開け閉めが、なめらかに動くようにしました。動きを減らす設定にしていれば、すぐに開け閉めします。",
       "スマホでは、パスのコピー・編集・履歴・削除を右上の「…」にまとめました。",
       "Android にインストールした Rootlore で、画面の下のバーが暗い色になるようにしました。",
@@ -20,7 +20,7 @@ export const releases: Release[] = [
     en: [
       "AI apps on other computers and in the cloud can now read your notes. Add https://rootlore.app/mcp to the AI app and sign in with GitHub to search and read notes in the repository you chose (read only).",
       "Settings has a new AI apps (MCP) section with the URL and copyable commands for Claude Code and Codex. In the Mac app, it also explains when to use the built-in server that works only on this computer.",
-      "While reading, clicking a heading, table, or text no longer shows Markdown symbols, and the frontmatter at the top of a note shows as tags and a preview. Symbols appear only while editing.",
+      "While reading, clicking a heading, table, or text no longer shows Markdown symbols, and the frontmatter at the top of a note is hidden, showing its tags or preview when it has them. Symbols appear only while editing.",
       "The sidebar now slides open and closed. With reduced motion turned on, it opens and closes at once.",
       "On phones, Copy path, Edit, History, and Delete are now together in the … menu at the top right.",
       "The bottom bar of Rootlore installed on Android is now dark.",

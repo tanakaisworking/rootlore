@@ -103,12 +103,17 @@ echo "==> Packaging"
 stage=$work/out
 mkdir "$stage"
 # Rebuild the archive from the stapled app and sign it again; the one from tauri build has no ticket.
-COPYFILE_DISABLE=1 tar -czf "$stage/Rootlore.app.tar.gz" -C "$(dirname "$app")" Rootlore.app
-(cd desktop && npx tauri signer sign -f "$key_file" -p "" "$stage/Rootlore.app.tar.gz" >/dev/null)
+# Use Python's tarfile: macOS tar stores extended attributes as PAX headers, and the updater then fails
+# to unpack the archive with a ._Rootlore.app error.
+(cd "$(dirname "$app")" && python3 -c 'import sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as t: t.add("Rootlore.app")' "$stage/Rootlore.app.tar.gz")
+(cd desktop && npx tauri signer sign --private-key-path "$key_file" -p "" --app-version "$version" \
+  "$stage/Rootlore.app.tar.gz" >/dev/null)
 packed=$(tar -xOzf "$stage/Rootlore.app.tar.gz" Rootlore.app/Contents/Info.plist |
   plutil -extract CFBundleShortVersionString raw -o - -)
 [[ $packed == "$version" ]] || fail "the archive contains version $packed"
-cargo run --quiet --locked --manifest-path cli/Cargo.toml --example verify_desktop_update -- "$stage/Rootlore.app.tar.gz"
+cargo run --quiet --locked --manifest-path cli/Cargo.toml --example verify_desktop_update -- \
+  "$stage/Rootlore.app.tar.gz" "$version"
 cp "$work/release-notes.md" "$stage/release-notes.md"
 node scripts/desktop-release-manifest.mjs "$stage" "$stage/release-notes.md" --mac-only > "$work/latest.json"
 mv "$work/latest.json" "$stage/latest.json"
