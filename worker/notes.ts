@@ -9,6 +9,7 @@ import {
   base64Of,
   commitFiles,
   commitHeadline,
+  GitHubRateLimited,
   GitHubUnauthorized as CommitUnauthorized,
   isWritablePath,
   parseCommitRequest,
@@ -166,6 +167,8 @@ export async function writeNote(
     outcome = await commitFiles(token, repo, repo.branch, request);
   } catch (e) {
     if (e instanceof CommitUnauthorized) throw new GitHubUnauthorized("GitHub rejected the token");
+    // 利用上限の断りは、コミットの前に返る（何も保存されていない）
+    if (e instanceof GitHubRateLimited) throw new NotesError(RATE_LIMITED);
     throw new WriteUnknown(e instanceof Error ? e.message : String(e), { cause: e });
   }
   if (outcome.status === "conflict") {

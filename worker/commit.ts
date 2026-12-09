@@ -139,6 +139,8 @@ type GqlResult = { data?: any; errors?: GqlError[] };
 
 /** GitHub がトークンを受け付けなかった。/api/gh/commit は 401、MCP（worker/notes.ts の writeNote）はログインし直しを頼む */
 export class GitHubUnauthorized extends Error {}
+/** GitHub の利用上限で断られた（コミットは作られていない）。MCP（writeNote）は上限の文で返す */
+export class GitHubRateLimited extends Error {}
 
 async function graphql(token: string, body: Gql): Promise<GqlResult> {
   const res = await fetch(GRAPHQL, {
@@ -147,8 +149,12 @@ async function graphql(token: string, body: Gql): Promise<GqlResult> {
     body: JSON.stringify(body),
   });
   if (res.status === 401) throw new GitHubUnauthorized();
+  if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) throw new GitHubRateLimited();
   if (!res.ok) throw new Error(`GitHub GraphQL: ${res.status}`);
-  return (await res.json()) as GqlResult;
+  const result = (await res.json()) as GqlResult;
+  // GraphQL の利用上限は 200 のまま errors で返る。data が無いときだけ（何も作られていない）上限とみなす
+  if (!result.data && result.errors?.some((e) => e.type === "RATE_LIMITED")) throw new GitHubRateLimited();
+  return result;
 }
 
 function pathVariables(paths: string[]) {

@@ -1,8 +1,8 @@
-// リモートの MCP（https://<このサイト>/mcp）。Claude Code・Codex・Claude などの AI アプリが、ログインした人のノートを探して読む。
+// リモートの MCP（https://<このサイト>/mcp）。Claude Code・Codex・Claude などの AI アプリが、ログインした人のノートを探して読み、書く。
 // - 認可は OAuth 2.1（MCP の仕様）。Worker が認可サーバーになり、本人の確認は GitHub のログイン（worker/auth.ts）に任せる。
 //   ライブラリは Cloudflare の workers-oauth-provider（worker/main.ts）。同意の画面と GitHub への受け渡しは worker/mcp_auth.ts
 // - MCP のトークンに結び付けて持つのは、ログインのセッション（GitHub のトークンと、選んだリポジトリ）。ライブラリが暗号化して KV に置く。
-//   ノートは、そのトークンで GitHub から読むだけ。読めるのは、その人が GitHub で許可したリポジトリのうち、ログインで選んだ1つ
+//   ノートは、そのトークンで GitHub から読み書きする。触れるのは、その人が GitHub で許可したリポジトリのうち、ログインで選んだ1つ
 // - 道具は rootlore_exec の1つ（worker/mcp_commands.ts）。書き込みは notes:write の許可があるときだけで、既定で許可し、
 //   同意の画面で「読むだけ」を選べる。書き込みは画面の保存と同じ commitFiles を通り、読んだときの版から変わっていたら書かない
 
@@ -48,6 +48,8 @@ export async function tokenExchange(options: TokenExchangeCallbackOptions<Env>) 
   }
   if (options.grantType === GrantType.AUTHORIZATION_CODE) {
     return {
+      // 権限は同意の画面で決めたもの（grant の scope）。AI アプリがトークンの要求で scope を絞っても、書き込みを落とさない
+      accessTokenScope: options.scope,
       accessTokenTTL: accessTokenTtl(session),
       // MCP の許可は、GitHub の refresh token が切れるとき（6か月）まで
       refreshTokenTTL: Math.max(60, secondsUntil(session.refreshTokenExpiresAt)),
@@ -72,6 +74,7 @@ export async function tokenExchange(options: TokenExchangeCallbackOptions<Env>) 
   }
   return {
     newProps: next,
+    accessTokenScope: options.scope,
     accessTokenTTL: accessTokenTtl(next),
     refreshTokenIdleTTL: Math.max(60, secondsUntil(next.refreshTokenExpiresAt)),
   };

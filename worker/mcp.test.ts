@@ -182,6 +182,7 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
         });
       }
       if (url === "https://api.github.com/graphql" && method === "POST") {
+        if (state.limited) return new Response("rate limited", { status: 403, headers: { "x-ratelimit-remaining": "0" } });
         expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
         const { query, variables } = JSON.parse(init.body as string) as { query: string; variables: Record<string, any> };
         // 書き込みの前の確認（worker/commit.ts の headQuery）: ブランチの先頭と、各パスの今の blob SHA
@@ -213,7 +214,6 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
           state.head = String(state.commits.length).repeat(40).slice(0, 40);
           return Response.json({ data: { createCommitOnBranch: { commit: { oid: state.head } } } });
         }
-        expect(variables).toEqual({ owner: "me", name: "notes" });
         expect(variables).toEqual({ owner: "me", name: "notes" });
         const repository: Record<string, unknown> = {};
         for (const [, alias, oid] of query.matchAll(/(b\d+): object\(oid: "([0-9a-f]{40})"\)/g)) {
@@ -275,7 +275,7 @@ async function consentHandle(res: Response): Promise<string> {
 }
 
 /** AI アプリがつなぐまでを通す。返すのはトークンの応答。readonly は同意の画面で「読むだけ」に印を付ける */
-async function connect(env: Env, { readonly = false }: { readonly?: boolean } = {}) {
+async function connect(env: Env, { readonly = false, tokenScope }: { readonly?: boolean; tokenScope?: string } = {}) {
   const go = browser(env);
   const clientId = await register(go);
   const { verifier, challenge } = await pkce();
@@ -305,6 +305,7 @@ async function connect(env: Env, { readonly = false }: { readonly?: boolean } = 
       client_id: clientId,
       code_verifier: verifier,
       resource: RESOURCE,
+      ...(tokenScope ? { scope: tokenScope } : {}),
     }),
   });
   expect(token.status).toBe(200);
@@ -674,4 +675,27 @@ test("help・capabilities・describe で使い方を案内し、引数の誤り�
     expect(res, name).toEqual({ isError: true, text: expect.stringContaining("No such command") });
   }
   expect((await exec(env, token, "describe", { command: "toString" })).isError).toBe(true);
+});
+
+test("権限は同意の画面で決まる。AI アプリがトークンの要求で notes:read だけを求めても、書き込みは落ちない", async () => {
+  const env = await makeEnv();
+  fakeGitHub();
+  const { go, clientId, tokens } = await connect(env, { tokenScope: "notes:read" });
+  expect(tokens.scope).toBe("notes:read notes:write");
+  const refreshed = await go("/.auth/mcp/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId, scope: "notes:read" }),
+  });
+  expect(((await refreshed.json()) as { scope: string }).scope).toBe("notes:read notes:write");
+});
+
+test("書き込み: GitHub の利用上限に当たったら、保存されていないと分かる文で返す", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env);
+  github.limited = true;
+  const res = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
+  expect(res).toEqual({ isError: true, text: expect.stringContaining("利用上限") });
+  expect(github.commits).toEqual([]);
 });
