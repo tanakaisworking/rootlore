@@ -3,7 +3,7 @@
 # staple, then package Rootlore.app.tar.gz, sign it with the updater key, and write latest.json (Mac only).
 # Publishing is a separate step (desktop/README.md). It never prints secret values.
 #
-#   bash scripts/build-mac-release.sh 0.0.17
+#   bash scripts/build-mac-release.sh 0.0.17 <commit on main>
 #
 # Arguments: <version> [commit on main, default: main]
 # Secrets come from ~/.hermes/secrets/rootlore-release.env (ROOTLORE_RELEASE_ENV overrides), with Tauri's names:
@@ -68,6 +68,16 @@ npm ci --no-audit --no-fund --loglevel=error
 npm ci --prefix silverbullet --no-audit --no-fund --loglevel=error
 npm ci --prefix desktop --no-audit --no-fund --loglevel=error
 npm run build:desktop
+# Finder, Archive Utility and tar write non-ASCII file names in NFD when they unpack a download, so the code
+# signature must seal NFD names, or a downloaded copy fails Gatekeeper. APFS opens a file under either form.
+python3 - desktop/frontend <<'PY'
+import os, sys, unicodedata
+for root, dirs, files in os.walk(sys.argv[1], topdown=False):
+    for name in dirs + files:
+        nfd = unicodedata.normalize("NFD", name)
+        if nfd != name:
+            os.rename(os.path.join(root, name), os.path.join(root, nfd))
+PY
 
 echo "==> tauri build"
 # Leave out the API key so tauri build does not notarize; this script notarizes once, below.
@@ -109,6 +119,13 @@ with_secrets sign_update
 packed=$(tar -xOzf "$stage/Rootlore.app.tar.gz" Rootlore.app/Contents/Info.plist |
   plutil -extract CFBundleShortVersionString raw -o - -)
 [[ $packed == "$version" ]] || fail "the archive contains version $packed"
+# Unpack the archive the way a downloaded copy is unpacked and check what a user's Mac checks.
+mkdir "$work/unpacked"
+tar -xzf "$stage/Rootlore.app.tar.gz" -C "$work/unpacked"
+codesign --verify --deep --strict "$work/unpacked/Rootlore.app" || fail "the unpacked archive fails code signing"
+xcrun stapler validate "$work/unpacked/Rootlore.app" >/dev/null || fail "the unpacked archive has no notarization ticket"
+spctl -a -t exec -vv "$work/unpacked/Rootlore.app" 2>&1 | grep -q 'source=Notarized Developer ID' ||
+  fail "Gatekeeper does not accept the unpacked archive"
 cargo run --quiet --locked --manifest-path cli/Cargo.toml --example verify_desktop_update -- \
   "$stage/Rootlore.app.tar.gz" "$version"
 cp "$work/release-notes.md" "$stage/release-notes.md"
