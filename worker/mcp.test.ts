@@ -636,6 +636,21 @@ test("書き込み: 隠しフォルダ・Library/・リポジトリの外には�
   expect(github.commits).toEqual([]);
 });
 
+test("書き込み: MCP からは .obsidian/ と添付に書けない（obsidianConfig を渡しても）", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env);
+  for (const path of [".obsidian/app.json", ".obsidian/plugins/x/main.js", ".obsidian/snippets/a.css", "board.canvas", "画像/a.PNG", "a.pdf.MD"]) {
+    const res = await exec(env, tokens.access_token, "write", { path, text: "x", obsidianConfig: true });
+    expect(res.isError, path).toBe(true);
+  }
+  expect(github.commits).toEqual([]);
+  // 添付の名前を渡しても、.md を足したノートになる（画像そのものは書けない）
+  const note = JSON.parse((await exec(env, tokens.access_token, "write", { path: "画像/a.png", text: "x" })).text);
+  expect(note.path).toBe("画像/a.png.md");
+  expect(Object.keys(github.files).every((path) => path.endsWith(".md"))).toBe(true);
+});
+
 test("書き込み: GitHub が途中で失敗したら、保存されたか分からないと返し、もう一度書かせない", async () => {
   const env = await makeEnv();
   const github = fakeGitHub();

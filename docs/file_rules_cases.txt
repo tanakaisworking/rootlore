@@ -1,0 +1,94 @@
+# 書いてよいパスと大きさの上限の例。worker/file_rules.test.ts（vitest）と desktop/src-tauri/src/direct_write.rs（cargo test）が読む。
+# 1行に「既定」「obsidianConfig 付き」「ノート（MCP）」「パス」をタブで区切る。
+#   既定・obsidianConfig 付き: no（書けない）、text（テキスト 1MB）、text10（テキスト 10MB）、binary（バイナリ 10MB）
+#   ノート（MCP）: yes / no。isWritablePath（MCP と、前からの .md・.base の決まり）
+# デスクトップの直接書き込みは「既定」の列だけを使う（.obsidian/ は常に不可）。
+# ノート（前からの決まり。除外名は当てない）
+text	text	yes	INDEX.md
+text	text	yes	日記/2026-11-03.md
+text	text	yes	a b/c.md
+text	text	yes	Notes/一覧.base
+text	text	yes	.claude/skills/okf/SKILL.md
+text	text	yes	日記/買い物.conflicted-20261104-153000.md
+text	text	yes	~$x.md
+no	no	no	INDEX.MD
+no	no	no	Library/Std/Config.md
+no	no	no	.claude/skills/okf/notes.md
+no	no	no	.obsidian/x.md
+no	no	no	a/.git/x.md
+no	no	no	
+no	no	no	/a.md
+no	no	no	a//b.md
+no	no	no	../a.md
+no	no	no	a/../b.md
+no	no	no	a\b.md
+no	no	no	C:x.md
+# Canvas（テキスト）
+text	text	no	ボード/構成.canvas
+no	no	no	ボード/構成.CANVAS
+no	no	no	.canvas
+no	no	no	Library/Std/x.canvas
+# 添付（バイナリ。拡張子の大文字・小文字は問わない）
+binary	binary	no	画像/a.png
+binary	binary	no	photo.JPG
+binary	binary	no	x.jpeg
+binary	binary	no	x.gif
+binary	binary	no	x.webp
+binary	binary	no	x.avif
+binary	binary	no	図/x.svg
+binary	binary	no	x.bmp
+binary	binary	no	資料/契約書.pdf
+binary	binary	no	a.base.png
+no	no	no	.png
+no	no	no	a.txt
+no	no	no	clip.mp4
+no	no	no	note.png.exe
+no	no	no	.attachments/a.png
+no	no	no	Library/Std/a.png
+no	no	no	a:b.png
+# 除外名（OS やエディタの一時ファイル、管理用フォルダ）
+no	no	no	.DS_Store
+no	no	no	画像/.DS_Store
+no	no	no	Thumbs.db
+no	no	no	desktop.ini
+no	no	no	~$報告書.pdf
+no	no	no	a.png.tmp
+no	no	no	a.tmp/b.png
+no	no	no	.a.md.swp
+no	no	no	a.png.swp
+no	no	no	.#a.md
+no	no	no	a.vw-tmp-123.png
+no	no	no	.trash/a.png
+no	no	no	.git/a.png
+no	no	no	.rootlore-sync
+# .obsidian/ の許可リスト（obsidianConfig を付けたときだけ）
+no	text	no	.obsidian/app.json
+no	text	no	.obsidian/appearance.json
+no	text	no	.obsidian/community-plugins.json
+no	text	no	.obsidian/snippets/見出し.css
+no	text	no	.obsidian/themes/Minimal/manifest.json
+no	text	no	.obsidian/themes/Minimal/theme.css
+no	text	no	.obsidian/plugins/dataview/manifest.json
+no	text10	no	.obsidian/plugins/dataview/main.js
+no	text	no	.obsidian/plugins/dataview/styles.css
+no	text	no	.obsidian/plugins/dataview/data.json
+# .obsidian/ で常に除外するもの（端末ごとの状態、キャッシュ、許可リストに無いもの）
+no	no	no	.obsidian/workspace.json
+no	no	no	.obsidian/workspace-mobile.json
+no	no	no	.obsidian/workspaces.json
+no	no	no	.obsidian/cache
+no	no	no	.obsidian/cache/x.json
+no	no	no	.obsidian/app.css
+no	no	no	.obsidian/snippets/a.js
+no	no	no	.obsidian/snippets/sub/a.css
+no	no	no	.obsidian/themes/Minimal/extra.css
+no	no	no	.obsidian/plugins/dataview/other.js
+no	no	no	.obsidian/plugins/dataview/lib/main.js
+no	no	no	.obsidian/plugins/.hidden/main.js
+no	no	no	.obsidian/plugins/../../a.md
+no	no	no	.obsidian/plugins/x/.DS_Store
+no	no	no	.obsidian/.DS_Store
+no	no	no	.obsidian
+no	no	no	.obsidian/
+no	no	no	sub/.obsidian/app.json
+no	no	no	.Obsidian/app.json

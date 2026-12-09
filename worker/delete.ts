@@ -1,14 +1,18 @@
 // ファイルの削除。読んだときの版（baseSha）と GitHub の今の版が同じときだけ消す（tree_edit.ts）。
 // 間に誰か（AI など）が書き換えていたら、消さずに 409 を返す。消したファイルも GitHub の履歴には残る。
-import { ApiError, editTree, isEditablePath, readJsonRequest } from "./tree_edit";
+// 消してよい場所は file_rules.ts の isEditablePath。.obsidian/ の設定は、CLI の同期が obsidianConfig を付けたときだけ。
+import { isEditablePath, parseObsidianConfig } from "./file_rules";
+import { ApiError, editTree, readJsonRequest } from "./tree_edit";
 import type { Repo } from "./proxy";
 
 export type DeleteRequest = { path: string; baseSha: string };
 
 export function parseDeleteRequest(body: unknown): DeleteRequest | null {
   if (!body || typeof body !== "object") return null;
-  const { path, baseSha } = body as Record<string, unknown>;
-  if (typeof path !== "string" || !isEditablePath(path) ||
+  const { path, baseSha, obsidianConfig: rawObsidian } = body as Record<string, unknown>;
+  const obsidianConfig = parseObsidianConfig(rawObsidian);
+  if (obsidianConfig === null) return null;
+  if (typeof path !== "string" || !isEditablePath(path, { obsidianConfig }) ||
     typeof baseSha !== "string" || !/^[a-f0-9]{40}$/.test(baseSha)) return null;
   return { path, baseSha };
 }

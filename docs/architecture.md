@@ -63,6 +63,14 @@ All note bodies live in the browser because backlinks, the graph, tags, and full
 - GitHub's editor, github.dev, and vscode.dev all return `frame-ancestors 'none'`, so they cannot be embedded (verified 2026-11-03).
 - After returning, reload the latest version. For 30 minutes after opening the editor, call `Sync: Space` whenever the tab becomes visible.
 - New notes are created through the same `/api/gh/commit` endpoint with no base version, so an existing file is never overwritten. Uploading images is not implemented yet.
+- Which files each endpoint accepts, and how large they may be, is decided in one place: `worker/file_rules.ts`. `classify(path, { obsidianConfig })` returns the kind (text or binary) and the size limit, or nothing for a path that cannot be written. The examples in `docs/file_rules_cases.txt` are checked by the Worker tests (vitest) and by the desktop app's direct writes (`desktop/src-tauri/src/direct_write.rs`, cargo test), so both stay the same.
+  - Notes (`.md`, `.base`, and the skill path above) and `.canvas` files are text, up to 1 MB each.
+  - Attachments (`png jpg jpeg gif webp avif svg bmp pdf`, any letter case) are binary, up to 10 MB each.
+  - One request may carry 10 MB in total after base64 decoding. The commit endpoint checks `Content-Length` before reading the body and answers 413 above 14 MB; it also stops reading a body without that header once it passes 14 MB.
+  - OS and editor files (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `~$*`, `.#*`, `*.tmp`, `*.swp`, `*.vw-tmp-*`, `.trash/`, `.git/`, `.rootlore-sync`) are never accepted as new files. Notes keep their old rule so that older clients get the same results.
+  - `.obsidian/` is accepted only when the request sets `obsidianConfig: true`, which only the CLI's sync sends. Then a fixed allowlist applies: top-level `*.json` except `workspace*.json`, `snippets/*.css`, `themes/<name>/{manifest.json,theme.css}`, and `plugins/<id>/{manifest.json,main.js,styles.css,data.json}`. `main.js` is text up to 10 MB; the rest is text up to 1 MB. Caches and everything else stay out. The same flag lets `/api/gh/move` and `/api/gh/delete` touch those files (never a whole folder).
+  - Without the flag, every request gives the same result as before, except that attachments and `.canvas` can now be committed. Commits still delete only conflict copies.
+  - The remote MCP's `write` still uses `isWritablePath` (`.md`/`.base` only) and never sends the flag, so an AI cannot write attachments or `.obsidian/`, where `main.js` is code Obsidian runs. The desktop app's direct writes never accept `.obsidian/` either.
 
 ### Sign-in and relay (Worker)
 

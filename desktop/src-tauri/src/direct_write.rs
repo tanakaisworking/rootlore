@@ -6,8 +6,12 @@ use serde_json::{json, Value};
 
 const API: &str = "https://api.github.com";
 const MAX_FILES: usize = 100;
-const MAX_FILE_BYTES: usize = 1_048_576;
-const MAX_TOTAL_BYTES: usize = 10 * 1_048_576;
+const MB: usize = 1_048_576;
+/// ノートと .canvas（worker/file_rules.ts の MAX_TEXT_BYTES）
+const MAX_TEXT_BYTES: usize = MB;
+/// 添付（worker/file_rules.ts の MAX_BINARY_BYTES）
+const MAX_BINARY_BYTES: usize = 10 * MB;
+const MAX_TOTAL_BYTES: usize = 10 * MB;
 const MAX_MESSAGE: usize = 200;
 const MAX_ATTEMPTS: usize = 3;
 
@@ -54,7 +58,8 @@ pub fn handle(rest: &str, body: &[u8], expected: Option<&str>, target: &Target) 
     }
 }
 
-// --- 書いてよい場所（worker/commit.ts・tree_edit.ts と同じ） ---
+// --- 書いてよい場所（worker/file_rules.ts と同じ。例は docs/file_rules_cases.txt）---
+// .obsidian/ の設定は、Worker でも CLI の同期が obsidianConfig を付けたときだけ。画面からは常に書けない
 
 fn bad_chars(path: &str) -> bool {
     path.chars().any(|c| c == '\\' || c == ':' || (c as u32) < 0x20 || c as u32 == 0x7f)
@@ -64,7 +69,45 @@ fn plain_segments(path: &str) -> bool {
     path.split('/').all(|p| !p.is_empty() && !p.starts_with('.'))
 }
 
-/// 移動・削除できる場所（tree_edit.ts の isEditablePath）
+/// OS やエディタが置く一時ファイル・管理用のフォルダ（file_rules.ts の isExcludedName）
+fn excluded_name(path: &str) -> bool {
+    path.split('/').any(|s| {
+        matches!(s, ".DS_Store" | "Thumbs.db" | "desktop.ini" | ".trash" | ".git" | ".rootlore-sync")
+            || s.starts_with("~$")
+            || s.starts_with(".#")
+            || s.ends_with(".tmp")
+            || s.ends_with(".swp")
+            || s.contains(".vw-tmp-")
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Text,
+    Binary,
+}
+
+/// パスの種類と大きさの上限（file_rules.ts の classify を obsidianConfig なしで）。書けなければ None
+fn classify(path: &str) -> Option<(Kind, usize)> {
+    if writable_path(path) {
+        return Some((Kind::Text, MAX_TEXT_BYTES));
+    }
+    if path.is_empty() || path.len() > 1024 || bad_chars(path) || !plain_segments(path) || path.starts_with("Library/Std/") || excluded_name(path) {
+        return None;
+    }
+    let name = path.rsplit('/').next().unwrap_or("");
+    let (stem, extension) = name.rsplit_once('.')?;
+    if stem.is_empty() {
+        return None;
+    }
+    if extension == "canvas" {
+        return Some((Kind::Text, MAX_TEXT_BYTES));
+    }
+    let binary = ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "bmp", "pdf"];
+    binary.contains(&extension.to_ascii_lowercase().as_str()).then_some((Kind::Binary, MAX_BINARY_BYTES))
+}
+
+/// 移動・削除できる場所（file_rules.ts の isEditablePath を obsidianConfig なしで）
 pub fn editable_path(path: &str) -> bool {
     !path.is_empty() && path.len() <= 1024 && !path.starts_with("Library/Std/") && !bad_chars(path) && plain_segments(path)
 }
@@ -86,7 +129,7 @@ fn skill_link_target(path: &str, target: &str) -> bool {
     target == format!("../../.claude/skills/{}", path.rsplit('/').next().unwrap_or(""))
 }
 
-/// 保存できる場所（commit.ts の isWritablePath）。Markdown のノートと .base だけで、隠しフォルダと同梱の標準ライブラリは除く
+/// ノートとして保存できる場所（file_rules.ts の isWritablePath）。Markdown のノートと .base だけで、隠しフォルダと同梱の標準ライブラリは除く
 pub fn writable_path(path: &str) -> bool {
     if path.is_empty() || path.len() > 1024 || !(path.ends_with(".md") || path.ends_with(".base")) || path.starts_with("Library/Std/") || bad_chars(path) {
         return false;
@@ -166,18 +209,20 @@ pub fn parse_commit(body: &Value) -> Option<CommitRequest> {
             Some(m.trim().to_string())
         }
     };
+    // obsidianConfig は Worker では CLI の同期だけが使う。ここ（画面からの書き込み）では付いていても使わない
     let mut seen = std::collections::HashSet::new();
     let mut total = 0;
     let mut parsed = Vec::new();
     for file in files {
         let path = file.get("path")?.as_str()?;
-        if !writable_path(path) || !seen.insert(path.to_string()) {
+        let (_, max_bytes) = classify(path)?;
+        if !seen.insert(path.to_string()) {
             return None;
         }
         let content = file.get("content")?.as_str()?;
         let bytes = base64_bytes(content)?;
         total += bytes;
-        if bytes > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES {
+        if bytes > max_bytes || total > MAX_TOTAL_BYTES {
             return None;
         }
         parsed.push(FileWrite { path: path.into(), content: content.into(), base: base(file.get("baseSha"))? });
@@ -472,6 +517,46 @@ mod tests {
         assert!(skill_link_path(".agents/skills/my-skill"));
         assert!(skill_link_target(".agents/skills/my-skill", "../../.claude/skills/my-skill"));
         assert!(!skill_link_target(".agents/skills/my-skill", "../../.claude/skills/other"));
+    }
+
+    /// docs/file_rules_cases.txt（Worker の vitest も読む）の「既定」と「ノート（MCP）」の列に一致する
+    #[test]
+    fn paths_match_the_shared_case_table() {
+        let mut rows = 0;
+        for line in include_str!("../../../docs/file_rules_cases.txt").lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let columns: Vec<&str> = line.split('\t').collect();
+            assert_eq!(columns.len(), 4, "{line}");
+            let (plain, note, path) = (columns[0], columns[2], columns[3]);
+            let got = match classify(path) {
+                None => "no",
+                Some((Kind::Text, MAX_TEXT_BYTES)) => "text",
+                Some((Kind::Binary, MAX_BINARY_BYTES)) => "binary",
+                Some(other) => panic!("{path}: {other:?}"),
+            };
+            assert_eq!(got, plain, "{path}");
+            assert_eq!(writable_path(path), note == "yes", "{path}");
+            // .obsidian/ は画面からは移動・削除もできない
+            if path.starts_with(".obsidian") {
+                assert!(!editable_path(path), "{path}");
+            }
+            rows += 1;
+        }
+        assert!(rows > 50);
+    }
+
+    #[test]
+    fn attachments_have_their_own_size_limit() {
+        let image = |bytes: usize| json!({ "files": [{ "path": "画像/a.png", "content": "A".repeat(bytes / 3 * 4), "baseSha": null }] });
+        assert!(parse_commit(&image(MAX_BINARY_BYTES - 1)).is_some());
+        assert!(parse_commit(&image(MAX_BINARY_BYTES + 2)).is_none());
+        let note = |bytes: usize| json!({ "files": [{ "path": "a.md", "content": "A".repeat(bytes / 3 * 4), "baseSha": null }] });
+        assert!(parse_commit(&note(MAX_TEXT_BYTES - 1)).is_some());
+        assert!(parse_commit(&note(MAX_TEXT_BYTES + 2)).is_none());
+        // .obsidian/ は obsidianConfig を付けても書けない
+        let settings = json!({ "obsidianConfig": true, "files": [{ "path": ".obsidian/app.json", "content": "e30=", "baseSha": null }] });
+        assert!(parse_commit(&settings).is_none());
+        assert!(parse_delete(&json!({ "path": ".obsidian/app.json", "baseSha": SHA, "obsidianConfig": true })).is_none());
+        assert!(parse_move(&json!({ "source": ".obsidian/app.json", "destination": ".obsidian/b.json", "baseSha": SHA, "obsidianConfig": true })).is_none());
     }
 
     #[test]

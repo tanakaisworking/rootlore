@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { deleteFile, handleDelete, parseDeleteRequest } from "./delete";
+import { handleMove } from "./move";
 
 afterEach(() => vi.unstubAllGlobals());
 const sha = (n: number) => n.toString(16).padStart(40, "0");
@@ -50,6 +51,42 @@ test("delete accepts vault files and rejects traversal, hidden and standard libr
   }
   expect(parseDeleteRequest({ ...request, baseSha: "nope" })).toBeNull();
   expect(parseDeleteRequest(null)).toBeNull();
+});
+
+test("delete: attachments as before, .obsidian/ settings only with obsidianConfig", () => {
+  expect(parseDeleteRequest({ ...request, path: "画像/a.png" })).toEqual({ ...request, path: "画像/a.png" });
+  const settings = { path: ".obsidian/plugins/dataview/data.json", baseSha: noteSha };
+  expect(parseDeleteRequest(settings)).toBeNull();
+  expect(parseDeleteRequest({ ...settings, obsidianConfig: true })).toEqual(settings);
+  expect(parseDeleteRequest({ ...settings, path: ".obsidian/workspace.json", obsidianConfig: true })).toBeNull();
+  expect(parseDeleteRequest({ ...settings, path: ".git/config", obsidianConfig: true })).toBeNull();
+  expect(parseDeleteRequest({ ...request, obsidianConfig: 1 })).toBeNull();
+  expect(parseDeleteRequest({ ...request, obsidianConfig: false })).toEqual(request);
+});
+
+test("a delete body over 4096 bytes is refused before it is read", async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const res = await handleDelete(new Request("https://app.example/api/gh/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...request, pad: "x".repeat(5000) }),
+  }), "token", repo, "main");
+  expect(res.status).toBe(400);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test("the 4096 limit counts characters as before, so long Japanese paths still fit", async () => {
+  // 日本語は1文字3バイト。1000文字のパス2本は約6000バイトだが、文字数では 4096 に収まる（移動と削除は同じ入口）
+  vi.stubGlobal("fetch", async () => new Response("", { status: 401 }));
+  const body = JSON.stringify({ source: "日".repeat(1000) + ".md", destination: "月".repeat(1000) + ".md", baseSha: noteSha });
+  expect(new TextEncoder().encode(body).length).toBeGreaterThan(4096);
+  const res = await handleMove(new Request("https://app.example/api/gh/move", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+  }), "token", repo, "main");
+  expect(res.status).toBe(401); // 形の確認は通り、GitHub まで進んだ
 });
 
 test("the note is removed in one commit when it is still the version that was read", async () => {

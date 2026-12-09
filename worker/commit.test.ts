@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   commitFiles,
   commitHeadline,
+  gitBlobSha,
   handleCommit,
   headQuery,
   isConflictCopy,
@@ -10,8 +11,10 @@ import {
   isSkillPath,
   isWritablePath,
   MAX_FILE_BYTES,
+  MAX_TOTAL_BYTES,
   parseCommitRequest,
 } from "./commit";
+import { MAX_BINARY_BYTES, MAX_REQUEST_BYTES } from "./file_rules";
 
 const repo = { owner: "me", repo: "notes" };
 const shaA = "a".repeat(40);
@@ -128,6 +131,68 @@ describe("parseCommitRequest", () => {
     ["a file and a link on one path", { files: [{ ...file, path: ".claude/skills/okf/SKILL.md" }], symlinks: [{ path: ".claude/skills/okf/SKILL.md", target: "../../.claude/skills/okf", baseSha: null }] }],
   ])("refuses %s", (_, body) => {
     expect(parseCommitRequest(body)).toBeNull();
+  });
+});
+
+/** n バイトの base64（中身は 0） */
+const zeros = (bytes: number) => btoa("\0".repeat(bytes));
+
+describe("parseCommitRequest: attachments, .canvas and .obsidian/", () => {
+  test("the helper makes base64 of the given size", () => {
+    expect(atob(zeros(1)).length).toBe(1);
+    expect(atob(zeros(2)).length).toBe(2);
+    expect(atob(zeros(3)).length).toBe(3);
+  });
+  test("accepts an image up to 10MB and a .canvas", () => {
+    const image = { path: "画像/a.png", content: zeros(MAX_BINARY_BYTES), baseSha: null };
+    expect(parseCommitRequest({ files: [image] })?.files).toEqual([image]);
+    const canvas = { path: "board.canvas", content: b64("{}"), baseSha: shaA };
+    expect(parseCommitRequest({ files: [canvas] })?.files).toEqual([canvas]);
+  });
+  test.each([
+    ["an image over 10MB", { files: [{ path: "a.png", content: zeros(MAX_BINARY_BYTES + 1), baseSha: null }] }],
+    ["a .canvas over 1MB", { files: [{ path: "a.canvas", content: zeros(MAX_FILE_BYTES + 1), baseSha: null }] }],
+    ["two images over 10MB in total", { files: [
+      { path: "a.png", content: zeros(MAX_TOTAL_BYTES / 2), baseSha: null },
+      { path: "b.png", content: zeros(MAX_TOTAL_BYTES / 2 + 1), baseSha: null },
+    ] }],
+    ["an unsupported type", { files: [{ path: "a.txt", content: "", baseSha: null }] }],
+    ["an excluded name", { files: [{ path: "~$a.pdf", content: "", baseSha: null }] }],
+    [".obsidian/ without obsidianConfig", { files: [{ path: ".obsidian/app.json", content: b64("{}"), baseSha: null }] }],
+    ["a non-boolean obsidianConfig", { obsidianConfig: "yes", files: [{ path: "a.md", content: "", baseSha: null }] }],
+    ["workspace.json even with obsidianConfig", { obsidianConfig: true, files: [{ path: ".obsidian/workspace.json", content: "", baseSha: null }] }],
+    ["deleting an attachment", { files: [{ path: "a.md", content: "", baseSha: null }], deletions: [{ path: "a.png", baseSha: shaA }] }],
+    ["deleting .obsidian/ settings with obsidianConfig", { obsidianConfig: true, files: [{ path: "a.md", content: "", baseSha: null }], deletions: [{ path: ".obsidian/app.json", baseSha: shaA }] }],
+  ])("refuses %s", (_, body) => {
+    expect(parseCommitRequest(body)).toBeNull();
+  });
+  test("accepts the .obsidian/ allowlist only with obsidianConfig, and main.js up to 10MB", () => {
+    const settings = { path: ".obsidian/app.json", content: b64("{}"), baseSha: null };
+    const plugin = { path: ".obsidian/plugins/dataview/main.js", content: zeros(MAX_BINARY_BYTES), baseSha: null };
+    // 返す形は obsidianConfig の有無で変わらない（欄は増やさない）
+    expect(parseCommitRequest({ obsidianConfig: true, files: [settings] })).toEqual({ files: [settings], symlinks: [], deletions: [] });
+    expect(parseCommitRequest({ obsidianConfig: true, files: [plugin] })?.files).toEqual([plugin]);
+    expect(parseCommitRequest({ obsidianConfig: true, files: [{ ...plugin, content: zeros(MAX_BINARY_BYTES + 1) }] })).toBeNull();
+    expect(parseCommitRequest({ obsidianConfig: false, files: [settings] })).toBeNull();
+  });
+  test("an old request gives the same result with obsidianConfig: false", () => {
+    const body = { files: [{ path: "a.md", content: b64("hi"), baseSha: shaA }], deletions: [{ path: "a.conflicted-1.md", baseSha: shaB }], message: "x" };
+    expect(parseCommitRequest({ ...body, obsidianConfig: false })).toEqual(parseCommitRequest(body));
+  });
+});
+
+describe("gitBlobSha", () => {
+  test("matches git hash-object", async () => {
+    expect(await gitBlobSha(b64("hello\n"))).toBe("ce013625030ba8dba906f756967f9e9ca394464a");
+    expect(await gitBlobSha("")).toBe("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+    // バイナリ（UTF-8 として読めないバイト）: printf '\x89PNG\r\n\x1a\n\x00\xff' | git hash-object --stdin
+    expect(await gitBlobSha(btoa("\x89PNG\r\n\x1a\n\x00\xff"))).toBe("e7de5812c620aa459241e9e102a064943c743f28");
+  });
+  test("is fast enough for a 10MB attachment", async () => {
+    const content = zeros(MAX_BINARY_BYTES);
+    const started = performance.now();
+    expect(await gitBlobSha(content)).toMatch(/^[0-9a-f]{40}$/);
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 });
 
@@ -366,9 +431,36 @@ describe("handleCommit", () => {
   test("refuses a bad request without calling GitHub", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    const res = await handleCommit(post({ files: [{ path: "a.png", content: "", baseSha: null }] }), "t", repo, "main");
+    const res = await handleCommit(post({ files: [{ path: "a.txt", content: "", baseSha: null }] }), "t", repo, "main");
     expect(res.status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("refuses a body over about 14MB by Content-Length, before reading it", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    let pulled = false;
+    const body = new ReadableStream({ pull(controller) { pulled = true; controller.close(); } }, { highWaterMark: 0 });
+    const req = new Request("https://app.example/api/gh/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": String(MAX_REQUEST_BYTES + 1) },
+      body,
+      duplex: "half",
+    } as RequestInit);
+    expect((await handleCommit(req, "t", repo, "main")).status).toBe(413);
+    expect(pulled).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("a 10MB image goes through createCommitOnBranch and returns its blob SHA", async () => {
+    const image = { path: "画像/a.png", content: zeros(MAX_BINARY_BYTES), baseSha: null };
+    const bodies = githubMock([() => head("c1", null, 1), () => ({ data: { createCommitOnBranch: { commit: { oid: "c2" } } } })]);
+    const req = post({ files: [image] });
+    expect(Number(req.headers.get("Content-Length") ?? JSON.stringify({ files: [image] }).length)).toBeLessThan(MAX_REQUEST_BYTES);
+    const res = await handleCommit(req, "t", repo, "main");
+    expect(res.status).toBe(200);
+    expect(bodies[1].variables.input.fileChanges.additions).toEqual([{ path: image.path, contents: image.content }]);
+    expect(await res.json()).toEqual({ commit: "c2", files: [{ path: image.path, sha: await gitBlobSha(image.content) }] });
   });
 
   test("refuses a body that is not JSON (a form from another site)", async () => {
