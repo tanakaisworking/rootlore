@@ -69,6 +69,11 @@ fn plain_segments(path: &str) -> bool {
     path.split('/').all(|p| !p.is_empty() && !p.starts_with('.'))
 }
 
+/// パスの長さの上限。Worker（JavaScript の length）と同じく UTF-16 の単位で数える（日本語は1文字1単位）
+fn too_long(path: &str) -> bool {
+    path.encode_utf16().count() > 1024
+}
+
 /// OS やエディタが置く一時ファイル・管理用のフォルダ（file_rules.ts の isExcludedName）
 fn excluded_name(path: &str) -> bool {
     path.split('/').any(|s| {
@@ -92,7 +97,7 @@ fn classify(path: &str) -> Option<(Kind, usize)> {
     if writable_path(path) {
         return Some((Kind::Text, MAX_TEXT_BYTES));
     }
-    if path.is_empty() || path.len() > 1024 || bad_chars(path) || !plain_segments(path) || path.starts_with("Library/Std/") || excluded_name(path) {
+    if path.is_empty() || too_long(path) || bad_chars(path) || !plain_segments(path) || path.starts_with("Library/Std/") || excluded_name(path) {
         return None;
     }
     let name = path.rsplit('/').next().unwrap_or("");
@@ -109,7 +114,7 @@ fn classify(path: &str) -> Option<(Kind, usize)> {
 
 /// 移動・削除できる場所（file_rules.ts の isEditablePath を obsidianConfig なしで）
 pub fn editable_path(path: &str) -> bool {
-    !path.is_empty() && path.len() <= 1024 && !path.starts_with("Library/Std/") && !bad_chars(path) && plain_segments(path)
+    !path.is_empty() && !too_long(path) && !path.starts_with("Library/Std/") && !bad_chars(path) && plain_segments(path)
 }
 
 fn skill_id(id: &str) -> bool {
@@ -131,7 +136,7 @@ fn skill_link_target(path: &str, target: &str) -> bool {
 
 /// ノートとして保存できる場所（file_rules.ts の isWritablePath）。Markdown のノートと .base だけで、隠しフォルダと同梱の標準ライブラリは除く
 pub fn writable_path(path: &str) -> bool {
-    if path.is_empty() || path.len() > 1024 || !(path.ends_with(".md") || path.ends_with(".base")) || path.starts_with("Library/Std/") || bad_chars(path) {
+    if path.is_empty() || too_long(path) || !(path.ends_with(".md") || path.ends_with(".base")) || path.starts_with("Library/Std/") || bad_chars(path) {
         return false;
     }
     skill_path(path) || plain_segments(path)
@@ -542,6 +547,9 @@ mod tests {
             rows += 1;
         }
         assert!(rows > 50);
+        // 移動・削除も同じ数え方（日本語 1024 文字は通り、1025 文字は通らない）
+        assert!(editable_path(&"日".repeat(1024)));
+        assert!(!editable_path(&"日".repeat(1025)));
     }
 
     #[test]

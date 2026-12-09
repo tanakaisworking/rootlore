@@ -56,6 +56,9 @@ test("moving and deleting keep the old rule: any non-hidden file or folder outsi
   for (const path of ["", ".git", ".obsidian", "a/.trash/x", "Library/Std/x.md", "a//b", "a\\b", "x:y"]) expect(isEditablePath(path)).toBe(false);
   // フォルダとしての .obsidian/plugins は、obsidianConfig があっても動かせない
   expect(isEditablePath(".obsidian/plugins", { obsidianConfig: true })).toBe(false);
+  // 長さは UTF-16 の単位で数える（デスクトップと同じ。日本語は1文字1単位）
+  expect(isEditablePath("日".repeat(1024))).toBe(true);
+  expect(isEditablePath("日".repeat(1025))).toBe(false);
 });
 
 test("excluded names match any segment", () => {
