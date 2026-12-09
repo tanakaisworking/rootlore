@@ -123,6 +123,8 @@ type GitHubState = {
   head: string;
   /** 書き込み（createCommitOnBranch）を GitHub の障害で失敗させる */
   commitFails?: boolean;
+  /** 誰かがブランチを進め続けている（createCommitOnBranch が毎回断る） */
+  headMoves?: boolean;
   /** 届いたコミットの見出し */
   commits: string[];
 };
@@ -202,7 +204,7 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
           if (state.commitFails) return new Response("bad gateway", { status: 502 });
           const input = variables.input;
           expect(input.branch).toEqual({ repositoryNameWithOwner: "me/notes", branchName: "main" });
-          if (input.expectedHeadOid !== state.head) {
+          if (state.headMoves || input.expectedHeadOid !== state.head) {
             return Response.json({ errors: [{ message: "Expected branch to point to something else" }] });
           }
           for (const { path, contents } of input.fileChanges.additions as { path: string; contents: string }[]) {
@@ -652,7 +654,8 @@ test("help・capabilities・describe で使い方を案内し、引数の誤り�
   const token = tokens.access_token;
 
   const help = JSON.parse((await exec(env, token, "help")).text);
-  expect(help.commands).toEqual(["help", "capabilities", "describe", "search", "read", "list", "write"]);
+  expect(help.discovery).toEqual(["help", "capabilities", "describe"]);
+  expect(help.commands).toEqual(["search", "read", "list", "write"]);
   expect(help.scopes).toEqual(["notes:read", "notes:write"]);
 
   const caps = JSON.parse((await exec(env, token, "capabilities", {})).text);
@@ -698,4 +701,32 @@ test("書き込み: GitHub の利用上限に当たったら、保存されて�
   const res = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
   expect(res).toEqual({ isError: true, text: expect.stringContaining("利用上限") });
   expect(github.commits).toEqual([]);
+});
+
+test("書き込み: ブランチが進み続けてコミットを断られたら、保存されていないと返す", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env);
+  github.headMoves = true;
+  const res = await exec(env, tokens.access_token, "write", { path: "新しい.md", text: "x" });
+  expect(res).toEqual({ isError: true, text: expect.stringContaining("nothing was changed") });
+  expect(github.files["新しい.md"]).toBeUndefined();
+});
+
+test("「読むだけ」の接続は、更新で notes:write を求めても書けるようにならない", async () => {
+  const env = await makeEnv();
+  fakeGitHub();
+  const { go, clientId, tokens } = await connect(env, { readonly: true, tokenScope: "notes:read notes:write" });
+  expect(tokens.scope).toBe("notes:read");
+  const refreshed = await go("/.auth/mcp/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId, scope: "notes:read notes:write" }),
+  });
+  const body = (await refreshed.json()) as { scope?: string; access_token?: string; error?: string };
+  // ライブラリは grant の外の scope を落とす（断らない）。書けるようにはならない
+  expect(refreshed.status).toBe(200);
+  expect(body.scope).toBe("notes:read");
+  const write = await exec(env, body.access_token!, "write", { path: "新しい.md", text: "x" });
+  expect(write).toEqual({ isError: true, text: expect.stringContaining("can only read notes") });
 });

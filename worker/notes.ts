@@ -12,6 +12,7 @@ import {
   GitHubRateLimited,
   GitHubUnauthorized as CommitUnauthorized,
   isWritablePath,
+  NothingSaved,
   parseCommitRequest,
 } from "./commit";
 import { githubHeaders } from "./github";
@@ -169,6 +170,7 @@ export async function writeNote(
     if (e instanceof CommitUnauthorized) throw new GitHubUnauthorized("GitHub rejected the token");
     // 利用上限の断りは、コミットの前に返る（何も保存されていない）
     if (e instanceof GitHubRateLimited) throw new NotesError(RATE_LIMITED);
+    if (e instanceof NothingSaved) throw e;
     throw new WriteUnknown(e instanceof Error ? e.message : String(e), { cause: e });
   }
   if (outcome.status === "conflict") {

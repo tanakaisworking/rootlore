@@ -6,6 +6,7 @@
 // 消す・名前を変えるコマンドは置かない（AI の取り違えで戻しにくい）。
 
 import { z } from "zod";
+import { NothingSaved } from "./commit";
 import { READ_SCOPE, WRITE_SCOPE } from "./mcp_auth";
 import { GitHubUnauthorized, listNotes, NotesError, readNote, searchNotes, WriteUnknown, writeNote, type NotesRepo } from "./notes";
 
@@ -111,9 +112,10 @@ export async function execute(ctx: CommandContext, name: string, params: Record<
   const allowed = (command: Command) => ctx.scopes.includes(command.scope);
   if (name === "help") {
     return json({
-      commands: [...DISCOVERY, ...Object.keys(commands).filter((key) => allowed(commands[key]!))],
+      discovery: DISCOVERY,
+      commands: Object.keys(commands).filter((key) => allowed(commands[key]!)),
       instructions:
-        "Use capabilities to see what this connection can do and describe with params.command for the arguments of one command. Then call rootlore_exec with command and params." +
+        "Use capabilities to see what this connection can do and describe with params.command (one of commands) for its arguments. Then call rootlore_exec with command and params." +
         (canWrite(ctx.scopes)
           ? " Before changing a note, read it and pass its sha to write. If write says the note changed, read it again and redo the change on the new text; never overwrite blindly. If the result of a write is unknown, read the note to check instead of writing again."
           : " " + NO_WRITE),
@@ -169,6 +171,9 @@ async function run(ctx: CommandContext, command: Command, params: unknown, write
       return fail("GitHub がこのログインを受け付けませんでした。AI アプリで Rootlore にログインし直してください。");
     }
     ctx.report(e);
+    if (e instanceof NothingSaved) {
+      return fail("GitHub didn't save the note; nothing was changed. Try the write again in a moment.");
+    }
     if (write || e instanceof WriteUnknown) {
       return fail(
         "Rootlore couldn't confirm whether the note was saved. Don't write again right away: read the note to check, and tell the user if you still can't tell.",
