@@ -390,6 +390,8 @@ export class ContentManager {
   private missingPageSynced = new Set<string>();
   /** vault-web: 最後にその同期を頼んだ時刻。無いページを続けて開いても、全体の同期を続けて走らせない */
   private missingPageSyncedAt = 0;
+  /** vault-web: 間を空けるために待たせている同期の依頼 */
+  private missingPageSyncTimer?: ReturnType<typeof setTimeout>;
 
   /**
    * vault-web: 端末の一覧は同期のときにしか新しくならない。CLI・MCP・ほかの端末で足したばかりのフォルダは
@@ -414,8 +416,20 @@ export class ContentManager {
       void this.reloadEditor();
     };
     this.client.eventHook.addLocalListener(spaceSyncCompleteEvent, synced);
-    // 同期を頼むのは間を空けて。頼まなくても、走っている同期や次の同期が終われば開き直す
-    if (Date.now() - this.missingPageSyncedAt < missingPageSyncIntervalMs) return;
+    // 同期を頼むのは間を空けて。間が短ければ、残りの時間を待ってから1回だけ頼む
+    // （全体の同期は頼まれたときしか走らないので、見送ると開き直す機会が来ない）
+    const wait = missingPageSyncIntervalMs - (Date.now() - this.missingPageSyncedAt);
+    if (wait > 0) {
+      this.missingPageSyncTimer ??= setTimeout(() => {
+        this.missingPageSyncTimer = undefined;
+        this.requestSyncForMissingPages();
+      }, wait);
+      return;
+    }
+    this.requestSyncForMissingPages();
+  }
+
+  private requestSyncForMissingPages() {
     this.missingPageSyncedAt = Date.now();
     this.client
       .postServiceWorkerMessage({ type: "perform-space-sync" })
@@ -481,6 +495,8 @@ export class ContentManager {
   async loadDocumentEditor(locationState: LocationState) {
     const path = locationState.path;
     if (isMarkdownPath(path)) throw Error("This is a markdown path");
+    // vault-web: 「見つかりません」のページから離れた（loadPage と同じ）
+    this.missingPageShown = undefined;
 
     const { previousPath, loadingDifferentPath } =
       await this.leaveCurrentPage(path);
