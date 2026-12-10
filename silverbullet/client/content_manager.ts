@@ -382,6 +382,26 @@ export class ContentManager {
   /** vault-web: 「ページが見つかりません」を出したページ名 */
   missingPageShown?: string;
 
+  /** vault-web: 「見つかりません」のあとに同期を頼んだページ名。同じページで何度も頼まない */
+  private missingPageSynced?: string;
+
+  /**
+   * vault-web: 端末の一覧は同期のときにしか新しくならない。CLI・MCP・ほかの端末で足したばかりのフォルダは
+   * 一覧に無く「見つかりません」になるので、一度だけ全体の同期を頼み、終わってもそのページにいれば開き直す
+   */
+  private recheckMissingPage(pageName: string) {
+    if (this.missingPageSynced === pageName) return;
+    this.missingPageSynced = pageName;
+    void this.client.clientSystem
+      .localSyscall("sync.performSpaceSync", [])
+      .then(() => {
+        if (this.missingPageShown === pageName && this.client.currentName() === pageName) {
+          return this.reloadEditor();
+        }
+      })
+      .catch((e) => console.warn("[vault-web] sync for missing page", e));
+  }
+
   /** vault-web: GitHub から作ったホームを出しているページ名。画面は vault_web_home_view.tsx が描く */
   vaultWebHomeShown?: string;
 
@@ -629,6 +649,7 @@ export class ContentManager {
         );
         doc.meta.perm = "ro";
         this.missingPageShown = pageName;
+        this.recheckMissingPage(pageName);
       } else if (results.length > 1) {
         console.error(
           "Multiple responses for editor:pageCreating event, this is not supported",

@@ -223,7 +223,8 @@ export class PathPageNavigator {
 export function parseRefFromURI(): Ref | null {
   const locationRef = parseToRef(
     decodeURIComponent(
-      location.href.substring(document.baseURI.length), //this essentially returns location with prefix and leading slash removed (equivalent to location.pathname.substring(prefix.length).substring(1)),
+      // vault-web: フォルダの URL は末尾に / が付いてくることが多い（/v/Projects/）。付いていても同じページを開く
+      trimTrailingSlash(location.href.substring(document.baseURI.length)), //this essentially returns location with prefix and leading slash removed (equivalent to location.pathname.substring(prefix.length).substring(1)),
     ),
   );
 
@@ -235,4 +236,12 @@ export function parseRefFromURI(): Ref | null {
   }
 
   return locationRef;
+}
+
+/** vault-web: パスの部分（? と # より前）の末尾の / を取る。"Projects/" → "Projects"、"a/#見出し" → "a#見出し" */
+export function trimTrailingSlash(uri: string): string {
+  const end = uri.search(/[?#]/);
+  const path = end < 0 ? uri : uri.slice(0, end);
+  const rest = end < 0 ? "" : uri.slice(end);
+  return path.replace(/\/+$/, "") + rest;
 }

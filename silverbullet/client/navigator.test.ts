@@ -123,3 +123,18 @@ test("failed browser history navigation restores the displayed page URL", async 
     "error",
   );
 });
+
+test("vault-web: the page URL opens the same page with or without a trailing slash", async () => {
+  const { parseRefFromURI } = await import("./navigator.ts");
+  const open = (href: string) => {
+    vi.stubGlobal("location", { href, hash: href.includes("#") ? href.slice(href.indexOf("#")) : "" });
+    vi.stubGlobal("document", { baseURI: "https://rootlore.app/v/" });
+    return parseRefFromURI()?.path;
+  };
+  expect(open("https://rootlore.app/v/1_Projects/ai-closet-for-engineers")).toBe("1_Projects/ai-closet-for-engineers.md");
+  expect(open("https://rootlore.app/v/1_Projects/ai-closet-for-engineers/")).toBe("1_Projects/ai-closet-for-engineers.md");
+  expect(open("https://rootlore.app/v/1_Projects/")).toBe("1_Projects.md");
+  expect(open(`https://rootlore.app/v/${encodeURIComponent("日本語のノート")}/`)).toBe("日本語のノート.md");
+  expect(open("https://rootlore.app/v/a/#x")).toBe("a.md");
+  expect(open("https://rootlore.app/v/")).toBe("");
+});

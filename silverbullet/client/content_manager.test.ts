@@ -238,6 +238,7 @@ function makeClientStub(opts: {
     widgetCache: { clearPrewarm: () => {} },
     pageMetaAugmenter: { setAugmentation: async () => {} },
     clientSystem: {
+      localSyscall: vi.fn(async () => 0),
       documentEditorHook: {
         documentEditors: new Map([
           [
@@ -1146,6 +1147,26 @@ describe("ContentManager read-only missing pages", () => {
     });
     await cm.loadPage({ path: "Existing.md" }, false);
     expect(client.editorView.state.sliceDoc()).toBe("# Existing page");
+  });
+
+  // vault-web: 同期のあとに GitHub に足されたフォルダは、端末の一覧に無い。一度だけ同期を頼む
+  test("asks for one sync when a page is missing, not again for the same page", async () => {
+    const client = makeClientStub({
+      initialDoc: "",
+      readPage: async () => {
+        throw notFoundError;
+      },
+    });
+    client.bootConfig.readOnly = true;
+    Object.assign(client, { getIndexRef: () => ({ path: "ホーム.md" }) });
+    Object.assign(client.space, { deduplicatedFileList: async () => [] });
+    const cm = new ContentManager(client as unknown as Client);
+    await cm.loadPage({ path: "New folder.md" }, false);
+    await cm.loadPage({ path: "New folder.md" }, false);
+    expect(client.clientSystem.localSyscall).toHaveBeenCalledTimes(1);
+    expect(client.clientSystem.localSyscall).toHaveBeenCalledWith("sync.performSpaceSync", []);
+    await cm.loadPage({ path: "Other.md" }, false);
+    expect(client.clientSystem.localSyscall).toHaveBeenCalledTimes(2);
   });
 
   test("opens a folder as a list of what it contains", async () => {

@@ -43,6 +43,8 @@ const treeKey = ["$github", "tree"];
 const seenKey = ["$github", "seen"];
 const batchSize = 250;
 const maxConcurrentBatches = 3;
+/** 一覧に無いパスを聞かれたとき、GitHub に一覧を聞き直す間隔の下限（無いページを続けて開いても、問い合わせを増やさない） */
+const treeRecheckMs = 5_000;
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -79,6 +81,8 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
   };
 
   private tree?: StoredTree;
+  /** 一覧を GitHub に最後に確かめた時刻（304 も含む）。端末に保存した一覧を読んだだけなら 0 */
+  private treeCheckedAt = 0;
   private seen: Record<string, [sha: string, time: number]> = {};
   private stateLoaded?: Promise<void>;
   private treeRefresh?: Promise<void>;
@@ -221,6 +225,7 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
     );
     if (res.status === 304 && this.tree) {
       this.stats.tree304++;
+      this.treeCheckedAt = Date.now();
       return;
     }
     if (!res.ok) throw new Error(`GitHub tree: ${res.status}`);
@@ -242,6 +247,7 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
       entries[item.path] = { sha: item.sha, size: item.size ?? 0 };
     }
     this.tree = { etag: res.headers.get("ETag") ?? "", entries };
+    this.treeCheckedAt = Date.now();
     // 古い本文はもう読まれない
     this.blobs.clear();
     await this.kv.batchSet([{ key: treeKey, value: this.tree }]);
@@ -250,7 +256,14 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
   private async entryFor(path: string): Promise<TreeEntry> {
     await this.loadState();
     if (!this.tree) await this.refreshTree();
-    const entry = this.tree!.entries[path];
+    let entry = this.tree!.entries[path];
+    // 一覧は同期のとき（Service Worker の起動時と更新ボタン）にしか取り直さない。
+    // CLI・MCP・ほかの端末で足したばかりのノートは端末の一覧に無いので、無いと答える前に GitHub に聞き直す。
+    // ETag を付けるので、変わっていなければ 304 で済む
+    if (!entry && !isIgnoredPath(path) && Date.now() - this.treeCheckedAt >= treeRecheckMs) {
+      await this.refreshTree();
+      entry = this.tree!.entries[path];
+    }
     if (!entry) throw notFoundError;
     return entry;
   }
