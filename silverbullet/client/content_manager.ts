@@ -400,19 +400,23 @@ export class ContentManager {
     // 同期は Service Worker がする。使わない場では頼んでも何も起きない
     if (this.client.bootConfig.disableServiceWorker) return;
     if (this.missingPageSynced.has(pageName)) return;
-    if (Date.now() - this.missingPageSyncedAt < missingPageSyncIntervalMs) return;
     this.missingPageSynced.add(pageName);
-    this.missingPageSyncedAt = Date.now();
     // sync.performSpaceSync は、ほかのファイルだけの同期が終わっても返るので使わない
     const synced = () => {
-      if (this.client.currentName() !== pageName || this.missingPageShown !== pageName) {
-        // 別のページに移った、または見つかった
-        this.client.eventHook.removeLocalListener(spaceSyncCompleteEvent, synced);
+      // 別のページに移った、または見つかった（loadPage が始めに missingPageShown を消す）。
+      // 知らせを配っている途中に外すと、次の受け手が飛ばされるので、配り終えてから外す
+      if (this.missingPageShown !== pageName) {
+        queueMicrotask(() =>
+          this.client.eventHook.removeLocalListener(spaceSyncCompleteEvent, synced)
+        );
         return;
       }
       void this.reloadEditor();
     };
     this.client.eventHook.addLocalListener(spaceSyncCompleteEvent, synced);
+    // 同期を頼むのは間を空けて。頼まなくても、走っている同期や次の同期が終われば開き直す
+    if (Date.now() - this.missingPageSyncedAt < missingPageSyncIntervalMs) return;
+    this.missingPageSyncedAt = Date.now();
     this.client
       .postServiceWorkerMessage({ type: "perform-space-sync" })
       .catch((e) => console.warn("[vault-web] sync for missing page", e));

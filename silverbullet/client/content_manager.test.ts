@@ -1200,11 +1200,14 @@ describe("ContentManager read-only missing pages", () => {
     expect(reload).toHaveBeenCalledTimes(2);
     expect(posted).toHaveBeenCalledTimes(1);
 
-    // 無いページを続けて開いても、全体の同期は10秒に1回まで
+    // 無いページを続けて開いても、全体の同期を頼むのは10秒に1回まで。頼まなくても、次の全体の同期で開き直す
     await cm.loadPage({ path: "Other.md" }, false);
     expect(posted).toHaveBeenCalledTimes(1);
+    Object.assign(client, { currentName: () => "Other" });
+    emit("service-worker:space-sync-complete");
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(3));
     vi.setSystemTime(110_000);
-    await cm.loadPage({ path: "Other.md" }, false);
+    await cm.loadPage({ path: "Third.md" }, false);
     expect(posted).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
