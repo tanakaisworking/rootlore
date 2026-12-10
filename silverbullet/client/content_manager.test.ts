@@ -255,7 +255,10 @@ function makeClientStub(opts: {
         dispatchedEvents.push({ name, args });
         return [];
       },
+      addLocalListener: () => {},
+      removeLocalListener: () => {},
     },
+    postServiceWorkerMessage: vi.fn(async () => {}),
     canDeferExternalUpdate: () => true,
     isReadOnlyMode: () => false,
     currentPageMeta: () => viewState.current?.meta,
@@ -1146,6 +1149,95 @@ describe("ContentManager read-only missing pages", () => {
     });
     await cm.loadPage({ path: "Existing.md" }, false);
     expect(client.editorView.state.sliceDoc()).toBe("# Existing page");
+  });
+
+  // vault-web: 同期のあとに GitHub に足されたフォルダは、端末の一覧に無い。一度だけ同期を頼み、全体の同期が終われば開き直す
+  test("asks for one sync when a page is missing and reopens it after a full sync", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(100_000);
+    try {
+    const client = makeClientStub({
+      initialDoc: "",
+      readPage: async () => {
+        throw notFoundError;
+      },
+    });
+    client.bootConfig.readOnly = true;
+    Object.assign(client, { getIndexRef: () => ({ path: "ホーム.md" }) });
+    let files: { name: string }[] = [];
+    Object.assign(client.space, { deduplicatedFileList: async () => files });
+    const listeners = new Map<string, Set<() => void>>();
+    Object.assign(client.eventHook, {
+      addLocalListener: (name: string, fn: () => void) => {
+        listeners.set(name, (listeners.get(name) ?? new Set()).add(fn));
+      },
+      removeLocalListener: (name: string, fn: () => void) => listeners.get(name)?.delete(fn),
+    });
+    const emit = (name: string) => [...(listeners.get(name) ?? [])].forEach((fn) => fn());
+    const posted = client.postServiceWorkerMessage;
+    const cm = new ContentManager(client as unknown as Client);
+    const reload = vi.fn(() => cm.loadPage({ path: "New folder.md" }, false));
+    Object.assign(cm, { reloadEditor: reload });
+    Object.assign(client, { currentName: () => "New folder" });
+    await cm.loadPage({ path: "New folder.md" }, false);
+    await cm.loadPage({ path: "New folder.md" }, false);
+    expect(posted).toHaveBeenCalledTimes(1);
+    expect(posted).toHaveBeenCalledWith({ type: "perform-space-sync" });
+
+    // ほかのファイルだけの同期が終わっても開き直さない
+    emit("service-worker:file-sync-complete");
+    expect(reload).not.toHaveBeenCalled();
+    // 頼む前から走っていた全体の同期が先に終わった（まだフォルダは無い）→ 開き直しても見つからない
+    emit("service-worker:space-sync-complete");
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(cm.missingPageShown).toBe("New folder"));
+    // 頼んだ同期が終わってフォルダが届いた → 開き直すと一覧が出る
+    files = [{ name: "New folder/a.md" }];
+    emit("service-worker:space-sync-complete");
+    await vi.waitFor(() => expect(client.editorView.state.sliceDoc()).toContain("[[New folder/a|a]]"));
+    expect(cm.missingPageShown).toBeUndefined();
+    // 見つかったあとは、全体の同期が終わっても開き直さない
+    emit("service-worker:space-sync-complete");
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(posted).toHaveBeenCalledTimes(1);
+
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // vault-web: 無いページを続けて開いても、全体の同期を頼むのは10秒に1回まで。間が短いときは待ってから頼む
+  test("spaces out sync requests for missing pages without dropping any", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(100_000);
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const client = makeClientStub({
+        initialDoc: "",
+        readPage: async () => {
+          throw notFoundError;
+        },
+      });
+      client.bootConfig.readOnly = true;
+      Object.assign(client, { getIndexRef: () => ({ path: "ホーム.md" }) });
+      Object.assign(client.space, { deduplicatedFileList: async () => [] });
+      const posted = client.postServiceWorkerMessage;
+      const cm = new ContentManager(client as unknown as Client);
+      await cm.loadPage({ path: "A.md" }, false);
+      expect(posted).toHaveBeenCalledTimes(1);
+      await cm.loadPage({ path: "B.md" }, false);
+      await cm.loadPage({ path: "C.md" }, false);
+      expect(posted).toHaveBeenCalledTimes(1);
+      // B と C の分は、間が空くのを待って1回だけ頼む
+      const waiting = timers.mock.calls.filter(([, ms]) => ms === 10_000);
+      expect(waiting).toHaveLength(1);
+      vi.setSystemTime(110_000);
+      (waiting[0][0] as () => void)();
+      expect(posted).toHaveBeenCalledTimes(2);
+    } finally {
+      timers.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   test("opens a folder as a list of what it contains", async () => {

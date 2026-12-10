@@ -81,6 +81,10 @@ function selectionHunk(state: {
 }
 
 const autoSaveInterval = 1000;
+/** vault-web: 「見つかりません」から全体の同期を頼む間隔の下限 */
+const missingPageSyncIntervalMs = 10_000;
+/** vault-web: Service Worker の全体の同期が終わった知らせ（client.ts が service-worker: を付けて流す） */
+const spaceSyncCompleteEvent = "service-worker:space-sync-complete";
 
 /**
  * Manages content lifecycle: loading, saving, reloading, and editor mode switching
@@ -382,6 +386,56 @@ export class ContentManager {
   /** vault-web: 「ページが見つかりません」を出したページ名 */
   missingPageShown?: string;
 
+  /** vault-web: 「見つかりません」のあとに同期を頼んだページ名。同じページで何度も頼まない */
+  private missingPageSynced = new Set<string>();
+  /** vault-web: 最後にその同期を頼んだ時刻。無いページを続けて開いても、全体の同期を続けて走らせない */
+  private missingPageSyncedAt = 0;
+  /** vault-web: 間を空けるために待たせている同期の依頼 */
+  private missingPageSyncTimer?: ReturnType<typeof setTimeout>;
+
+  /**
+   * vault-web: 端末の一覧は同期のときにしか新しくならない。CLI・MCP・ほかの端末で足したばかりのフォルダは
+   * 一覧に無く「見つかりません」になるので、一度だけ全体の同期を頼む。全体の同期が終わるたびに、
+   * まだそのページで「見つかりません」を出していれば開き直す（頼む前から走っていた同期が先に終わることがあるので、1回で終えない）
+   */
+  private recheckMissingPage(pageName: string) {
+    // 同期は Service Worker がする。使わない場では頼んでも何も起きない
+    if (this.client.bootConfig.disableServiceWorker) return;
+    if (this.missingPageSynced.has(pageName)) return;
+    this.missingPageSynced.add(pageName);
+    // sync.performSpaceSync は、ほかのファイルだけの同期が終わっても返るので使わない
+    const synced = () => {
+      // 別のページに移った、または見つかった（loadPage が始めに missingPageShown を消す）。
+      // 知らせを配っている途中に外すと、次の受け手が飛ばされるので、配り終えてから外す
+      if (this.missingPageShown !== pageName) {
+        queueMicrotask(() =>
+          this.client.eventHook.removeLocalListener(spaceSyncCompleteEvent, synced)
+        );
+        return;
+      }
+      void this.reloadEditor();
+    };
+    this.client.eventHook.addLocalListener(spaceSyncCompleteEvent, synced);
+    // 同期を頼むのは間を空けて。間が短ければ、残りの時間を待ってから1回だけ頼む
+    // （全体の同期は頼まれたときしか走らないので、見送ると開き直す機会が来ない）
+    const wait = missingPageSyncIntervalMs - (Date.now() - this.missingPageSyncedAt);
+    if (wait > 0) {
+      this.missingPageSyncTimer ??= setTimeout(() => {
+        this.missingPageSyncTimer = undefined;
+        this.requestSyncForMissingPages();
+      }, wait);
+      return;
+    }
+    this.requestSyncForMissingPages();
+  }
+
+  private requestSyncForMissingPages() {
+    this.missingPageSyncedAt = Date.now();
+    this.client
+      .postServiceWorkerMessage({ type: "perform-space-sync" })
+      .catch((e) => console.warn("[vault-web] sync for missing page", e));
+  }
+
   /** vault-web: GitHub から作ったホームを出しているページ名。画面は vault_web_home_view.tsx が描く */
   vaultWebHomeShown?: string;
 
@@ -441,6 +495,8 @@ export class ContentManager {
   async loadDocumentEditor(locationState: LocationState) {
     const path = locationState.path;
     if (isMarkdownPath(path)) throw Error("This is a markdown path");
+    // vault-web: 「見つかりません」のページから離れた（loadPage と同じ）
+    this.missingPageShown = undefined;
 
     const { previousPath, loadingDifferentPath } =
       await this.leaveCurrentPage(path);
@@ -541,6 +597,8 @@ export class ContentManager {
     const path = locationState.path;
     if (isInlineEditing(this.client, path)) return;
     if (!isMarkdownPath(path)) throw Error("This is not a markdown path");
+    // vault-web: 「見つかりません」のページから離れる。前のページを離れる処理を待つあいだに同期が終わっても、前のページを開き直さない
+    this.missingPageShown = undefined;
 
     const { previousPath, loadingDifferentPath } =
       await this.leaveCurrentPage(path);
@@ -629,6 +687,7 @@ export class ContentManager {
         );
         doc.meta.perm = "ro";
         this.missingPageShown = pageName;
+        this.recheckMissingPage(pageName);
       } else if (results.length > 1) {
         console.error(
           "Multiple responses for editor:pageCreating event, this is not supported",

@@ -14,6 +14,7 @@ function setup(files: Record<string, string>) {
   }));
   tree.push({ path: ".obsidian/app.json", type: "blob", sha: "x", size: 2 });
   const bySha = new Map(tree.map((t, i) => [t.sha, Object.values(files)[i]]));
+  let etag = '"e1"';
   const calls: string[] = [];
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const path = url.replace("http://h/api/gh", "");
@@ -32,12 +33,12 @@ function setup(files: Record<string, string>) {
     }
     if (path.startsWith("/repos/o/r/git/trees/main")) {
       const headers = init?.headers as Record<string, string>;
-      if (headers["If-None-Match"] === '"e1"') {
+      if (headers["If-None-Match"] === etag) {
         return new Response(null, { status: 304 });
       }
       return Response.json(
         { truncated: false, tree },
-        { headers: { ETag: '"e1"' } },
+        { headers: { ETag: etag } },
       );
     }
     if (path === "/graphql") {
@@ -71,7 +72,14 @@ function setup(files: Record<string, string>) {
     kv,
     local,
   );
-  return { gh, calls, kv, local };
+  /** GitHub にファイルを足す（CLI・MCP・ほかの端末で書いたのと同じ） */
+  const add = (path: string, text: string) => {
+    const sha = `sha-${path}`;
+    tree.push({ path, type: "blob", sha, size: new TextEncoder().encode(text).byteLength });
+    bySha.set(sha, text);
+    etag = `"e${tree.length}"`;
+  };
+  return { gh, calls, kv, local, add };
 }
 
 afterEach(() => {
@@ -124,6 +132,71 @@ test("does not prefetch notes the local store already has", async () => {
   await gh.fetchFileList();
   await new Promise((r) => setTimeout(r, 0));
   expect(calls).not.toContain("POST /graphql");
+});
+
+test("a note added on GitHub after the last sync opens without another sync", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const { gh, add } = setup({ "a.md": "A" });
+    await gh.fetchFileList();
+    // 同期の直後は聞き直さない（一覧はいま取ったばかり）
+    await expect(gh.readFile("missing.md")).rejects.toThrow("Not found");
+    expect(gh.stats.treeRequests).toBe(1);
+
+    vi.advanceTimersByTime(5_000);
+    add("1_Projects/ai-closet-for-engineers.md", "# 新しいノート");
+    const { data } = await gh.readFile("1_Projects/ai-closet-for-engineers.md");
+    expect(new TextDecoder().decode(data)).toBe("# 新しいノート");
+    expect((await gh.getFileMeta("1_Projects/ai-closet-for-engineers.md")).size).toBeGreaterThan(0);
+    expect(gh.stats.treeRequests).toBe(2);
+
+    // 無いページを続けて開いても、数秒のうちは GitHub に聞き直さない
+    await expect(gh.getFileMeta("missing.md")).rejects.toThrow("Not found");
+    await expect(gh.getFileMeta("missing2.md")).rejects.toThrow("Not found");
+    expect(gh.stats.treeRequests).toBe(2);
+    // 隠しフォルダは一覧に出さないので、聞き直さない
+    vi.advanceTimersByTime(5_000);
+    await expect(gh.getFileMeta(".obsidian/app.json")).rejects.toThrow("Not found");
+    expect(gh.stats.treeRequests).toBe(2);
+
+    // 一覧が変わっていなければ 304。聞き直した時刻は残るので、すぐには聞き直さない
+    await expect(gh.getFileMeta("missing3.md")).rejects.toThrow("Not found");
+    expect(gh.stats.treeRequests).toBe(3);
+    expect(gh.stats.tree304).toBe(1);
+    await expect(gh.getFileMeta("missing4.md")).rejects.toThrow("Not found");
+    expect(gh.stats.treeRequests).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a read during a running list refresh waits for its result", async () => {
+  const { gh, add } = setup({ "a.md": "A" });
+  await gh.fetchFileList();
+  add("b.md", "B");
+  // 同期が一覧を取り直している途中に、足されたばかりのノートを開く（聞き直しの間隔の内側）
+  const listing = gh.fetchFileList();
+  await expect(gh.getFileMeta("b.md")).resolves.toMatchObject({ name: "b.md" });
+  await listing;
+  expect(gh.stats.treeRequests).toBe(2);
+});
+
+test("a failed recheck still answers Not found, and waits before asking again", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const { gh } = setup({ "a.md": "A" });
+    await gh.fetchFileList();
+    vi.advanceTimersByTime(5_000);
+    const ok = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("busy", { status: 502 })));
+    await expect(gh.getFileMeta("new.md")).rejects.toThrow("Not found");
+    await expect(gh.getFileMeta("new.md")).rejects.toThrow("Not found");
+    expect(gh.stats.treeRequests).toBe(2);
+    expect(gh.stats.treeRecheckFailed).toBe(1);
+    vi.stubGlobal("fetch", ok);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("refreshes an expired token once and retries the requests", async () => {
