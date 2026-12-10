@@ -728,11 +728,23 @@ fn search(o: &Options) -> Result<()> {
     let total = results.len();
     results.truncate(o.limit);
     if o.json {
-        let items: Vec<Value> = results.iter().map(|(s, p, h)| json!({ "path": p, "score": s, "hits": h })).collect();
+        let items: Vec<Value> = results
+            .iter()
+            .map(|(s, p, h)| {
+                let mut item = json!({ "path": p, "score": s, "hits": h });
+                if let Some(web) = note_web_link(p) {
+                    item["web"] = json!(web);
+                }
+                item
+            })
+            .collect();
         println!("{}", json!({ "total": total, "results": items }));
     } else {
         for (_, path, hits) in &results {
             println!("{path}");
+            if let Some(web) = note_web_link(path) {
+                println!("  Web: {web}");
+            }
             for hit in hits {
                 println!("  {}: {}", hit["line"], hit["text"].as_str().unwrap_or(""));
             }
@@ -754,9 +766,19 @@ fn read(o: &Options) -> Result<()> {
     if o.json {
         // sha は、このあと write --base に渡す（読んでから書くまでに GitHub で変わっても、気づける）。
         // 記録の版ではなく、読んだ中身から計算する（ほかの rootlore の取り込みと重なっても、本文と版がずれない）
-        println!("{}", json!({ "path": name, "sha": git_blob_sha(&data), "text": text }));
+        let mut out = json!({ "path": name, "sha": git_blob_sha(&data), "text": text });
+        if let Some(web) = note_web_link(&name) {
+            out["web"] = json!(web);
+        }
+        println!("{out}");
     } else {
         print!("{text}");
+        // 末尾が改行でない本文の途中に、標準エラーの行が割り込まないよう、先に出し切る
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        // 本文はそのまま標準出力に出す（> ファイルや、パイプで使うため）。URL は標準エラーに出す
+        if let Some(web) = note_web_link(&name) {
+            eprintln!("Web: {web}");
+        }
     }
     Ok(())
 }
@@ -773,10 +795,24 @@ fn note_name(o: &Options, missing: &str) -> Result<String> {
 /// ノートを開くリンク。Mac アプリ用（rootlore://open?repo=…&page=…。読む側は desktop/src-tauri/src/page_link.rs）と、Web 用。
 /// 日本語や空白は % で包む（チャットや端末で、リンクが途中で切れないように）
 fn page_links(base: &str, repo: &Repo, path: &str) -> (String, String) {
-    let encode = |text: &str| text.split('/').map(path_segment).collect::<Vec<_>>().join("/");
-    let app = format!("rootlore://open?repo={}/{}&page={}", path_segment(&repo.owner), path_segment(&repo.repo), encode(path));
-    let web = format!("{base}/v/{}", encode(path.strip_suffix(".md").unwrap_or(path)));
-    (app, web)
+    let app = format!("rootlore://open?repo={}/{}&page={}", path_segment(&repo.owner), path_segment(&repo.repo), encode_path(path));
+    (app, web_url(base, path))
+}
+
+fn encode_path(path: &str) -> String {
+    path.split('/').map(path_segment).collect::<Vec<_>>().join("/")
+}
+
+fn web_url(base: &str, path: &str) -> String {
+    // 空の ROOTLORE_URL でも、ホストのない URL にならないように（Worker の noteWebUrl と同じ）
+    let base = if base.trim().is_empty() { DEFAULT_BASE } else { base.trim_end_matches('/') };
+    format!("{base}/v/{}", encode_path(path.strip_suffix(".md").unwrap_or(path)))
+}
+
+/// 読む・探す・書くの返事に添える、Web 版でそのノートを開く URL。リンクにできない名前（linkable.rs）には付けない。
+/// 付ける先はまだあるノートだけ（このコマンドに、ノートを消す・名前を変える操作はない）。基準は ROOTLORE_URL（既定は本番）
+fn note_web_link(path: &str) -> Option<String> {
+    linkable::linkable(path).then(|| web_url(&base_url(), path))
 }
 
 fn link(o: &Options) -> Result<()> {
@@ -1338,10 +1374,24 @@ fn print_done(done: &Done, json_out: bool) {
         return;
     }
     let path = done.output["path"].as_str().unwrap_or("");
+    let web_line = || {
+        if let Some(web) = done.output["web"].as_str() {
+            println!("Web: {web}");
+        }
+    };
     match done.output["status"].as_str() {
-        Some("committed") => println!("書きました: {path}"),
-        Some("merged") => println!("GitHub の変更とまとめて書きました: {path}"),
-        Some("resolved") => println!("食い違いを直しました: {path}"),
+        Some("committed") => {
+            println!("書きました: {path}");
+            web_line();
+        }
+        Some("merged") => {
+            println!("GitHub の変更とまとめて書きました: {path}");
+            web_line();
+        }
+        Some("resolved") => {
+            println!("食い違いを直しました: {path}");
+            web_line();
+        }
         _ => {
             println!("GitHub のノートと同じ所が食い違ったので、ノートはそのままにして、まとめを残しました。");
             if let Some(file) = done.output["recovered"].as_str() {
@@ -1363,7 +1413,7 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   rootlore login --headless      ブラウザが別の PC にあるとき。URL を開いてログインし、最後に開けなかったページの URL を貼る
   rootlore logout                この PC のログインを消す
   rootlore search <言葉…>        取り込んでから探す（空白で区切ると、全部を含むノート）
-  rootlore read <場所>           取り込んでから読む（例: 0_AgentBrain/INDEX.md）
+  rootlore read <場所>           取り込んでから読む（例: 0_AgentBrain/INDEX.md）。Web 版で開く URL は標準エラーに「Web: …」と出す（--json は web）
   rootlore list                  ノートの場所の一覧
   rootlore link <場所>           ノートを開くリンクを出す（1行目: Mac アプリで開く rootlore://…、2行目: Web の URL）
   rootlore pull                  取り込むだけ
@@ -1393,7 +1443,11 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   --help, -h   この使い方を出す（どのコマンドに付けても、何も書かずに終わる）
   --           これより後ろは、- で始まっても場所や言葉として読む（例: rootlore read -- -メモ.md）
 
+読む・探す・書く（write・append・resolve）の返事には、Web 版でそのノートを開く URL を添える（--json は web。search は1件ごと）。
+画面が別のページとして読む名前のノートには付けない。URL の基準は ROOTLORE_URL（既定 https://rootlore.app）。
+
 環境変数:
+  ROOTLORE_URL               接続先と、返事に添える Web の URL の基準（既定 https://rootlore.app）
   HTTPS_PROXY / https_proxy  プロキシを通す（NO_PROXY / no_proxy に合う宛先は通さない）
 ";
 
@@ -1434,6 +1488,10 @@ fn run(args: Vec<String>) -> Result<()> {
                 "resolve" => resolve(&o)?,
                 _ => write(&o, command == "append")?,
             };
+            let mut done = done;
+            if let Some(web) = done.output["path"].as_str().and_then(note_web_link) {
+                done.output["web"] = json!(web);
+            }
             print_done(&done, o.json);
             if done.conflict {
                 std::process::exit(EXIT_CONFLICT as i32);
@@ -1490,7 +1548,7 @@ mod segment_tests {
 
 #[cfg(test)]
 mod link_tests {
-    use super::{page_links, Repo};
+    use super::{note_web_link, page_links, web_url, Repo};
 
     #[test]
     fn links_open_the_note_in_the_app_and_on_the_web() {
@@ -1499,6 +1557,23 @@ mod link_tests {
         // desktop/src-tauri/src/page_link.rs のテストが、同じリンクを読めることを確かめている
         assert_eq!(app, "rootlore://open?repo=me/notes&page=2_Areas/%E4%BC%9A%E7%A4%BE/%E4%BA%8B%E6%A5%AD%20%E8%A8%88%E7%94%BB%3F100%25%2BA%26B%3DC.md");
         assert_eq!(web, "https://rootlore.app/v/2_Areas/%E4%BC%9A%E7%A4%BE/%E4%BA%8B%E6%A5%AD%20%E8%A8%88%E7%94%BB%3F100%25%2BA%26B%3DC");
+        // worker/note_link.test.ts が、同じ入力から同じ URL ができることを確かめている
+        assert_eq!(web_url("https://rootlore.app", "it's (a) note!.md"), "https://rootlore.app/v/it%27s%20%28a%29%20note%21");
+        assert_eq!(web_url("http://127.0.0.1:8790", "日記/メモ.md"), "http://127.0.0.1:8790/v/%E6%97%A5%E8%A8%98/%E3%83%A1%E3%83%A2");
+    }
+
+    #[test]
+    fn an_empty_base_falls_back_to_production() {
+        assert_eq!(web_url("", "INDEX.md"), "https://rootlore.app/v/INDEX");
+    }
+
+    #[test]
+    fn replies_carry_no_url_for_a_name_the_screen_would_read_as_another_page() {
+        // 基準の URL は環境変数 ROOTLORE_URL で変わるので、付く・付かないだけを見る
+        assert!(note_web_link("日記/メモ.md").is_some_and(|url| url.contains("/v/")));
+        for path in ["案#1.md", "api/x.md", "メモ.2024.md", "メモ"] {
+            assert_eq!(note_web_link(path), None, "{path}");
+        }
     }
 }
 
