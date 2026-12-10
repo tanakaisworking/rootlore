@@ -261,7 +261,14 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
     // CLI・MCP・ほかの端末で足したばかりのノートは端末の一覧に無いので、無いと答える前に GitHub に聞き直す。
     // ETag を付けるので、変わっていなければ 304 で済む
     if (!entry && !isIgnoredPath(path) && Date.now() - this.treeCheckedAt >= treeRecheckMs) {
-      await this.refreshTree();
+      // 聞き直しに失敗しても（レート制限、一時的な 5xx）、今までどおり「無い」と答える。
+      // 失敗が続いても、聞き直すのは数秒に1回
+      this.treeCheckedAt = Date.now();
+      try {
+        await this.refreshTree();
+      } catch (e) {
+        console.warn("[github] recheck the file list", e);
+      }
       entry = this.tree!.entries[path];
     }
     if (!entry) throw notFoundError;
@@ -358,7 +365,9 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
     for (const meta of files) {
       if (!meta.name.endsWith(".md")) continue;
       if (localTimes.get(meta.name) === meta.lastModified) continue;
-      shas.push(this.tree!.entries[meta.name].sha);
+      // 一覧を取ったあと、ノートを開いたときの聞き直し（entryFor）で一覧が変わり、消えていることがある
+      const sha = this.tree!.entries[meta.name]?.sha;
+      if (sha) shas.push(sha);
     }
     this.prefetch = shas;
     console.log("[github] prefetching", shas.length, "notes");

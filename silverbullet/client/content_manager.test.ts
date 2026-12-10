@@ -1149,8 +1149,10 @@ describe("ContentManager read-only missing pages", () => {
     expect(client.editorView.state.sliceDoc()).toBe("# Existing page");
   });
 
-  // vault-web: 同期のあとに GitHub に足されたフォルダは、端末の一覧に無い。一度だけ同期を頼む
-  test("asks for one sync when a page is missing, not again for the same page", async () => {
+  // vault-web: 同期のあとに GitHub に足されたフォルダは、端末の一覧に無い。一度だけ同期を頼み、終われば開き直す
+  test("asks for one sync when a page is missing and reopens it once synced", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(100_000);
     const client = makeClientStub({
       initialDoc: "",
       readPage: async () => {
@@ -1159,14 +1161,33 @@ describe("ContentManager read-only missing pages", () => {
     });
     client.bootConfig.readOnly = true;
     Object.assign(client, { getIndexRef: () => ({ path: "ホーム.md" }) });
-    Object.assign(client.space, { deduplicatedFileList: async () => [] });
+    let files: { name: string }[] = [];
+    Object.assign(client.space, { deduplicatedFileList: async () => files });
+    let finishSync!: () => void;
+    client.clientSystem.localSyscall = vi.fn(
+      () => new Promise<number>((resolve) => (finishSync = () => resolve(1))),
+    );
+    const reload = vi.fn(async () => {});
     const cm = new ContentManager(client as unknown as Client);
+    Object.assign(cm, { reloadEditor: reload });
+    Object.assign(client, { currentName: () => "New folder" });
     await cm.loadPage({ path: "New folder.md" }, false);
     await cm.loadPage({ path: "New folder.md" }, false);
     expect(client.clientSystem.localSyscall).toHaveBeenCalledTimes(1);
     expect(client.clientSystem.localSyscall).toHaveBeenCalledWith("sync.performSpaceSync", []);
+    // 起動直後の開き直し（client.ts）が missingPageShown を消しても、開いているページなら開き直す
+    cm.missingPageShown = undefined;
+    files = [{ name: "New folder/a.md" }];
+    finishSync();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+
+    // 無いページを続けて開いても、全体の同期は10秒に1回まで
+    await cm.loadPage({ path: "Other.md" }, false);
+    expect(client.clientSystem.localSyscall).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(110_000);
     await cm.loadPage({ path: "Other.md" }, false);
     expect(client.clientSystem.localSyscall).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
   });
 
   test("opens a folder as a list of what it contains", async () => {

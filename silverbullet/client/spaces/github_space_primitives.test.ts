@@ -158,6 +158,30 @@ test("a note added on GitHub after the last sync opens without another sync", as
     vi.advanceTimersByTime(5_000);
     await expect(gh.getFileMeta(".obsidian/app.json")).rejects.toThrow("Not found");
     expect(gh.stats.treeRequests).toBe(2);
+
+    // 一覧が変わっていなければ 304。聞き直した時刻は残るので、すぐには聞き直さない
+    await expect(gh.getFileMeta("missing3.md")).rejects.toThrow("Not found");
+    expect(gh.stats.treeRequests).toBe(3);
+    expect(gh.stats.tree304).toBe(1);
+    await expect(gh.getFileMeta("missing4.md")).rejects.toThrow("Not found");
+    expect(gh.stats.treeRequests).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a failed recheck still answers Not found, and waits before asking again", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const { gh } = setup({ "a.md": "A" });
+    await gh.fetchFileList();
+    vi.advanceTimersByTime(5_000);
+    const ok = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("busy", { status: 502 })));
+    await expect(gh.getFileMeta("new.md")).rejects.toThrow("Not found");
+    await expect(gh.getFileMeta("new.md")).rejects.toThrow("Not found");
+    expect(gh.stats.treeRequests).toBe(2);
+    vi.stubGlobal("fetch", ok);
   } finally {
     vi.useRealTimers();
   }

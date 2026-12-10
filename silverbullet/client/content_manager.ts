@@ -81,6 +81,8 @@ function selectionHunk(state: {
 }
 
 const autoSaveInterval = 1000;
+/** vault-web: 「見つかりません」から全体の同期を頼む間隔の下限 */
+const missingPageSyncIntervalMs = 10_000;
 
 /**
  * Manages content lifecycle: loading, saving, reloading, and editor mode switching
@@ -383,19 +385,26 @@ export class ContentManager {
   missingPageShown?: string;
 
   /** vault-web: 「見つかりません」のあとに同期を頼んだページ名。同じページで何度も頼まない */
-  private missingPageSynced?: string;
+  private missingPageSynced = new Set<string>();
+  /** vault-web: 最後にその同期を頼んだ時刻。無いページを続けて開いても、全体の同期を続けて走らせない */
+  private missingPageSyncedAt = 0;
 
   /**
    * vault-web: 端末の一覧は同期のときにしか新しくならない。CLI・MCP・ほかの端末で足したばかりのフォルダは
    * 一覧に無く「見つかりません」になるので、一度だけ全体の同期を頼み、終わってもそのページにいれば開き直す
    */
   private recheckMissingPage(pageName: string) {
-    if (this.missingPageSynced === pageName) return;
-    this.missingPageSynced = pageName;
+    // 同期は Service Worker がする。使わない場では頼んでも何も起きない
+    if (this.client.bootConfig.disableServiceWorker) return;
+    if (this.missingPageSynced.has(pageName)) return;
+    if (Date.now() - this.missingPageSyncedAt < missingPageSyncIntervalMs) return;
+    this.missingPageSynced.add(pageName);
+    this.missingPageSyncedAt = Date.now();
     void this.client.clientSystem
       .localSyscall("sync.performSpaceSync", [])
       .then(() => {
-        if (this.missingPageShown === pageName && this.client.currentName() === pageName) {
+        // missingPageShown は起動直後の開き直し（client.ts）が消すことがあるので、開いているページ名で決める
+        if (this.client.currentName() === pageName) {
           return this.reloadEditor();
         }
       })
