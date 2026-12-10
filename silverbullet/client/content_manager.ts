@@ -597,13 +597,14 @@ export class ContentManager {
     const path = locationState.path;
     if (isInlineEditing(this.client, path)) return;
     if (!isMarkdownPath(path)) throw Error("This is not a markdown path");
+    // vault-web: 「見つかりません」のページから離れる。前のページを離れる処理を待つあいだに同期が終わっても、前のページを開き直さない
+    this.missingPageShown = undefined;
 
     const { previousPath, loadingDifferentPath } =
       await this.leaveCurrentPage(path);
     const pageName = getNameFromPath(path);
     this.vaultWebHomeShown = undefined;
     this.vaultWebFolderShown = undefined;
-    this.missingPageShown = undefined;
 
     let doc;
     let markerIndex = -1;
