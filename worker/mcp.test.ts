@@ -376,10 +376,14 @@ test("AI アプリは、GitHub でログインした人のノートだけを探�
   const found = JSON.parse(search.text);
   expect(found.total).toBe(1);
   expect(found.scanned).toBe(2);
-  expect(found.results[0]).toMatchObject({ path: "日記/11-07.md", hits: [{ line: 2, text: "Rootlore の MCP を足した" }] });
+  expect(found.results[0]).toMatchObject({
+    path: "日記/11-07.md",
+    hits: [{ line: 2, text: "Rootlore の MCP を足した" }],
+    web: "https://rootlore.app/v/%E6%97%A5%E8%A8%98/11-07",
+  });
 
   const read = JSON.parse((await exec(env, tokens.access_token, "read", { path: "買い物" })).text);
-  expect(read).toEqual({ path: "買い物.md", sha: sha(2), text: "# 買い物\n牛乳\n" });
+  expect(read).toEqual({ path: "買い物.md", sha: sha(2), text: "# 買い物\n牛乳\n", web: "https://rootlore.app/v/%E8%B2%B7%E3%81%84%E7%89%A9" });
 
   // 隠しフォルダはノートとして出さない（画面・デスクトップ版と同じ）
   const all = JSON.parse((await exec(env, tokens.access_token, "list", {})).text);
@@ -623,6 +627,35 @@ test("書き込み: 新しいノートを作り、読んだ版から書き換え
   expect(gone).toEqual({ isError: true, text: expect.stringContaining("no longer exists") });
   expect(github.files["Inbox/メモ.md"]).toBeUndefined();
   expect(github.commits).toHaveLength(2);
+});
+
+test("読む・探す・書くの返事に、Web 版でノートを開く URL を添える。開けない名前と、WEB_URL の上書き", async () => {
+  const env = await makeEnv();
+  fakeGitHub();
+  const { tokens } = await connect(env);
+  const token = tokens.access_token;
+
+  // 書く: 空白や日本語は % で包み、.md は付けない。返ったとおりに読み直せる
+  const created = JSON.parse((await exec(env, token, "write", { path: "Inbox/新しい 考え", text: "# 考え\n" })).text);
+  expect(created.web).toBe("https://rootlore.app/v/Inbox/%E6%96%B0%E3%81%97%E3%81%84%20%E8%80%83%E3%81%88");
+  // 書き換えにも付く
+  const updated = JSON.parse((await exec(env, token, "write", { path: "Inbox/新しい 考え", text: "# 考え\n2\n", sha: created.sha })).text);
+  expect(updated.web).toBe(created.web);
+
+  // 画面が別のページとして読む名前（# を含む、拡張子に見える終わり）は、書けても URL は付けない
+  const hash = JSON.parse((await exec(env, token, "write", { path: "Inbox/案#1", text: "x" })).text);
+  expect(hash).toMatchObject({ path: "Inbox/案#1.md", created: true });
+  expect(hash).not.toHaveProperty("web");
+  const readHash = JSON.parse((await exec(env, token, "read", { path: "Inbox/案#1" })).text);
+  expect(readHash).not.toHaveProperty("web");
+  const found = JSON.parse((await exec(env, token, "search", { query: "x", prefix: "Inbox/案" })).text);
+  expect(found.results).toHaveLength(1);
+  expect(found.results[0]).not.toHaveProperty("web");
+
+  // WEB_URL で基準を変えられる（末尾の / は無視）
+  const local = { ...env, WEB_URL: "http://127.0.0.1:8790/" } as Env;
+  const read = JSON.parse((await exec(local, token, "read", { path: "買い物" })).text);
+  expect(read.web).toBe("http://127.0.0.1:8790/v/%E8%B2%B7%E3%81%84%E7%89%A9");
 });
 
 test("書き込み: 隠しフォルダ・Library/・リポジトリの外には書かない", async () => {

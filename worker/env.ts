@@ -28,6 +28,8 @@ export type Env = {
   DEV_GITHUB_REPO?: string;
   /** DEV_GITHUB_REPO のブランチ。無ければ main */
   DEV_GITHUB_BRANCH?: string;
+  /** MCP の返事に添える、Web 版の URL の基準（例: https://rootlore.app）。無ければ本番。プレビューや手元の開発で自分の画面に向けるときに使う */
+  WEB_URL?: string;
   /** Worker 自身の例外を送る Sentry の DSN（secret）。無ければ送らない（worker/errors.ts） */
   SENTRY_DSN?: string;
   /** 画面とデスクトップ版のエラーを送る Sentry の DSN（secret）。無ければ /api/errors は受け取って捨てる */

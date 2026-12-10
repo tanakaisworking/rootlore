@@ -25,7 +25,7 @@ Rootlore is an independent project and is not affiliated with Obsidian.
 
 ## Use with AI apps (MCP)
 
-Rootlore runs an MCP server at `https://rootlore.app/mcp`. AI apps that support remote MCP servers, such as Claude, ChatGPT, and Gemini, can search, read, create, and edit the notes in your repository. The server has one tool, `rootlore_exec`, that takes a command and its arguments: `search`, `read`, `list`, and `write`, plus `help`, `capabilities`, and `describe` so the app can look up how to use them. Each write is one commit in your repository. A write names the version of the note the app read, and if the note changed since then, Rootlore saves nothing and the app has to read it again. Apps can't delete or rename notes.
+Rootlore runs an MCP server at `https://rootlore.app/mcp`. AI apps that support remote MCP servers, such as Claude, ChatGPT, and Gemini, can search, read, create, and edit the notes in your repository. The server has one tool, `rootlore_exec`, that takes a command and its arguments: `search`, `read`, `list`, and `write`, plus `help`, `capabilities`, and `describe` so the app can look up how to use them. Each write is one commit in your repository. A write names the version of the note the app read, and if the note changed since then, Rootlore saves nothing and the app has to read it again. Apps can't delete or rename notes. Each note that search, read, and write return comes with a web link that opens it in Rootlore, so you can read the whole note after the AI app changes it.
 
 Add the URL in your AI app's connector or MCP settings, then sign in with GitHub when the app asks. For the command-line tools:
 
@@ -135,6 +135,8 @@ $ rootlore link Projects/example/index.md
 rootlore://open?repo=owner/notes&page=Projects/example/index.md
 https://rootlore.app/v/Projects/example/index
 ```
+
+The replies of read, search, write, append, and resolve carry the same web link: the web field with --json, or a Web: line (for read, on standard error, so the note text stays clean to pipe). Notes whose names the screen would read as another page (for example, names with # or ending in .2024) get no link. Set ROOTLORE_URL to point the CLI, and the links, at another Rootlore (for example, your own deployment).
 
 Opening the first link (a click, or `open '<link>'` in the terminal) brings the Mac app to the front and shows the note, starting the app if needed. The link names the repository, so an app connected to a different repository tells you instead of opening another note with the same name. The link only opens a note; it cannot change anything. The app must include this feature (versions after 0.0.15).
 
