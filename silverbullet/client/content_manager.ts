@@ -83,6 +83,8 @@ function selectionHunk(state: {
 const autoSaveInterval = 1000;
 /** vault-web: 「見つかりません」から全体の同期を頼む間隔の下限 */
 const missingPageSyncIntervalMs = 10_000;
+/** vault-web: Service Worker の全体の同期が終わった知らせ（client.ts が service-worker: を付けて流す） */
+const spaceSyncCompleteEvent = "service-worker:space-sync-complete";
 
 /**
  * Manages content lifecycle: loading, saving, reloading, and editor mode switching
@@ -391,7 +393,8 @@ export class ContentManager {
 
   /**
    * vault-web: 端末の一覧は同期のときにしか新しくならない。CLI・MCP・ほかの端末で足したばかりのフォルダは
-   * 一覧に無く「見つかりません」になるので、一度だけ全体の同期を頼み、終わってもそのページにいれば開き直す
+   * 一覧に無く「見つかりません」になるので、一度だけ全体の同期を頼む。全体の同期が終わるたびに、
+   * まだそのページで「見つかりません」を出していれば開き直す（頼む前から走っていた同期が先に終わることがあるので、1回で終えない）
    */
   private recheckMissingPage(pageName: string) {
     // 同期は Service Worker がする。使わない場では頼んでも何も起きない
@@ -400,14 +403,18 @@ export class ContentManager {
     if (Date.now() - this.missingPageSyncedAt < missingPageSyncIntervalMs) return;
     this.missingPageSynced.add(pageName);
     this.missingPageSyncedAt = Date.now();
-    void this.client.clientSystem
-      .localSyscall("sync.performSpaceSync", [])
-      .then(() => {
-        // missingPageShown は起動直後の開き直し（client.ts）が消すことがあるので、開いているページ名で決める
-        if (this.client.currentName() === pageName) {
-          return this.reloadEditor();
-        }
-      })
+    // sync.performSpaceSync は、ほかのファイルだけの同期が終わっても返るので使わない
+    const synced = () => {
+      if (this.client.currentName() !== pageName || this.missingPageShown !== pageName) {
+        // 別のページに移った、または見つかった
+        this.client.eventHook.removeLocalListener(spaceSyncCompleteEvent, synced);
+        return;
+      }
+      void this.reloadEditor();
+    };
+    this.client.eventHook.addLocalListener(spaceSyncCompleteEvent, synced);
+    this.client
+      .postServiceWorkerMessage({ type: "perform-space-sync" })
       .catch((e) => console.warn("[vault-web] sync for missing page", e));
   }
 
@@ -576,6 +583,7 @@ export class ContentManager {
     const pageName = getNameFromPath(path);
     this.vaultWebHomeShown = undefined;
     this.vaultWebFolderShown = undefined;
+    this.missingPageShown = undefined;
 
     let doc;
     let markerIndex = -1;

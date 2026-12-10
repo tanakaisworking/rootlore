@@ -74,6 +74,8 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
   stats = {
     treeRequests: 0,
     tree304: 0,
+    /** 一覧に無いパスを聞かれて GitHub に聞き直し、失敗した回数（失敗しても「無い」と答える） */
+    treeRecheckFailed: 0,
     graphqlRequests: 0,
     restRequests: 0,
     blobsFetched: 0,
@@ -257,6 +259,11 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
     await this.loadState();
     if (!this.tree) await this.refreshTree();
     let entry = this.tree!.entries[path];
+    // ほかの読み取りや同期が一覧を取り直している途中なら、その結果を待つ
+    if (!entry && this.treeRefresh) {
+      await this.treeRefresh.catch(() => {});
+      entry = this.tree!.entries[path];
+    }
     // 一覧は同期のとき（Service Worker の起動時と更新ボタン）にしか取り直さない。
     // CLI・MCP・ほかの端末で足したばかりのノートは端末の一覧に無いので、無いと答える前に GitHub に聞き直す。
     // ETag を付けるので、変わっていなければ 304 で済む
@@ -267,6 +274,7 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
       try {
         await this.refreshTree();
       } catch (e) {
+        this.stats.treeRecheckFailed++;
         console.warn("[github] recheck the file list", e);
       }
       entry = this.tree!.entries[path];

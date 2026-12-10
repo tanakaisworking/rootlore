@@ -170,6 +170,17 @@ test("a note added on GitHub after the last sync opens without another sync", as
   }
 });
 
+test("a read during a running list refresh waits for its result", async () => {
+  const { gh, add } = setup({ "a.md": "A" });
+  await gh.fetchFileList();
+  add("b.md", "B");
+  // 同期が一覧を取り直している途中に、足されたばかりのノートを開く（聞き直しの間隔の内側）
+  const listing = gh.fetchFileList();
+  await expect(gh.getFileMeta("b.md")).resolves.toMatchObject({ name: "b.md" });
+  await listing;
+  expect(gh.stats.treeRequests).toBe(2);
+});
+
 test("a failed recheck still answers Not found, and waits before asking again", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
@@ -181,6 +192,7 @@ test("a failed recheck still answers Not found, and waits before asking again", 
     await expect(gh.getFileMeta("new.md")).rejects.toThrow("Not found");
     await expect(gh.getFileMeta("new.md")).rejects.toThrow("Not found");
     expect(gh.stats.treeRequests).toBe(2);
+    expect(gh.stats.treeRecheckFailed).toBe(1);
     vi.stubGlobal("fetch", ok);
   } finally {
     vi.useRealTimers();
