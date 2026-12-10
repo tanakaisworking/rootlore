@@ -743,7 +743,7 @@ fn search(o: &Options) -> Result<()> {
         for (_, path, hits) in &results {
             println!("{path}");
             if let Some(web) = note_web_link(path) {
-                println!("  {web}");
+                println!("  Web: {web}");
             }
             for hit in hits {
                 println!("  {}: {}", hit["line"], hit["text"].as_str().unwrap_or(""));
@@ -773,6 +773,8 @@ fn read(o: &Options) -> Result<()> {
         println!("{out}");
     } else {
         print!("{text}");
+        // 末尾が改行でない本文の途中に、標準エラーの行が割り込まないよう、先に出し切る
+        let _ = std::io::Write::flush(&mut std::io::stdout());
         // 本文はそのまま標準出力に出す（> ファイルや、パイプで使うため）。URL は標準エラーに出す
         if let Some(web) = note_web_link(&name) {
             eprintln!("Web: {web}");
@@ -802,6 +804,8 @@ fn encode_path(path: &str) -> String {
 }
 
 fn web_url(base: &str, path: &str) -> String {
+    // 空の ROOTLORE_URL でも、ホストのない URL にならないように（Worker の noteWebUrl と同じ）
+    let base = if base.trim().is_empty() { DEFAULT_BASE } else { base.trim_end_matches('/') };
     format!("{base}/v/{}", encode_path(path.strip_suffix(".md").unwrap_or(path)))
 }
 
@@ -1556,6 +1560,11 @@ mod link_tests {
         // worker/note_link.test.ts が、同じ入力から同じ URL ができることを確かめている
         assert_eq!(web_url("https://rootlore.app", "it's (a) note!.md"), "https://rootlore.app/v/it%27s%20%28a%29%20note%21");
         assert_eq!(web_url("http://127.0.0.1:8790", "日記/メモ.md"), "http://127.0.0.1:8790/v/%E6%97%A5%E8%A8%98/%E3%83%A1%E3%83%A2");
+    }
+
+    #[test]
+    fn an_empty_base_falls_back_to_production() {
+        assert_eq!(web_url("", "INDEX.md"), "https://rootlore.app/v/INDEX");
     }
 
     #[test]
