@@ -277,7 +277,7 @@ fn login(args: &[String]) -> Result<()> {
             print!("{HELP}");
             Ok(())
         }
-        _ => Err("使い方: rootlore login [--headless]".into()),
+        _ => Err("使い方: rootlore login [--headless]（使い方は rootlore --help）".into()),
     }
 }
 
@@ -621,14 +621,21 @@ struct Options {
     message: Option<String>,
     /// resolve で消す食い違いの写しと、読んだときの版（conflicts で読んだもの）
     copies: Vec<(String, String)>,
+    /// write と append の本文を、標準入力の代わりに読むファイル
+    file: Option<String>,
     /// --help か -h が付いた。何もせずに使い方を出す
     help: bool,
+}
+
+/// HELP の「オプション:」の一覧（知らないオプションのエラーに添える。一覧は HELP の1か所だけに書く）
+fn options_help() -> &'static str {
+    HELP.split_once("オプション:\n").and_then(|(_, rest)| rest.split_once("\n\n")).map_or("", |(list, _)| list)
 }
 
 /// - で始まる引数は、知っているオプションか -- の後ろでなければ受け付けない（場所や言葉として扱うと、
 /// rootlore append --help で「--help.md」ができてしまう）
 fn parse_options(args: &[String]) -> Result<Options> {
-    let mut o = Options { words: vec![], limit: 20, prefix: String::new(), json: false, no_pull: false, base: None, message: None, copies: vec![], help: false };
+    let mut o = Options { words: vec![], limit: 20, prefix: String::new(), json: false, no_pull: false, base: None, message: None, copies: vec![], file: None, help: false };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -660,6 +667,11 @@ fn parse_options(args: &[String]) -> Result<Options> {
                 let message = args.get(i).map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m.chars().count() <= 200 && !m.chars().any(char::is_control));
                 o.message = Some(message.ok_or("--message には1行（200文字まで）の説明を付けてください")?);
             }
+            "--file" => {
+                i += 1;
+                let file = args.get(i).filter(|f| !f.is_empty()).cloned();
+                o.file = Some(file.ok_or("--file には本文のファイルを付けてください（例: rootlore append 日記/メモ.md --file 本文.md）")?);
+            }
             "--json" => o.json = true,
             "--no-pull" => o.no_pull = true,
             "--help" | "-h" => {
@@ -672,7 +684,8 @@ fn parse_options(args: &[String]) -> Result<Options> {
             }
             other if other.starts_with('-') => {
                 return Err(format!(
-                    "知らないオプションです: {other}（- で始まる名前のノートは、-- の後ろに書く。例: rootlore read -- -メモ.md）\n\n{HELP}"
+                    "知らないオプションです: {other}（何も書いていません）\n使えるオプション:\n{}\n- で始まる名前のノートは、-- の後ろに書く（例: rootlore read -- -メモ.md）\n使い方は rootlore --help",
+                    options_help()
                 ))
             }
             other => o.words.push(other.to_string()),
@@ -689,6 +702,9 @@ fn command_options(command: &str, args: &[String]) -> Result<Options> {
     let takes_no_words = matches!(command, "logout" | "pull" | "status" | "update" | "path");
     if takes_no_words && !o.help && !args.is_empty() {
         return Err(format!("rootlore {command} は引数を取りません: {}（rootlore help）", args.join(" ")));
+    }
+    if o.file.is_some() && !o.help && !matches!(command, "write" | "append") {
+        return Err(format!("--file は write と append だけで使えます（rootlore {command} には付けられません。使い方は rootlore --help）"));
     }
     Ok(o)
 }
@@ -901,6 +917,42 @@ fn stdin_text() -> Result<String> {
     String::from_utf8(buf).map_err(|_| "本文が UTF-8 ではありません".into())
 }
 
+const BODY_TWICE: &str = "本文が --file と標準入力の両方にあります（何も書いていません）。どちらか1つにしてください: \
+--file を使うなら標準入力にパイプやファイルをつながない（例: rootlore append 日記/メモ.md --file 本文.md < /dev/null）";
+
+/// 標準入力にパイプかファイルがつながっているか。読まないので、入力を待って止まらない。
+/// 端末と /dev/null は数えない。ソケットも数えない（AI のアプリはコマンドの標準入力を、本文のつもりのない
+/// ソケットでつなぐことがあり、数えると --file がいつも断られる）
+#[cfg(unix)]
+fn stdin_is_piped() -> bool {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileTypeExt;
+    let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() else { return false };
+    fs::File::from(fd).metadata().is_ok_and(|m| m.file_type().is_fifo() || m.is_file())
+}
+
+/// Windows では確かめない（--file を優先する）。端末かどうかしか分からず、< NUL でも「つながっている」に
+/// なるので、数えると --file がいつも断られる
+#[cfg(not(unix))]
+fn stdin_is_piped() -> bool {
+    false
+}
+
+fn file_text(file: &str) -> Result<String> {
+    let buf = fs::read(file).map_err(|e| format!("--file のファイルを読めません（何も書いていません）: {file}: {e}"))?;
+    String::from_utf8(buf).map_err(|_| format!("--file のファイルが UTF-8 ではありません（何も書いていません）: {file}"))
+}
+
+/// write と append の本文。--file があればそのファイルから、なければ標準入力から読む。
+/// 両方あれば、どちらを書くか決められないので断る
+fn body_text(o: &Options, stdin_piped: bool) -> Result<String> {
+    match &o.file {
+        None => stdin_text(),
+        Some(_) if stdin_piped => Err(BODY_TWICE.into()),
+        Some(file) => file_text(file),
+    }
+}
+
 fn b64(text: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
 }
@@ -1103,9 +1155,14 @@ fn store_for_write(api: &mut Api) -> Result<Store> {
 
 fn write(o: &Options, append: bool) -> Result<Done> {
     let path = note_name(o, "書くノートの場所を付けてください: rootlore write 日記/メモ.md")?;
-    let input = stdin_text()?;
+    let input = body_text(o, o.file.is_some() && stdin_is_piped())?;
+    let result = write_inner(o, append, &path, &input);
+    if o.file.is_some() {
+        // 本文は --file のファイルに残っている
+        return result;
+    }
     // 本文は標準入力でしか渡されていない。送れずに終わるときは、この PC に残して場所を知らせる
-    write_inner(o, append, &path, &input).map_err(|e| match keep_locally(&path, &input, now_secs()) {
+    result.map_err(|e| match keep_locally(&path, &input, now_secs()) {
         Ok(file) => format!("{e}\n送ろうとした本文はこの PC に残しました: {}", file.display()),
         Err(_) => e,
     })
@@ -1421,9 +1478,10 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   rootlore path                  写しの場所（rg などで直接探すとき。読むだけにすること）
   rootlore update                配布中の新しい版に入れ替える（アプリに入っている rootlore はアプリの更新で新しくなる）
 
-書く（本文は標準入力で渡す）:
+書く（本文は標準入力か --file で渡す）:
   rootlore write <場所> --base <版>  ノートを丸ごと書く。版は read --json の sha（まだないノートは --base new か省く）
   rootlore append <場所>         ノートの末尾に足す（GitHub で先に変わっていても、最新の末尾に足す）
+  rootlore append <場所> --file <ファイル>  本文をファイルから読む（write も同じ）
   rootlore conflicts             食い違いの一覧（ノートと、印付きのまとめを残した写し）
   rootlore resolve <場所> --base <版> --copy <写し@版>  直した本文を送り、読んだ食い違いの写しを消す
 
@@ -1440,8 +1498,12 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   --base SHA   読んだときの版（read --json の sha。まだないノートは new）。append では省ける
   --message M  コミットの説明（1行）
   --copy P@SHA resolve で消す食い違いの写しと、読んだときの版（いくつでも）
+  --file F     write・append の本文を、標準入力の代わりにファイル F から読む。標準入力にもパイプや
+               ファイルがつながっていたら、どちらを書くか決められないのでエラー（何も書かない。
+               macOS と Linux。Windows では確かめず、ファイルを使う）
   --help, -h   この使い方を出す（どのコマンドに付けても、何も書かずに終わる）
   --           これより後ろは、- で始まっても場所や言葉として読む（例: rootlore read -- -メモ.md）
+  ほかの - で始まる引数はエラーにして、何も書かずに終わる（ノートの場所としては扱わない）
 
 読む・探す・書く（write・append・resolve）の返事には、Web 版でそのノートを開く URL を添える（--json は web。search は1件ごと）。
 画面が別のページとして読む名前のノートには付けない。URL の基準は ROOTLORE_URL（既定 https://rootlore.app）。
@@ -1506,6 +1568,7 @@ fn run(args: Vec<String>) -> Result<()> {
             println!("rootlore {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        other if other.starts_with('-') => Err(format!("知らないオプションです: {other}（何も書いていません。使い方は rootlore --help）")),
         other => Err(format!("知らないコマンドです: {other}（rootlore help）")),
     }
 }
@@ -1712,7 +1775,12 @@ mod option_tests {
             assert!(parse(args).is_err(), "{args:?}");
         }
         let Err(e) = parse(&["--hlep"]) else { panic!("--hlep was accepted") };
-        assert!(e.contains("--hlep") && e.contains("使い方:"), "{e}");
+        // 知らないものの名前、使えるオプションの一覧、使い方の案内を出す（全文の HELP は出さない）
+        assert!(e.contains("--hlep") && e.contains("--file F") && e.contains("--help, -h") && e.contains("使い方は rootlore --help"), "{e}");
+        // 一覧は HELP から切り出す。最後の行まで入っていて、次の節は混ざらない
+        assert!(e.contains("ほかの - で始まる引数は"), "{e}");
+        assert!(!e.contains("環境変数:"), "{e}");
+        assert!(!e.contains("使い方:"), "{e}");
     }
 
     #[test]
@@ -1750,6 +1818,44 @@ mod option_tests {
         }
         // 場所を取るコマンドは、これまでどおり場所を受け取る
         assert!(command("read", &["日記/メモ.md"]).is_ok_and(|o| o.words == ["日記/メモ.md"]));
+    }
+
+    #[test]
+    fn append_and_write_take_help_and_refuse_unknown_options() {
+        for name in ["append", "write"] {
+            for args in [&["--help"][..], &["-h"], &["日記/メモ.md", "--help"], &["日記/メモ.md", "--file", "本文.md", "-h"]] {
+                assert!(command(name, args).is_ok_and(|o| o.help), "{name} {args:?}");
+            }
+            for args in [&["--hlep"][..], &["--force", "日記/メモ.md"], &["日記/メモ.md", "--xxx"], &["日記/メモ.md", "--file"]] {
+                assert!(command(name, args).is_err(), "{name} {args:?}");
+            }
+            let o = command(name, &["日記/メモ.md", "--file", "本文.md"]).unwrap();
+            assert_eq!(o.words, ["日記/メモ.md"]);
+            assert_eq!(o.file.as_deref(), Some("本文.md"));
+        }
+    }
+
+    #[test]
+    fn only_write_and_append_take_a_file() {
+        for name in ["read", "search", "link", "list", "conflicts", "resolve"] {
+            let Err(e) = command(name, &["日記/メモ.md", "--file", "本文.md"]) else { panic!("{name} took --file") };
+            assert!(e.contains("write と append だけ"), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_body_comes_from_the_file_or_is_refused_when_given_twice() {
+        let dir = std::env::temp_dir().join(format!("rootlore-body-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("本文.md");
+        std::fs::write(&file, "一行目\n二行目\n").unwrap();
+        let o = command("append", &["日記/メモ.md", "--file", file.to_str().unwrap()]).unwrap();
+        assert_eq!(super::body_text(&o, false).unwrap(), "一行目\n二行目\n");
+        let Err(e) = super::body_text(&o, true) else { panic!("both bodies were accepted") };
+        assert!(e.contains("両方"), "{e}");
+        let missing = command("write", &["日記/メモ.md", "--file", dir.join("ない.md").to_str().unwrap()]).unwrap();
+        assert!(super::body_text(&missing, false).is_err_and(|e| e.contains("読めません")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
