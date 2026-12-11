@@ -8,6 +8,7 @@
 
 mod linkable;
 mod net;
+mod sync;
 mod update;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -508,25 +509,7 @@ fn pull(api: &mut Api) -> Result<Store> {
         eprintln!("GitHub から {total} 件のノートを取り込みます…");
     }
     // 全部取れるまで、写しには触らない（途中で失敗しても、前回の写しのまま使える）
-    let mut fetched: HashMap<String, Vec<u8>> = HashMap::new();
-    for chunk in shas.chunks(BLOB_BATCH) {
-        let body = json!({ "shas": chunk }).to_string();
-        let result = api.json("POST", "/api/gh/graphql", Some(&body))?;
-        let blobs = &result["data"]["repository"];
-        if blobs.is_null() {
-            return Err(format!("GitHub からノートを取れませんでした: {}", result["errors"]));
-        }
-        for (i, sha) in chunk.iter().enumerate() {
-            let blob = &blobs[format!("b{i}")];
-            let text = blob["text"].as_str().filter(|_| blob["isTruncated"].as_bool() != Some(true) && blob["isBinary"].as_bool() != Some(true));
-            let data: Vec<u8> = match text {
-                Some(t) if t.len() as u64 == blob["byteSize"].as_u64().unwrap_or(u64::MAX) => t.as_bytes().to_vec(),
-                // 大きいもの、UTF-8 でないものは原本を取る
-                _ => blob_bytes(api, &repo, sha)?,
-            };
-            fetched.insert(sha.clone(), data);
-        }
-    }
+    let fetched = fetch_blobs(api, &repo, &shas)?;
     // 写しを書き換える前に、「変わっていない」の目印と、書き換え・削除するノートの版の記録を捨てておく。
     // 途中で止まっても、次の取り込みでそのノートを必ず取り直す（GitHub が元に戻っても、違う中身が残らない）
     store.state.etag = None;
@@ -569,6 +552,30 @@ fn pull(api: &mut Api) -> Result<Store> {
 
 fn api_base(repo: &Repo) -> String {
     format!("/api/gh/repos/{}/{}", repo.owner, repo.repo)
+}
+
+/// SHA で指したノートの中身をまとめて取る（GraphQL で100件ずつ。大きいもの・UTF-8 でないものは原本）
+fn fetch_blobs(api: &mut Api, repo: &Repo, shas: &[String]) -> Result<HashMap<String, Vec<u8>>> {
+    let mut fetched: HashMap<String, Vec<u8>> = HashMap::new();
+    for chunk in shas.chunks(BLOB_BATCH) {
+        let body = json!({ "shas": chunk }).to_string();
+        let result = api.json("POST", "/api/gh/graphql", Some(&body))?;
+        let blobs = &result["data"]["repository"];
+        if blobs.is_null() {
+            return Err(format!("GitHub からノートを取れませんでした: {}", result["errors"]));
+        }
+        for (i, sha) in chunk.iter().enumerate() {
+            let blob = &blobs[format!("b{i}")];
+            let text = blob["text"].as_str().filter(|_| blob["isTruncated"].as_bool() != Some(true) && blob["isBinary"].as_bool() != Some(true));
+            let data: Vec<u8> = match text {
+                Some(t) if t.len() as u64 == blob["byteSize"].as_u64().unwrap_or(u64::MAX) => t.as_bytes().to_vec(),
+                // 大きいもの、UTF-8 でないものは原本を取る
+                _ => blob_bytes(api, repo, sha)?,
+            };
+            fetched.insert(sha.clone(), data);
+        }
+    }
+    Ok(fetched)
 }
 
 /// SHA で指したノートの原本
@@ -926,6 +933,14 @@ fn confirm_after_unknown(api: &mut Api, path: &str, text: &str, cause: String) -
 
 /// Worker の /api/gh/commit に送る。files は（場所、本文、読んだときの版）、deletions は（食い違いの写し、版）
 fn send(api: &mut Api, files: &[(&str, &str, Option<&str>)], deletions: &[(&str, &str)], message: Option<&str>) -> Result<Sent> {
+    // 手元の写しのリポジトリを添える。ログインし直して別のリポジトリを選んだあと、古い写しの版で
+    // 新しいリポジトリに書かないよう、Worker が照合する（違えば 412 {"error":"repo"}）
+    let expected = open_store().ok().and_then(|s| s.state.repo).map(|r| format!("{}/{}", r.owner, r.repo));
+    send_to(api, files, deletions, message, expected.as_deref())
+}
+
+/// send の本体。expected は、書くつもりのリポジトリ（owner/repo）。同期フォルダは写しではなく自分の設定のリポジトリを添える
+fn send_to(api: &mut Api, files: &[(&str, &str, Option<&str>)], deletions: &[(&str, &str)], message: Option<&str>, expected: Option<&str>) -> Result<Sent> {
     for (path, text, _) in files {
         if text.len() > MAX_NOTE_BYTES {
             return Err(format!("大きすぎて送れません（1MB まで）: {path}"));
@@ -938,10 +953,7 @@ fn send(api: &mut Api, files: &[(&str, &str, Option<&str>)], deletions: &[(&str,
     if let Some(m) = message {
         body["message"] = json!(m);
     }
-    // 手元の写しのリポジトリを添える。ログインし直して別のリポジトリを選んだあと、古い写しの版で
-    // 新しいリポジトリに書かないよう、Worker が照合する（違えば 412 {"error":"repo"}）
-    let expected = open_store().ok().and_then(|s| s.state.repo).map(|r| format!("{}/{}", r.owner, r.repo));
-    let headers: Vec<(&str, &str)> = expected.as_deref().map(|r| vec![("X-Rootlore-Repo", r)]).unwrap_or_default();
+    let headers: Vec<(&str, &str)> = expected.map(|r| vec![("X-Rootlore-Repo", r)]).unwrap_or_default();
     let resp = api.call_allowing("POST", "/api/gh/commit", &headers, Some(&body.to_string()), Some(409)).map_err(|e| {
         if e.ends_with("HTTP 412") {
             return "開くリポジトリが切り替わっています。rootlore pull で取り込み直してから、もう一度送ってください".to_string();
@@ -1186,7 +1198,11 @@ fn join_append(current: &str, addition: &str) -> String {
 
 /// GitHub に残せない本文を、この PC に残す。名前に乱数を付け、すでにあるファイルは置き換えない
 fn keep_locally(path: &str, text: &str, now: u64) -> Result<PathBuf> {
-    let dir = private_dir(cache_root()?.join("recovered"))?;
+    keep_in(&private_dir(cache_root()?.join("recovered"))?, path, text, now)
+}
+
+/// keep_locally の本体。dir に「ノート名.日時-乱数.md」として残す
+fn keep_in(dir: &Path, path: &str, text: &str, now: u64) -> Result<PathBuf> {
     let name = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".md");
     for _ in 0..5 {
         let file = dir.join(format!("{name}.{}-{}.md", stamp(now), random_hex(4)));
@@ -1421,6 +1437,11 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   rootlore path                  写しの場所（rg などで直接探すとき。読むだけにすること）
   rootlore update                配布中の新しい版に入れ替える（アプリに入っている rootlore はアプリの更新で新しくなる）
 
+同期フォルダ（Obsidian などで開くフォルダを GitHub とそろえる。写しとは別のフォルダ）:
+  rootlore sync init <フォルダ> [--dry-run] [--force]  同期を始める。--dry-run は一致・手元のみ・GitHub のみ・食い違いを見せるだけ
+  rootlore sync once             1回そろえる（手元の変更を送り、GitHub の変更を取り込む。同じ所の食い違いは .conflicted-日時.md に残し、終了コード 3）
+  rootlore sync status [--json]  同期の状態（未解消の食い違いがあれば終了コード 3）
+
 書く（本文は標準入力で渡す）:
   rootlore write <場所> --base <版>  ノートを丸ごと書く。版は read --json の sha（まだないノートは --base new か省く）
   rootlore append <場所>         ノートの末尾に足す（GitHub で先に変わっていても、最新の末尾に足す）
@@ -1456,6 +1477,7 @@ fn run(args: Vec<String>) -> Result<()> {
     let rest = &args[args.len().min(1)..];
     match command {
         "login" => login(rest),
+        "sync" => sync::run(rest),
         "search" | "read" | "list" | "link" | "conflicts" | "write" | "append" | "resolve" | "logout" | "pull" | "status"
         | "update" | "path" => {
             let o = command_options(command, rest)?;
