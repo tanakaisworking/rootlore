@@ -58,6 +58,16 @@ export function refreshUrl(apiBase: string): string {
   }
 }
 
+/**
+ * 更新の口に届かなかったことを知らせる先。画面だけが設定する（vault_web_error_reports.ts の startErrorReports）。
+ * Service Worker のバンドルに Sentry を入れないため、ここからは読み込まない
+ */
+let refreshFailureReporter: ((e: Error) => void) | undefined;
+
+export function setRefreshFailureReporter(report: ((e: Error) => void) | undefined): void {
+  refreshFailureReporter = report;
+}
+
 /** セッションが切れた。開いている画面をログイン画面へ移す。ログインのあとは、開いていたノートに戻る */
 function goToLogin() {
   const self = globalThis as any;
@@ -122,10 +132,13 @@ export async function githubApiFetch(
       // 更新できた（Worker は 204 を返す）ときだけやり直す
       if (refreshed?.status === 204) return send();
       if (refreshed && (await authError(refreshed)) === "login") return refreshed;
-      // 更新できなかった。401 {error:"refresh"} は GitHub に届かなかったなど一時的なもので、次の呼び出しでまた試す。
-      // それ以外（HTML や 404 など）は更新の口に届いていない。どちらも 401 のまま返し、呼んだ側に「切れている」と分かるようにする
-      if (!refreshed || (await authError(refreshed)) !== "refresh") {
-        console.warn("Token refresh did not reach the server", refreshed?.status);
+      // 更新できなかった。401 {error:"refresh"} は Worker が GitHub に届かなかったなど一時的なもので、通信の失敗と同じく次の呼び出しでまた試す。
+      // それ以外（HTML や 404 など）は更新の口に届いていない。報告して後から分かるようにする。
+      // どれも 401 {error:"refresh"} のまま返し、呼んだ側に「更新できていない」と分かるようにする
+      if (refreshed && (await authError(refreshed)) !== "refresh") {
+        const error = new Error(`Token refresh did not reach the server (status ${refreshed.status})`);
+        console.warn(error.message);
+        refreshFailureReporter?.(error);
       }
       return retry;
     });

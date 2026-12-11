@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { githubApiFetch, loginUrl, refreshUrl } from "./vault_web_fetch.ts";
+import { githubApiFetch, loginUrl, refreshUrl, setRefreshFailureReporter } from "./vault_web_fetch.ts";
 
 const api = "https://app.example/api/gh";
 
@@ -26,6 +26,7 @@ function stubServer(refreshResult: "ok" | "login") {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  setRefreshFailureReporter(undefined);
 });
 
 test("concurrent expired calls refresh once and both succeed", async () => {
@@ -160,6 +161,8 @@ test("a refresh that never reaches the server is not taken as success: the call 
   vi.stubGlobal("window", {});
   vi.stubGlobal("location", { href: "https://rootlore.app/v/Projects/sample-note", assign });
   vi.spyOn(console, "warn").mockImplementation(() => {});
+  const report = vi.fn();
+  setRefreshFailureReporter(report);
   const calls: string[] = [];
   vi.stubGlobal("fetch", async (url: string) => {
     calls.push(url);
@@ -171,8 +174,26 @@ test("a refresh that never reaches the server is not taken as success: the call 
   expect(res.status).toBe(401);
   expect(await res.json()).toEqual({ error: "refresh" });
   expect(calls.filter((c) => c.includes("/api/gh/"))).toHaveLength(2);
-  expect(console.warn).toHaveBeenCalled();
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("status 200") }));
   expect(assign).not.toHaveBeenCalled();
+});
+
+test("a refresh the server could not finish for now (GitHub unreachable) or a network failure is not reported", async () => {
+  const report = vi.fn();
+  setRefreshFailureReporter(report);
+  for (const refresh of [
+    async () => Response.json({ error: "refresh" }, { status: 401 }),
+    async () => {
+      throw new TypeError("Failed to fetch");
+    },
+  ]) {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/.auth/refresh") ? refresh() : Response.json({ error: "refresh" }, { status: 401 }),
+    );
+    const res = await githubApiFetch(appApi, "/repos/me/notes");
+    expect(await res.json()).toEqual({ error: "refresh" });
+  }
+  expect(report).not.toHaveBeenCalled();
 });
 
 test("the sign-in-again URL skips the sign-in page and still comes back to the open page", () => {

@@ -565,28 +565,45 @@ type RepoInfo = {
 };
 
 /**
- * リポジトリの情報の読み込み結果。401 はトークンの更新を試したあとも通らなかった（ログインが切れている）ので "signedOut"。
+ * リポジトリの情報の読み込み結果。401 はトークンの更新を試したあとも通らなかったもの（vault_web_fetch.ts）。
+ * {error:"login"} はログインが切れた（"signedOut"）。それ以外の 401 は更新できていない（"refreshFailed"。
+ * 更新の口に届かない・GitHub に届かないなど。続くと同期が止まったままになる）。
  * ほかの失敗（5xx、通信の失敗）は一時的なものとして null
  */
-export type RepoDetails = RepoInfo | "signedOut" | null;
+export type RepoDetails = RepoInfo | "signedOut" | "refreshFailed" | null;
 
 export async function readRepoDetails(res: Response): Promise<RepoDetails> {
   if (res.ok) return (await res.json()) as RepoInfo;
-  return res.status === 401 ? "signedOut" : null;
+  if (res.status !== 401) return null;
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  return body.error === "login" ? "signedOut" : "refreshFailed";
 }
 
 /**
- * ログインが切れて同期できないときの案内。/.auth/me は長く続くセッションだけで通るので、
- * アカウント名が出ていても GitHub には繋がらないことがある。ログインし直すボタンを出す（ログインのあとはこのページに戻る）
+ * アカウントの欄の、ログインの状態。/.auth/me は長く続くセッションだけで通るので、アカウント名が出ていても
+ * GitHub には繋がらないことがある。繋がらないときは、同期できないことと、ログインし直すボタンを出す（ログインのあとはこのページに戻る）
  */
-export function SignedOutNotice({ href }: { href: string | undefined }) {
+export function SignInStatus({ repoDetails, href }: { repoDetails: RepoDetails | undefined; href: string | undefined }) {
+  if (repoDetails !== "signedOut" && repoDetails !== "refreshFailed") {
+    return (
+      <p className="vw-account-sub vw-card-note">
+        <Github size={13} aria-hidden="true" />
+        {t("GitHubアカウントでログインしています", "Signed in with your GitHub account")}
+      </p>
+    );
+  }
   return (
     <>
       <p className="vw-connect-error" role="alert">
-        {t(
-          "ログインの有効期限が切れたため、GitHubと同期できません。ログインし直すと、同期を再開します。",
-          "Your sign-in has expired, so your notes can't sync with GitHub. Sign in again to resume syncing.",
-        )}
+        {repoDetails === "signedOut"
+          ? t(
+              "ログインの有効期限が切れたため、GitHubと同期できません。ログインし直すと、同期を再開します。",
+              "Your sign-in has expired, so your notes can't sync with GitHub. Sign in again to resume syncing.",
+            )
+          : t(
+              "ログインを更新できないため、GitHubと同期できていません。しばらくしても直らない場合は、ログインし直してください。",
+              "Your sign-in couldn't be renewed, so your notes aren't syncing with GitHub. If this doesn't clear up soon, sign in again.",
+            )}
       </p>
       <p className="vw-card-note">
         <a className="vw-home-connect" href={loginUrl(href, "/.auth/login")}>
@@ -755,8 +772,7 @@ function AccountPage({ client }: { client: Client }) {
   const [login, setLogin] = useState<Login>({ status: "loading" });
   const [profile, setProfile] = useState<Profile | null>(null);
   const [repoDetails, setRepoDetails] = useState<RepoDetails | undefined>(undefined);
-  const signedOut = repoDetails === "signedOut";
-  const repoInfo = repoDetails === "signedOut" ? undefined : repoDetails;
+  const repoInfo = repoDetails === "signedOut" || repoDetails === "refreshFailed" ? undefined : repoDetails;
   const [lastSync, setLastSync] = useState(readLastSync());
   const repo = client.bootConfig.githubRepo;
   // 開いている間に「最新の状態に更新」が終わったら、すぐ書き換える
@@ -814,14 +830,7 @@ function AccountPage({ client }: { client: Client }) {
             </span>
           </a>
         )}
-        {signedOut ? (
-          <SignedOutNotice href={location.href} />
-        ) : (
-          <p className="vw-account-sub vw-card-note">
-            <Github size={13} aria-hidden="true" />
-            {t("GitHubアカウントでログインしています", "Signed in with your GitHub account")}
-          </p>
-        )}
+        <SignInStatus repoDetails={repoDetails} href={globalThis.location?.href} />
       </Section>
       {repo && (
         <Section title={t("接続中のリポジトリ", "Connected repository")}>

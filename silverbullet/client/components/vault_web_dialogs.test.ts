@@ -5,7 +5,7 @@ import type { Client } from "../client.ts";
 import type { CommandHook } from "../plugos/hooks/command.ts";
 import type { Command } from "../types/command.ts";
 import {
-  SignedOutNotice,
+  SignInStatus,
   SidebarFooterButtons,
   applyFontSize,
   fetchLogin,
@@ -56,20 +56,38 @@ test("ログイン名は /.auth/me から読む。読めなければ error", asy
   expect(await fetchLogin(offline as typeof fetch)).toEqual({ status: "error" });
 });
 
-test("リポジトリの情報が 401 のままなら、ログインが切れた扱い。5xx や通信の失敗とは分ける", async () => {
+test("リポジトリの情報が 401 のままなら、ログイン切れと更新できない状態を分け、5xx や通信の失敗とも分ける", async () => {
   const info = { private: true, description: null, html_url: "https://github.com/me/notes", pushed_at: null };
   expect(await readRepoDetails(Response.json(info))).toEqual(info);
-  expect(await readRepoDetails(Response.json({ error: "refresh" }, { status: 401 }))).toBe("signedOut");
   expect(await readRepoDetails(Response.json({ error: "login" }, { status: 401 }))).toBe("signedOut");
+  expect(await readRepoDetails(Response.json({ error: "refresh" }, { status: 401 }))).toBe("refreshFailed");
+  expect(await readRepoDetails(new Response("<!doctype html>", { status: 401 }))).toBe("refreshFailed");
   expect(await readRepoDetails(new Response("bad gateway", { status: 502 }))).toBeNull();
   expect(await readRepoDetails(new Response(null, { status: 404 }))).toBeNull();
 });
 
-test("ログインが切れたときは、同期できないことと、ログインし直すボタンを出す（ログインのあとはこのページに戻る）", () => {
-  const html = render(h(SignedOutNotice, { href: "https://rootlore.app/v/Library/Std/Rootlore/account" }));
-  expect(html).toContain("GitHub");
-  expect(html).toContain('role="alert"');
-  expect(html).toContain('href="/.auth/login?return=%2Fv%2FLibrary%2FStd%2FRootlore%2Faccount"');
+test("GitHub に繋がらないときは「ログインしています」と出さず、同期できないことと、ログインし直すボタンを出す", () => {
+  const href = "https://rootlore.app/v/Library/Std/Rootlore/account";
+  const relogin = 'href="/.auth/login?return=%2Fv%2FLibrary%2FStd%2FRootlore%2Faccount"';
+  const status = (repoDetails: Parameters<typeof SignInStatus>[0]["repoDetails"]) => render(h(SignInStatus, { repoDetails, href }));
+
+  const expired = status("signedOut");
+  expect(expired).toContain('role="alert"');
+  expect(expired).toContain("ログインの有効期限が切れた");
+  expect(expired).toContain(relogin);
+  expect(expired).not.toContain("ログインしています");
+
+  const stuck = status("refreshFailed");
+  expect(stuck).toContain("ログインを更新できない");
+  expect(stuck).toContain(relogin);
+  expect(stuck).not.toContain("ログインしています");
+
+  // 一時的な失敗（5xx・通信）、読み込み中、読めたときは、ふつうの表示
+  for (const repoDetails of [null, undefined, { private: true, description: null, html_url: "", pushed_at: null }]) {
+    const html = status(repoDetails);
+    expect(html).toContain("ログインしています");
+    expect(html).not.toContain("/.auth/login");
+  }
 });
 
 test("コマンドからも開ける。ポップアップではなく、ページとして開く", async () => {
