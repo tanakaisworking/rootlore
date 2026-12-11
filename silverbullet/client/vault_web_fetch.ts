@@ -30,19 +30,42 @@ function withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
 /**
  * ログイン画面の URL。ノート（/v/ の下）を開いていれば、ログインのあとにそこへ戻るよう ?return= に添える。
  * 戻し先として使ってよいかは Worker が確かめる（worker/return_to.ts）。ここでは場所を渡すだけ
+ * page に "/.auth/login" を渡すと、ログイン画面を飛ばして GitHub の認可からやり直す（セッションが切れた画面のボタン）
  */
-export function loginUrl(href: string | undefined): string {
+export function loginUrl(href: string | undefined, page: "/.auth" | "/.auth/login" = "/.auth"): string {
   let url: URL;
   try {
     url = new URL(href ?? "");
   } catch {
-    return "/.auth";
+    return page;
   }
-  if (!url.pathname.startsWith("/v/") || url.pathname === "/v/") return "/.auth";
+  if (!url.pathname.startsWith("/v/") || url.pathname === "/v/") return page;
   const back = url.pathname + url.hash;
   // Worker が戻し先として受け付ける長さ（worker/return_to.ts の MAX_LENGTH）を超えるなら付けない（URL が長すぎて開けなくなる）
-  if (back.length > 4096) return "/.auth";
-  return `/.auth?return=${encodeURIComponent(back)}`;
+  if (back.length > 4096) return page;
+  return `${page}?return=${encodeURIComponent(back)}`;
+}
+
+/**
+ * トークンの更新の口。ログインの口は根にだけある（worker/index.ts）ので、apiBase が /v/api/gh でも根の /.auth/refresh を指す。
+ * apiBase が相対なら、根からの相対で返す
+ */
+export function refreshUrl(apiBase: string): string {
+  try {
+    return new URL("/.auth/refresh", apiBase).href;
+  } catch {
+    return "/.auth/refresh";
+  }
+}
+
+/**
+ * 更新の口に届かなかったことを知らせる先。画面だけが設定する（vault_web_error_reports.ts の startErrorReports）。
+ * Service Worker のバンドルに Sentry を入れないため、ここからは読み込まない
+ */
+let refreshFailureReporter: ((e: Error) => void) | undefined;
+
+export function setRefreshFailureReporter(report: ((e: Error) => void) | undefined): void {
+  refreshFailureReporter = report;
 }
 
 /** セッションが切れた。開いている画面をログイン画面へ移す。ログインのあとは、開いていたノートに戻る */
@@ -74,7 +97,7 @@ function expectedRepo(path: string): string | undefined {
   return repo ? `${repo.owner}/${repo.repo}` : undefined;
 }
 
-/** apiBase は `<origin>/api/gh` */
+/** apiBase は `<origin>/api/gh` か `<origin>/v/api/gh` */
 export async function githubApiFetch(
   apiBase: string,
   path: string,
@@ -102,14 +125,22 @@ export async function githubApiFetch(
       // 待っている間に、別のタブや Service Worker が更新を済ませていることがある
       const retry = await send();
       if ((await authError(retry)) !== "refresh") return retry;
-      const refreshed = await fetch(
-        apiBase.replace(/\/api\/gh$/, "/.auth/refresh"),
-        { method: "POST", credentials: "same-origin" },
-      ).catch(() => undefined);
-      if (refreshed && (await authError(refreshed)) === "login") {
-        return refreshed;
+      const refreshed = await fetch(refreshUrl(apiBase), {
+        method: "POST",
+        credentials: "same-origin",
+      }).catch(() => undefined);
+      // 更新できた（Worker は 204 を返す）ときだけやり直す
+      if (refreshed?.status === 204) return send();
+      if (refreshed && (await authError(refreshed)) === "login") return refreshed;
+      // 更新できなかった。401 {error:"refresh"} は Worker が GitHub に届かなかったなど一時的なもので、通信の失敗と同じく次の呼び出しでまた試す。
+      // それ以外（HTML や 404 など）は更新の口に届いていない。報告して後から分かるようにする。
+      // どれも 401 {error:"refresh"} のまま返し、呼んだ側に「更新できていない」と分かるようにする
+      if (refreshed && (await authError(refreshed)) !== "refresh") {
+        const error = new Error(`Token refresh did not reach the server (status ${refreshed.status})`);
+        console.warn(error.message);
+        refreshFailureReporter?.(error);
       }
-      return send();
+      return retry;
     });
     error = await authError(res);
   }

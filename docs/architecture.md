@@ -77,7 +77,7 @@ All note bodies live in the browser because backlinks, the graph, tags, and full
 - Tokens live in an AES-GCM-encrypted cookie (`HttpOnly`, `Secure`, `SameSite=Lax`). Page JavaScript never sees them. There is no application database.
 - `/api/gh` relays GitHub API requests with the signed-in user's token and rejects requests outside the repository that user chose.
 - The account page uses `/.auth/profile` (display name and profile URL, read from GitHub's `/user` by the Worker) and `/.auth/avatar` (the Worker fetches the GitHub avatar and serves it from the same origin, because the CSP blocks external images). `/user` itself is not exposed through `/api/gh`.
-- Access tokens expire after 8 hours, and refresh tokens are single-use. When a token expires, `/api/gh` returns 401 `{error:"refresh"}`. The client and Service Worker run `POST /.auth/refresh` once under a Web Lock and retry once (`client/vault_web_fetch.ts`).
+- Access tokens expire after 8 hours, and refresh tokens are single-use. When a token expires, `/api/gh` returns 401 `{error:"refresh"}`. The client and Service Worker run `POST /.auth/refresh` (always at the root, also from `/v/`) once under a Web Lock and retry once (`client/vault_web_fetch.ts`). `/v/.auth` and `/v/.auth/*` redirect to the root with 307, so a `POST` from an older page keeps its method.
 - Pin the REST `X-GitHub-Api-Version` header. `2022-11-28` remains valid until 2028-03-10; the current version is `2026-03-10`.
 
 ### Remote MCP (Worker)
