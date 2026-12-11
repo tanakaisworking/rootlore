@@ -274,6 +274,7 @@ fn print_preview(actions: &[Action]) {
     let mut remote_only = vec![];
     let mut differ = vec![];
     let mut held = vec![];
+    let mut paused = vec![];
     let mut other = vec![];
     for action in actions {
         match action {
@@ -281,7 +282,8 @@ fn print_preview(actions: &[Action]) {
             Action::Upload { path, remote: None, .. } => local_only.push(path),
             Action::Download { path, local: None, .. } => remote_only.push(path),
             Action::Merge { path, .. } => differ.push(path),
-            Action::HoldCaseClash { path } | Action::HoldLocalDelete { path } => held.push(path),
+            Action::HoldCaseClash { path } => held.push(path),
+            Action::HoldLocalDelete { path } => paused.push(path),
             Action::Move { to: path, .. }
             | Action::DeleteRemote { path, .. }
             | Action::Upload { path, .. }
@@ -305,6 +307,9 @@ fn print_preview(actions: &[Action]) {
     show("食い違い（GitHub の版にして、手元の版は .conflicted-日時 の写しに残す）", &differ, 50);
     if !held.is_empty() {
         show("触らない（大文字小文字だけが違う名前など）", &held, 50);
+    }
+    if !paused.is_empty() {
+        show("消すのを止めている（一度に多く消えた）", &paused, 50);
     }
     if !other.is_empty() {
         show("前回の同期からの変更", &other, 20);
@@ -410,9 +415,11 @@ fn configure(args: &[&str]) -> Result<()> {
     }
     let dir = open_dir(&config)?;
     let _lock = Lock::take(dir.lock_path(), Duration::from_secs(10))?;
+    let mut remote_public = false;
     if on {
         let mut api = Api::new()?;
         let private = remote::is_private(&mut api, &config.repo())?;
+        remote_public = !private;
         if !private && !allow_public {
             return Err(PUBLIC_REFUSED.into());
         }
@@ -421,7 +428,8 @@ fn configure(args: &[&str]) -> Result<()> {
         }
     }
     config.obsidian = on;
-    config.allow_public = on && allow_public;
+    // Public の今だけ許可を残す。非公開のうちに付けても残さない（あとで Public になったら止めて知らせるため）
+    config.allow_public = on && allow_public && remote_public;
     config::save(&config)?;
     println!(".obsidian/ の同期: {}", describe(&config));
     if on {

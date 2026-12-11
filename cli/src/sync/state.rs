@@ -131,7 +131,7 @@ impl StateDir {
 
     /// 送れなかった手元の本文（バイナリも）を、消さずに残す
     pub fn recover(&self, path: &str, data: &[u8], now: u64) -> Result<PathBuf> {
-        crate::keep_in(&private_dir(self.root.join("recovered"))?, path, data, now)
+        crate::keep_in(&private_dir(self.root.join("recovered"))?, path, data, now, true)
     }
 
     /// GitHub で消えたノートの退避先

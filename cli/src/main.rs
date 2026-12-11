@@ -1212,16 +1212,15 @@ fn join_append(current: &str, addition: &str) -> String {
 
 /// GitHub に残せない本文を、この PC に残す。名前に乱数を付け、すでにあるファイルは置き換えない
 fn keep_locally(path: &str, text: &str, now: u64) -> Result<PathBuf> {
-    keep_in(&private_dir(cache_root()?.join("recovered"))?, path, text.as_bytes(), now)
+    keep_in(&private_dir(cache_root()?.join("recovered"))?, path, text.as_bytes(), now, false)
 }
 
-/// keep_locally の本体。dir に「ノート名.日時-乱数.md」として残す（同期フォルダの添付は、もとの拡張子のまま）
-fn keep_in(dir: &Path, path: &str, data: &[u8], now: u64) -> Result<PathBuf> {
+/// keep_locally の本体。dir に「ノート名.日時-乱数.md」として残す。keep_extension は同期フォルダから（添付などを、もとの拡張子のまま残す）
+fn keep_in(dir: &Path, path: &str, data: &[u8], now: u64, keep_extension: bool) -> Result<PathBuf> {
     let file_name = path.rsplit('/').next().unwrap_or(path);
     let (name, extension) = match file_name.rsplit_once('.') {
-        _ if file_name.ends_with(".md") => (file_name.trim_end_matches(".md"), "md"),
-        Some((stem, extension)) if !stem.is_empty() => (stem, extension),
-        _ => (file_name, "md"),
+        Some((stem, extension)) if keep_extension && !stem.is_empty() && extension != "md" => (stem, extension),
+        _ => (file_name.trim_end_matches(".md"), "md"),
     };
     for _ in 0..5 {
         let file = dir.join(format!("{name}.{}-{}.{extension}", stamp(now), random_hex(4)));

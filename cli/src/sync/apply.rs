@@ -321,7 +321,9 @@ pub fn apply(ctx: &mut Ctx, state: &mut SyncState, actions: &[Action], local: &B
         let Action::Merge { path, base, remote, .. } = action else { continue };
         let text = rule_of(path).is_some_and(|r| r.kind == Kind::Text);
         need.push((remote.clone(), !text));
-        if let Some(b) = base.as_ref().filter(|b| text && ctx.dir.object(b).is_none()) {
+        // base を取るのは、3方向でまとめられる大きさのときだけ（まとめないものの base は GitHub にないことがある）
+        let mergeable = rule_of(path).is_some_and(|r| local.get(path).is_some_and(|s| r.mergeable(s.size as usize)));
+        if let Some(b) = base.as_ref().filter(|b| mergeable && ctx.dir.object(b).is_none()) {
             need.push((b.clone(), false));
         }
     }
@@ -342,10 +344,8 @@ pub fn apply(ctx: &mut Ctx, state: &mut SyncState, actions: &[Action], local: &B
         let theirs = bodies.get(remote).ok_or_else(|| format!("GitHub から本文を取れませんでした: {remote}"))?.clone();
         let ancestor = match base {
             None => Some(vec![]),
-            Some(b) if rule.kind == Kind::Text => {
-                Some(ctx.dir.object(b).or_else(|| bodies.get(b).cloned()).ok_or_else(|| format!("前回の版の本文がありません: {b}"))?)
-            }
-            Some(_) => None,
+            // 取れなかった base（まとめない大きさだった）は、まとめずに両方の版を残す
+            Some(b) => ctx.dir.object(b).or_else(|| bodies.get(b).cloned()),
         };
         let texts = match (rule.mergeable(mine.len()) && rule.mergeable(theirs.len()), ancestor) {
             (true, Some(a)) => match (String::from_utf8(a), std::str::from_utf8(&mine), std::str::from_utf8(&theirs)) {
@@ -451,10 +451,10 @@ pub fn apply(ctx: &mut Ctx, state: &mut SyncState, actions: &[Action], local: &B
                 report.deleted.push(path.clone());
             }
             Ok(Edited::Conflict) => {
-                // GitHub で先に変わっていた（または消えていた）。消さずに、次の周回で GitHub の版を手元に戻す
+                // GitHub で先に変わっていた（または消えていた）。消さずに、次の周回で決め直す（変わっていれば GitHub の版を手元に戻す）
                 state.etag = None;
                 report.retry = true;
-                report.notice(path, "GitHub で先に変わっていたので消さずに、GitHub の版を手元に戻しました");
+                report.notice(path, "GitHub で先に変わっていたので、削除を送りませんでした（GitHub に新しい版があれば手元に戻します）");
             }
             Err(e) if e.ends_with("HTTP 400") => {
                 let reason = if path.starts_with(".obsidian/") { WORKER_OUTDATED } else { "削除を Rootlore が受け付けなかったので、送っていません" };

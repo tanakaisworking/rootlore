@@ -842,3 +842,35 @@ fn an_old_worker_refusing_obsidian_settings_holds_them() {
     assert!(r.held.iter().any(|h| h.path == ".obsidian/app.json" && h.reason.contains("Worker の更新待ち")), "{r:?}");
 }
 
+#[test]
+fn a_large_plugin_script_edited_on_both_sides_takes_github_and_keeps_the_local_copy_every_time() {
+    let mut w = obsidian_world(false, false);
+    let big = |tag: &str| format!("// {tag}\n{}", "x".repeat(2 * 1_048_576));
+    w.write(".obsidian/plugins/dv/main.js", &big("base"));
+    w.sync();
+    for round in 0..2 {
+        w.write(".obsidian/plugins/dv/main.js", &big(&format!("手元 {round}")));
+        w.set_remote(".obsidian/plugins/dv/main.js", &big(&format!("GitHub {round}")));
+        // 写しを置けない種類なので、GitHub の版にして手元の版は recovered/ に残す（周回は止まらない）
+        let r = cycle(&mut w.ctx).unwrap();
+        assert!(r.notices.iter().any(|n| n.path == ".obsidian/plugins/dv/main.js"), "{r:?}");
+        assert_eq!(w.read(".obsidian/plugins/dv/main.js"), Some(big(&format!("GitHub {round}"))));
+    }
+    assert_eq!(w.recovered().len(), 2);
+}
+
+#[test]
+fn recovered_names_keep_the_extension_only_for_the_sync_folder() {
+    let dir = std::env::temp_dir().join(format!("rootlore-keep-test-{}", random_hex(6)));
+    fs::create_dir_all(&dir).unwrap();
+    let name = |path: &str, keep: bool| crate::keep_in(&dir, path, b"x", 1_800_000_000, keep).unwrap().file_name().unwrap().to_string_lossy().to_string();
+    // 単発コマンド（write など）の退避は、前と同じく .md
+    assert!(name("一覧.base", false).starts_with("一覧.base.") && name("一覧.base", false).ends_with(".md"));
+    assert!(name("a.md", false).starts_with("a.") && name("a.md", false).ends_with(".md"));
+    // 同期フォルダの添付は、もとの拡張子
+    assert!(name("画像/a.png", true).starts_with("a.") && name("画像/a.png", true).ends_with(".png"));
+    assert!(name("a.md", true).ends_with(".md"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+
