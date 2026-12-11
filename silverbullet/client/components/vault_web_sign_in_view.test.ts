@@ -3,6 +3,7 @@ import { render } from "preact-render-to-string";
 import { expect, test } from "vitest";
 import type { Client } from "../client.ts";
 import { showSignInToOpen, SignInToOpenView } from "./vault_web_sign_in_view.tsx";
+import { VaultWebPageView } from "./vault_web_dialogs.tsx";
 
 function clientWith(signInShown: string | undefined, missingPageShown: string | undefined) {
   return { contentManager: { signInShown, missingPageShown } } as unknown as Client;
@@ -24,4 +25,17 @@ test("the view links to sign-in with this note as the place to come back to", ()
   expect(html).toContain('href="/.auth?return=%2Fv%2FProjects%2Fsample-note"');
   expect(html).toMatch(/Sign in to open this note|ログインすると、このノートを開けます/);
   expect(html).not.toMatch(/Page not found|ページが見つかりません/);
+});
+
+// 本文の代わりに出す場所（VaultWebPageView）を通して、出るページと出ないページを確かめる
+test("the page view shows the prompt in place of the note body, and nothing for other pages", () => {
+  const client = (signInShown: string | undefined) =>
+    ({
+      bootConfig: { connected: false },
+      contentManager: { signInShown, missingPageShown: signInShown },
+    }) as unknown as Client;
+  const shown = render(h(VaultWebPageView, { client: client("Projects/sample-note"), path: "Projects/sample-note.md" }));
+  expect(shown).toContain('class="vw-page"');
+  expect(shown).toContain('href="/.auth');
+  expect(render(h(VaultWebPageView, { client: client(undefined), path: "はじめに.md" }))).toBe("");
 });

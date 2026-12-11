@@ -191,6 +191,19 @@ function rememberReturn(c: C, back: string | undefined) {
   }
 }
 
+/** 覚えている戻し先（確かめ直したもの）。無ければ undefined */
+function rememberedReturn(c: C): string | undefined {
+  return safeReturnPath(getCookie(c, RETURN_COOKIE));
+}
+
+/** ログインの途中で認可からやり直すときの行き先。覚えている戻し先を引き継ぐ（/.auth/login は return が無いと消すため） */
+function loginAgain(c: C): string {
+  // リポジトリの切り替え（?switch=1）は、前に覚えた戻し先を消して始める（repoSource）
+  if (c.req.query("switch") === "1") return "/.auth/login";
+  const back = rememberedReturn(c);
+  return back ? `/.auth/login?return=${encodeURIComponent(back)}` : "/.auth/login";
+}
+
 /** GitHub の認可へ送る。アプリと CLI・MCP のログインなら、戻し先を合言葉の Cookie に一緒に入れる */
 async function startOAuth(c: C, desktop?: Handoff) {
   const config = await app(c);
@@ -443,6 +456,11 @@ auth.get("/installed", async (c) => {
     (pending?.desktop ? { ...pending.desktop, login: pending.session.login } : null);
   deleteCookie(c, DESKTOP_COOKIE, { path: "/.auth" });
   deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
+  // ブラウザのログインの続きなら、App のインストールに時間がかかっても戻し先が切れないよう、期限を延ばす
+  if (!desktop) {
+    const back = rememberedReturn(c);
+    if (back) rememberReturn(c, back);
+  }
   return startOAuth(c, desktop ?? undefined);
 });
 
@@ -506,14 +524,14 @@ auth.get("/repo", async (c) => {
     if (c.req.query("switch") === "1") {
       setCookie(c, PICK_COOKIE, "1", { httpOnly: true, secure: true, sameSite: "Lax", path: "/.auth", maxAge: PENDING_TTL });
     }
-    return c.redirect("/.auth/login");
+    return c.redirect(loginAgain(c));
   }
   const repos = await reposOf(c, source.session.accessToken);
   if (!repos) {
     if (c.req.query("switch") === "1") {
       setCookie(c, PICK_COOKIE, "1", { httpOnly: true, secure: true, sameSite: "Lax", path: "/.auth", maxAge: PENDING_TTL });
     }
-    return c.redirect("/.auth/login");
+    return c.redirect(loginAgain(c));
   }
   if (repos === "busy") return githubBusy(c);
   if (repos.length === 0) {
@@ -535,11 +553,11 @@ auth.post("/repo", async (c) => {
   // よそのページから送らせない（Cookie も SameSite=Lax で、よそからの POST には付かない）
   if (postedFromOtherSite(c.req.header("Origin"), c.req.url)) return c.text("Forbidden", 403);
   const source = await repoSource(c);
-  if (!source) return c.redirect("/.auth/login");
+  if (!source) return c.redirect(loginAgain(c));
   const form = await c.req.parseBody();
   const name = typeof form.repo === "string" ? form.repo : "";
   const repos = await reposOf(c, source.session.accessToken);
-  if (!repos) return c.redirect("/.auth/login");
+  if (!repos) return c.redirect(loginAgain(c));
   if (repos === "busy") return githubBusy(c);
   const chosen = findRepo(repos, name);
   if (!chosen) return c.redirect("/.auth/repo");

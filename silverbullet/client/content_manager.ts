@@ -44,6 +44,7 @@ import {
   vaultWebPageText,
 } from "./components/vault_web_dialogs.tsx";
 import { signInToOpenTitle } from "./components/vault_web_sign_in_view.tsx";
+import { isDesktopApp } from "./components/vault_web_feedback_view.tsx";
 import {
   type ActiveDocumentEditor,
   IFrameDocumentEditor,
@@ -688,7 +689,9 @@ export class ContentManager {
         results.length === 0 &&
         this.client.bootConfig.readOnly &&
         this.client.bootConfig.connected === false &&
-        !isHome()
+        !isHome() &&
+        // デスクトップ版のログインはアプリの中の画面で、終わるとホームへ移る。戻れないので、これまでどおり
+        !isDesktopApp()
       ) {
         // vault-web: ログインしていない（セッションが切れた）ときは、見本のノートとアプリのページしか無い。
         // 「見つかりません」ではなく、ログインすれば開けることを出す（画面は components/vault_web_sign_in_view.tsx）。

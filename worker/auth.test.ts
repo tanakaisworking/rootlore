@@ -387,6 +387,25 @@ test("the repository chooser without a login goes back to sign-in", async () => 
   expect(res.headers.get("Location")).toBe("/.auth/login");
 });
 
+test("when the chooser has to sign in again, the note to come back to is carried along", async () => {
+  const { e } = await desktopEnv();
+  const remembered = { headers: { Cookie: "vw_return=%2Fv%2FProjects%2Fsample-note" } };
+  const res = await app.request("https://app.example/.auth/repo", remembered, e);
+  expect(res.headers.get("Location")).toBe("/.auth/login?return=%2Fv%2FProjects%2Fsample-note");
+  const posted = await app.request("https://app.example/.auth/repo", { ...remembered, method: "POST" }, e);
+  expect(posted.headers.get("Location")).toBe("/.auth/login?return=%2Fv%2FProjects%2Fsample-note");
+  // リポジトリの切り替えでは引き継がない
+  const switching = await app.request("https://app.example/.auth/repo?switch=1", remembered, e);
+  expect(switching.headers.get("Location")).toBe("/.auth/login");
+});
+
+test("coming back from installing the App keeps the note to come back to for another while", async () => {
+  const { e } = await desktopEnv();
+  const res = await app.request("https://app.example/.auth/installed", { headers: { Cookie: "vw_return=%2Fv%2FProjects%2Fsample-note" } }, e);
+  expect(res.headers.get("Location")).toMatch(/^https:\/\/github\.com\/login\/oauth\/authorize\?/);
+  expect(res.headers.get("Set-Cookie") ?? "").toMatch(/vw_return=%2Fv%2FProjects%2Fsample-note; Max-Age=900; Path=\/\.auth; HttpOnly; Secure; SameSite=Lax/);
+});
+
 test("a session without a repository is sent to the chooser, and the app treats it as not connected", async () => {
   const { e } = await desktopEnv();
   const cookie = await cookieFor("me");

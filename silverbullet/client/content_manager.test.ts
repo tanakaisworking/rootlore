@@ -1149,6 +1149,19 @@ describe("ContentManager read-only missing pages", () => {
     await cm.loadPage({ path: "はじめに.md" }, false);
     expect(client.editorView.state.sliceDoc()).toBe("# Demo");
     expect(cm.missingPageShown).toBeUndefined();
+
+    // デスクトップ版はログインのあとホームへ移るので、これまでどおり「見つかりません」
+    client.space.readPage = async () => {
+      throw notFoundError;
+    };
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: () => {} });
+    try {
+      await cm.loadPage({ path: "Projects/sample-note.md" }, false);
+      expect(client.editorView.state.sliceDoc()).toContain("# ページが見つかりません");
+      expect(cm.signInShown).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   test("shows a read-only error linking home, and can then open an existing page", async () => {
