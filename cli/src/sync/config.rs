@@ -19,6 +19,12 @@ pub struct SyncConfig {
     pub owner: String,
     pub repo: String,
     pub branch: String,
+    /// .obsidian/ の許可リストも同期する（rootlore sync config --obsidian on）。既定は off
+    #[serde(default)]
+    pub obsidian: bool,
+    /// Public のリポジトリでも .obsidian/ を同期する（plugins/*/data.json は送らない）
+    #[serde(default)]
+    pub allow_public: bool,
 }
 
 impl SyncConfig {
@@ -66,13 +72,18 @@ pub fn marker(folder: &Path) -> Option<(String, String)> {
 
 /// 周回の前に、フォルダがそこにあって、この同期のものかを確かめる（外付けディスクを外した、フォルダを動かした、など）
 pub fn check_folder(config: &SyncConfig) -> Result<()> {
-    if !config.path.is_dir() {
-        return Err(format!("同期フォルダが見つかりません: {}（動かしたときは rootlore sync init でやり直してください）", config.path.display()));
+    check_marker(&config.path, &config.id)
+}
+
+/// フォルダと目印（id が同じ）があるか。周回の途中でも確かめる（消えたフォルダを「全部消した」と読まない）
+pub fn check_marker(folder: &Path, id: &str) -> Result<()> {
+    if !folder.is_dir() {
+        return Err(format!("同期フォルダが見つかりません: {}（動かしたときは rootlore sync init でやり直してください）", folder.display()));
     }
-    match marker(&config.path) {
-        Some((id, _)) if id == config.id => Ok(()),
-        Some(_) => Err(format!("同期フォルダの目印 {MARKER} が、別の同期のものです。何もせずに止めました: {}", config.path.display())),
-        None => Err(format!("同期フォルダに目印 {MARKER} がありません。何もせずに止めました: {}", config.path.display())),
+    match marker(folder) {
+        Some((found, _)) if found == id => Ok(()),
+        Some(_) => Err(format!("同期フォルダの目印 {MARKER} が、別の同期のものです。何もせずに止めました: {}", folder.display())),
+        None => Err(format!("同期フォルダに目印 {MARKER} がありません。何もせずに止めました: {}", folder.display())),
     }
 }
 

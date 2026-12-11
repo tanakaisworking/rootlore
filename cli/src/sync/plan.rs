@@ -1,10 +1,14 @@
 // 1周回の計画。前回そろえた版（base）・手元・GitHub の3つの SHA から、パスごとにやることを決める純関数。
 // 通信もファイル操作もしない（テストはここに集める）。実行は apply.rs、書く直前の確認もそこで行う。
+// 手元の削除は、名前の変更（消えたパスと新しいパスの SHA が同じ）を先に見分け、残りを一括削除の守り（settle_deletes）に通す。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 /// パス -> blob SHA
 pub type Shas = BTreeMap<String, String>;
+
+/** 1周回で送ってよい削除の数。これを超える（または同期中のファイルの 10% を超える）と、削除を止めて確認を待つ */
+pub const MAX_DELETES: usize = 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -20,13 +24,28 @@ pub enum Action {
     Merge { path: String, base: Option<String>, local: String, remote: String },
     /// GitHub で消えて、手元は base のまま。手元を退避して消す
     TrashLocal { path: String, local: String },
-    /// 手元で消えて、GitHub は base のまま。削除の送信はまだしない（次の段階）ので、そのまま待つ
+    /// 手元で消えて、GitHub は base（sha）のまま。GitHub でも消す（GitHub が sha のままのときだけ消える）
+    DeleteRemote { path: String, sha: String },
+    /// 手元で名前が変わった（同じ周回で消えたパスと新しいパスの SHA が同じ）。GitHub でも移す
+    Move { from: String, to: String, sha: String },
+    /// 手元で消えたが、一括削除の守りで止めている（rootlore sync confirm-deletes / restore を待つ）
     HoldLocalDelete { path: String },
     /// 大文字小文字だけが違うパスが重なる。Mac や Windows では同じファイルになるので、触らない
     HoldCaseClash { path: String },
 }
 
-/// base・手元・GitHub から、パスごとのやることを決める。パスの順に並ぶ
+/// 止めている手元の削除をどうするか（rootlore sync confirm-deletes / restore）
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Decision {
+    #[default]
+    Normal,
+    /// 止めていた削除（このパス）を送る
+    Confirm(BTreeSet<String>),
+    /// 止めていた削除（このパス）を取り消し、GitHub の版を手元に戻す
+    Restore(BTreeSet<String>),
+}
+
+/// base・手元・GitHub から、パスごとのやることを決める。パスの順に並ぶ（名前の変更は、元のパスの位置）
 pub fn plan(base: &Shas, local: &Shas, remote: &Shas) -> Vec<Action> {
     let paths: BTreeSet<&String> = base.keys().chain(local.keys()).chain(remote.keys()).collect();
     let clashes = case_clashes(paths.iter().copied());
@@ -40,7 +59,68 @@ pub fn plan(base: &Shas, local: &Shas, remote: &Shas) -> Vec<Action> {
             actions.push(action);
         }
     }
+    pair_renames(base, actions)
+}
+
+/// 手元で消えたパスと、手元に新しくできたパス（GitHub にもまだない）の SHA が同じなら、名前の変更にする。
+/// 同じ中身が複数あるときは、パスの順に組にする（どの組でも、できあがる GitHub の中身は同じ）
+fn pair_renames(base: &Shas, actions: Vec<Action>) -> Vec<Action> {
+    let mut gone: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut born: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for action in &actions {
+        match action {
+            Action::DeleteRemote { path, sha } => gone.entry(sha).or_default().push(path),
+            Action::Upload { path, local, remote: None } if !base.contains_key(path) => born.entry(local).or_default().push(path),
+            _ => {}
+        }
+    }
+    let mut moves: BTreeMap<String, String> = BTreeMap::new();
+    for (sha, froms) in &gone {
+        if let Some(tos) = born.get(sha) {
+            for (from, to) in froms.iter().zip(tos) {
+                moves.insert(from.to_string(), to.to_string());
+            }
+        }
+    }
+    let targets: BTreeSet<String> = moves.values().cloned().collect();
     actions
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::DeleteRemote { path, sha } if moves.contains_key(&path) => Some(Action::Move { to: moves[&path].clone(), from: path, sha }),
+            Action::Upload { path, .. } if targets.contains(&path) => None,
+            other => Some(other),
+        })
+        .collect()
+}
+
+/// 1周回の削除が多すぎるか（20 件超、または同期中のファイルの 10% 超）
+pub fn too_many_deletes(deletes: usize, synced: usize) -> bool {
+    deletes > MAX_DELETES || deletes * 10 > synced
+}
+
+/// 手元の削除を、送る・止める・取り消す（GitHub の版を戻す）に分ける。synced は同期中のファイルの数、
+/// paused は前の周回から止めている削除。返り値の2つ目は、このあと止めておく削除（なければ None）。
+/// 止めている間に増えた削除も、確認があるまで送らない。名前の変更は削除に数えない
+pub fn settle_deletes(actions: Vec<Action>, synced: usize, paused: Option<&BTreeSet<String>>, decision: &Decision) -> (Vec<Action>, Option<BTreeSet<String>>) {
+    let deletes = actions.iter().filter(|a| matches!(a, Action::DeleteRemote { .. })).count();
+    let hold_all = paused.is_some() || too_many_deletes(deletes, synced);
+    let mut held = BTreeSet::new();
+    let actions = actions
+        .into_iter()
+        .map(|action| {
+            let Action::DeleteRemote { path, sha } = action else { return action };
+            match decision {
+                Decision::Confirm(chosen) if chosen.contains(&path) => Action::DeleteRemote { path, sha },
+                Decision::Restore(chosen) if chosen.contains(&path) => Action::Download { path, remote: sha, local: None },
+                Decision::Normal if !hold_all => Action::DeleteRemote { path, sha },
+                _ => {
+                    held.insert(path.clone());
+                    Action::HoldLocalDelete { path }
+                }
+            }
+        })
+        .collect();
+    (actions, (!held.is_empty()).then_some(held))
 }
 
 fn decide(path: &str, b: Option<&String>, l: Option<&String>, r: Option<&String>) -> Option<Action> {
@@ -68,7 +148,8 @@ fn decide(path: &str, b: Option<&String>, l: Option<&String>, r: Option<&String>
         // 手元だけが変わった
         (true, false) => match l {
             Some(l) => Some(Action::Upload { path, local: l.clone(), remote: some(r) }),
-            None => Some(Action::HoldLocalDelete { path }),
+            // l != r なので、ここでは GitHub に base がある
+            None => r.map(|r| Action::DeleteRemote { path, sha: r.clone() }),
         },
         // 両方が変わった（l != r）。消すより編集を残す
         (true, true) => match (l, r) {
@@ -138,7 +219,7 @@ mod tests {
             ("両方が同じ編集（送ったが返事が来なかった後など）", Some("b"), Some("x"), Some("x"), Some(Action::Record { path: p.into(), sha: "x".into() })),
             ("GitHub で削除、手元はそのまま", Some("b"), Some("b"), None, Some(Action::TrashLocal { path: p.into(), local: "b".into() })),
             ("GitHub で削除、手元は編集", Some("b"), Some("l"), None, Some(Action::Upload { path: p.into(), local: "l".into(), remote: None })),
-            ("手元で削除、GitHub はそのまま", Some("b"), None, Some("b"), Some(Action::HoldLocalDelete { path: p.into() })),
+            ("手元で削除、GitHub はそのまま", Some("b"), None, Some("b"), Some(Action::DeleteRemote { path: p.into(), sha: "b".into() })),
             ("手元で削除、GitHub は編集", Some("b"), None, Some("r"), Some(Action::Download { path: p.into(), remote: "r".into(), local: None })),
             ("両方で削除", Some("b"), None, None, Some(Action::Forget { path: p.into() })),
         ];
@@ -179,6 +260,73 @@ mod tests {
             ]
         );
     }
+
+
+    #[test]
+    fn renames_are_found_by_matching_shas_in_the_same_round() {
+        let base = shas(&[("old.md", "s1"), ("dir/a.png", "s2"), ("dup1.md", "e"), ("dup2.md", "e"), ("gone.md", "s3")]);
+        // old.md -> new.md、dir/ -> moved/（中のファイルごと）、同じ中身の2つは片方だけ名前を変えた、gone.md は消した
+        let local = shas(&[("new.md", "s1"), ("moved/a.png", "s2"), ("dup2.md", "e"), ("dup3.md", "e"), ("fresh.md", "s4")]);
+        let got = plan(&base, &local, &base);
+        assert_eq!(
+            got,
+            vec![
+                Action::Move { from: "dir/a.png".into(), to: "moved/a.png".into(), sha: "s2".into() },
+                Action::Move { from: "dup1.md".into(), to: "dup3.md".into(), sha: "e".into() },
+                Action::Upload { path: "fresh.md".into(), local: "s4".into(), remote: None },
+                Action::DeleteRemote { path: "gone.md".into(), sha: "s3".into() },
+                Action::Move { from: "old.md".into(), to: "new.md".into(), sha: "s1".into() },
+            ]
+        );
+        // 移した先が GitHub にもうある、または GitHub で元が変わっていたら、名前の変更にしない
+        let remote = shas(&[("old.md", "s1x")]);
+        let got = plan(&shas(&[("old.md", "s1")]), &shas(&[("new.md", "s1")]), &remote);
+        assert!(got.iter().all(|a| !matches!(a, Action::Move { .. })), "{got:?}");
+        let got = plan(&shas(&[("old.md", "s1")]), &shas(&[("new.md", "s1")]), &shas(&[("old.md", "s1"), ("new.md", "s9")]));
+        assert!(got.iter().all(|a| !matches!(a, Action::Move { .. })), "{got:?}");
+    }
+
+    #[test]
+    fn mass_deletes_are_held_by_count_or_share() {
+        // (消した数, 同期中の数, 止めるか)
+        let cases = [(1, 100, false), (10, 100, false), (11, 100, true), (20, 1000, false), (21, 1000, true), (21, 10_000, true), (1, 9, true), (0, 0, false)];
+        for (deletes, synced, want) in cases {
+            assert_eq!(too_many_deletes(deletes, synced), want, "{deletes}/{synced}");
+        }
+    }
+
+    #[test]
+    fn deletes_are_sent_held_confirmed_or_restored() {
+        let deletes = |paths: &[&str]| paths.iter().map(|p| Action::DeleteRemote { path: p.to_string(), sha: format!("s-{p}") }).collect::<Vec<_>>();
+        let set = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<BTreeSet<_>>();
+        // 少なければ送る
+        let (got, paused) = settle_deletes(deletes(&["a.md"]), 100, None, &Decision::Normal);
+        assert_eq!((got, paused), (deletes(&["a.md"]), None));
+        // 多すぎれば全部止める（1件も送らない）
+        let many: Vec<String> = (0..21).map(|i| format!("n{i:02}.md")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let (got, paused) = settle_deletes(deletes(&many), 1000, None, &Decision::Normal);
+        assert!(got.iter().all(|a| matches!(a, Action::HoldLocalDelete { .. })), "{got:?}");
+        assert_eq!(paused, Some(set(&many)));
+        // 止めている間は、少なくても送らない
+        let (got, paused) = settle_deletes(deletes(&["a.md"]), 100, Some(&set(&["x.md"])), &Decision::Normal);
+        assert_eq!(got, vec![Action::HoldLocalDelete { path: "a.md".into() }]);
+        assert_eq!(paused, Some(set(&["a.md"])));
+        // 手元に戻されて削除がなくなれば、止めるものもない
+        assert_eq!(settle_deletes(vec![], 100, Some(&set(&["x.md"])), &Decision::Normal).1, None);
+        // confirm-deletes: 止めていたものだけ送り、あとから増えたものは止めたまま
+        let (got, paused) = settle_deletes(deletes(&["a.md", "b.md"]), 3, Some(&set(&["a.md"])), &Decision::Confirm(set(&["a.md"])));
+        assert_eq!(got, vec![Action::DeleteRemote { path: "a.md".into(), sha: "s-a.md".into() }, Action::HoldLocalDelete { path: "b.md".into() }]);
+        assert_eq!(paused, Some(set(&["b.md"])));
+        // restore: GitHub の版を手元に戻す
+        let (got, paused) = settle_deletes(deletes(&["a.md"]), 3, Some(&set(&["a.md"])), &Decision::Restore(set(&["a.md"])));
+        assert_eq!(got, vec![Action::Download { path: "a.md".into(), remote: "s-a.md".into(), local: None }]);
+        assert_eq!(paused, None);
+        // 名前の変更は数えない
+        let moves = vec![Action::Move { from: "a.md".into(), to: "b.md".into(), sha: "s".into() }; 30];
+        assert_eq!(settle_deletes(moves.clone(), 30, None, &Decision::Normal), (moves, None));
+    }
+
 
     #[test]
     fn case_only_differences_are_held() {

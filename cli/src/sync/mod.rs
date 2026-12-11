@@ -1,13 +1,15 @@
 // rootlore sync: Obsidian などで開く恒久フォルダを、GitHub の Vault とそろえる。
 // 単発コマンドの写し（キャッシュ）とは別のフォルダと状態を持ち、互いに読み書きしない。
-// 1周回: 走査（大きさと更新時刻で絞ってから SHA）→ ETag 付きの一覧 → 純関数 plan → 実行 → 状態を保存。
+// 1周回: 走査（大きさと更新時刻で絞ってから SHA）→ ETag 付きの一覧 → 純関数 plan（名前の変更の検出と一括削除の守りを含む）→ 実行 → 状態を保存。
 // 手元を書き換えるのは書く直前の SHA が base と同じときだけで、違えば手元に残した base の本文で3方向にまとめる
-// （GitHub に base を聞かないので、オフラインから戻ったあとも動く）。
+// （GitHub に base を聞かないので、オフラインから戻ったあとも動く）。添付は3方向でまとめず、両方の版を残す。
+// 同期するファイルの決まりは rules.rs（Worker の file_rules.ts と同じ）。.obsidian/ は設定したときだけ、許可リストのものだけ。
 
 mod apply;
 mod config;
 mod plan;
 mod remote;
+mod rules;
 mod scan;
 mod state;
 #[cfg(test)]
@@ -20,16 +22,21 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use apply::{local_shas, Ctx, Report};
+use apply::{copy_original, local_shas, Ctx, Report};
 use config::SyncConfig;
-use plan::{plan, Action};
+use plan::{plan, settle_deletes, Action, Decision, Shas};
 use remote::Tree;
-use state::{StateDir, SyncState};
+use rules::{sync_rule, Scope};
+use state::{StateDir, SyncState, RULES_VERSION};
 
-use crate::{conflict_original, now_secs, random_hex, Api, Lock, Result, EXIT_CONFLICT, HELP};
+use crate::{now_secs, random_hex, Api, Lock, Result, EXIT_CONFLICT, HELP};
 
 /** 送る間に GitHub が先に変わったとき、一覧を取り直して計画し直す回数 */
 const MAX_ROUNDS: usize = 3;
+const NOT_STARTED: &str = "まだ同期フォルダがありません。rootlore sync init <フォルダ> で始めてください";
+const USAGE: &str = "使い方: rootlore sync init <フォルダ> [--dry-run] [--force] / once / status [--json] / config [--obsidian on|off] [--allow-public] / confirm-deletes / restore";
+const PUBLIC_REFUSED: &str = "Public のリポジトリなので、.obsidian/ の同期を有効にしませんでした。プラグインの設定（plugins/*/data.json）には API キーなどが入っていることがあり、Public では誰でも読めるためです。それでも有効にするときは --allow-public を付けてください（そのときも plugins/*/data.json は送りません）";
+const PUBLIC_STOP: &str = "リポジトリが Public になっていたので、同期を止めました（.obsidian/ のプラグインの設定には API キーなどが入っていることがあります）。非公開に戻すか、rootlore sync config --obsidian off で .obsidian/ の同期をやめてください（Public のまま続けるときは rootlore sync config --obsidian on --allow-public。plugins/*/data.json は送りません）";
 
 pub fn run(args: &[String]) -> Result<()> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -55,22 +62,32 @@ pub fn run(args: &[String]) -> Result<()> {
         ["once"] => once(),
         ["status"] => status(false),
         ["status", "--json"] => status(true),
-        _ => Err("使い方: rootlore sync init <フォルダ> [--dry-run] [--force] / rootlore sync once / rootlore sync status [--json]".into()),
+        ["config", rest @ ..] => configure(rest),
+        ["confirm-deletes"] => settle_paused(true),
+        ["restore"] => settle_paused(false),
+        _ => Err(USAGE.into()),
     }
 }
 
 /// 1周回。結果（成功・失敗）を状態に残す
 pub(crate) fn cycle(ctx: &mut Ctx) -> Result<Report> {
+    cycle_with(ctx, &Decision::Normal)
+}
+
+/// decision は、止めている手元の削除を送る（confirm-deletes）か、取り消す（restore）か
+pub(crate) fn cycle_with(ctx: &mut Ctx, decision: &Decision) -> Result<Report> {
     let mut state = ctx.dir.load()?;
     let started = now_secs();
     state.last_run_at = Some(started);
-    let result = cycle_rounds(ctx, &mut state);
+    let result = cycle_rounds(ctx, &mut state, decision);
     match &result {
         Ok(report) => {
             state.last_ok_at = Some(started);
             state.last_error = None;
             state.held = report.held.clone();
+            state.notices = report.notices.clone();
             ctx.dir.prune_objects(&state);
+            ctx.dir.prune_trash(started);
         }
         Err(e) => state.last_error = Some(e.clone()),
     }
@@ -78,7 +95,26 @@ pub(crate) fn cycle(ctx: &mut Ctx) -> Result<Report> {
     result
 }
 
-fn cycle_rounds(ctx: &mut Ctx, state: &mut SyncState) -> Result<Report> {
+/// この周回で同期する範囲。.obsidian/ を同期するときは、リポジトリが非公開かを毎回確かめる
+fn scope_for(ctx: &mut Ctx) -> Result<Scope> {
+    if !ctx.obsidian {
+        return Ok(Scope::default());
+    }
+    if remote::is_private(&mut ctx.api, &ctx.repo)? {
+        return Ok(Scope { obsidian: true, plugin_data: true });
+    }
+    if ctx.allow_public {
+        return Ok(Scope { obsidian: true, plugin_data: false });
+    }
+    Err(PUBLIC_STOP.into())
+}
+
+/// .obsidian/ の外のファイルの数（ノートや添付が丸ごと消えたかを見る）
+fn outside_obsidian<'a>(paths: impl Iterator<Item = &'a String>) -> usize {
+    paths.filter(|p| !p.starts_with(".obsidian/")).count()
+}
+
+fn cycle_rounds(ctx: &mut Ctx, state: &mut SyncState, decision: &Decision) -> Result<Report> {
     // ログインし直して別のリポジトリを選んでいたら、そちらに書かない
     let current = remote::current_repo(&mut ctx.api)?;
     if (current.owner.as_str(), current.repo.as_str(), current.branch.as_str()) != (ctx.repo.owner.as_str(), ctx.repo.repo.as_str(), ctx.repo.branch.as_str()) {
@@ -87,11 +123,20 @@ fn cycle_rounds(ctx: &mut Ctx, state: &mut SyncState) -> Result<Report> {
             current.owner, current.repo, current.branch, ctx.repo.owner, ctx.repo.repo, ctx.repo.branch
         ));
     }
+    let scope = scope_for(ctx)?;
+    // 同期するファイルの決まりが変わった（前の版はノートだけ）。前の一覧を使わずに取り直す
+    if state.rules != RULES_VERSION {
+        state.etag = None;
+        state.rules = RULES_VERSION;
+    }
+    // 範囲の外になったもの（.obsidian/ をやめた、Public になって外した data.json）は、どちらでも消さずに記録から外す
+    state.files.retain(|path, _| sync_rule(path, scope).is_some());
     let mut total = Report::default();
     for _ in 0..MAX_ROUNDS {
-        let local = scan::scan(&ctx.folder, &state.files)?;
-        // 手元の一覧が空なのに前回そろえたノートがある（フォルダの中身が丸ごと消えた）なら、何もしない
-        if local.is_empty() && !state.files.is_empty() {
+        config::check_marker(&ctx.folder, &ctx.id)?;
+        let local = scan::scan(&ctx.folder, &state.files, scope)?;
+        // 手元のノートや添付が1つもないのに、前回そろえたものがある（フォルダの中身が丸ごと消えた）なら、何もしない
+        if outside_obsidian(local.keys()) == 0 && outside_obsidian(state.files.keys()) > 0 {
             return Err("同期フォルダのノートが1つもありません。フォルダが空になった理由を確かめるまで、何もせずに止めました".into());
         }
         match remote::tree(&mut ctx.api, &ctx.repo, state.etag.as_deref())? {
@@ -101,8 +146,11 @@ fn cycle_rounds(ctx: &mut Ctx, state: &mut SyncState) -> Result<Report> {
                 state.etag = etag;
             }
         }
-        let actions = plan(&state.base(), &local_shas(&local), &state.remote);
-        let report = apply::apply(ctx, state, &actions, &local)?;
+        let remote: Shas = state.remote.iter().filter(|(p, _)| sync_rule(p, scope).is_some()).map(|(p, s)| (p.clone(), s.clone())).collect();
+        let actions = plan(&state.base(), &local_shas(&local), &remote);
+        let (actions, paused) = settle_deletes(actions, state.files.len(), state.paused_deletes.as_ref(), decision);
+        state.paused_deletes = paused;
+        let report = apply::apply(ctx, state, &actions, &local, scope)?;
         let retry = report.retry;
         total.absorb(report);
         if !retry {
@@ -114,6 +162,18 @@ fn cycle_rounds(ctx: &mut Ctx, state: &mut SyncState) -> Result<Report> {
 
 fn open_dir(config: &SyncConfig) -> Result<StateDir> {
     StateDir::open(state::state_root(&config.id)?)
+}
+
+fn context(config: &SyncConfig, dir: StateDir) -> Result<Ctx> {
+    Ok(Ctx {
+        api: Api::new()?,
+        repo: config.repo(),
+        folder: config.path.clone(),
+        dir,
+        id: config.id.clone(),
+        obsidian: config.obsidian,
+        allow_public: config.allow_public,
+    })
 }
 
 fn init(folder: &Path, dry_run: bool, force: bool) -> Result<()> {
@@ -155,12 +215,15 @@ fn init(folder: &Path, dry_run: bool, force: bool) -> Result<()> {
         Some(id) => StateDir::open(state::state_root(id)?)?.load()?,
         None => SyncState::default(),
     };
-    let local = if folder.is_dir() { scan::scan(&folder, &base_state.files)? } else { BTreeMap::new() };
-    let remote = match remote::tree(&mut api, &repo, None)? {
-        Tree::Changed { files, .. } => files,
+    // 初めは .obsidian/ を同期しない（rootlore sync config --obsidian on で足す）
+    let scope = Scope::default();
+    let local = if folder.is_dir() { scan::scan(&folder, &base_state.files, scope)? } else { BTreeMap::new() };
+    let remote: Shas = match remote::tree(&mut api, &repo, None)? {
+        Tree::Changed { files, .. } => files.into_iter().filter(|(p, _)| sync_rule(p, scope).is_some()).collect(),
         Tree::Same => BTreeMap::new(),
     };
-    let actions = plan(&base_state.base(), &local_shas(&local), &remote);
+    let base: Shas = base_state.base().into_iter().filter(|(p, _)| sync_rule(p, scope).is_some()).collect();
+    let actions = plan(&base, &local_shas(&local), &remote);
     println!("同期フォルダ: {}\nリポジトリ: {}/{}（{}）", folder.display(), repo.owner, repo.repo, repo.branch);
     print_preview(&actions);
     if dry_run {
@@ -170,12 +233,20 @@ fn init(folder: &Path, dry_run: bool, force: bool) -> Result<()> {
 
     fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let folder = fs::canonicalize(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let config = SyncConfig { id, path: folder.clone(), owner: repo.owner.clone(), repo: repo.repo.clone(), branch: repo.branch.clone() };
+    let config = SyncConfig {
+        id: id.clone(),
+        path: folder.clone(),
+        owner: repo.owner.clone(),
+        repo: repo.repo.clone(),
+        branch: repo.branch.clone(),
+        obsidian: false,
+        allow_public: false,
+    };
     let dir = open_dir(&config)?;
     let _lock = Lock::take(dir.lock_path(), Duration::from_secs(10))?;
     config::save(&config)?;
     config::write_marker(&config)?;
-    let mut ctx = Ctx { api, repo, folder, dir };
+    let mut ctx = Ctx { api, repo, folder, dir, id, obsidian: false, allow_public: false };
     let report = cycle(&mut ctx)?;
     print_report(&report);
     Ok(())
@@ -211,7 +282,12 @@ fn print_preview(actions: &[Action]) {
             Action::Download { path, local: None, .. } => remote_only.push(path),
             Action::Merge { path, .. } => differ.push(path),
             Action::HoldCaseClash { path } | Action::HoldLocalDelete { path } => held.push(path),
-            Action::Upload { path, .. } | Action::Download { path, .. } | Action::TrashLocal { path, .. } | Action::Forget { path } => other.push(path),
+            Action::Move { to: path, .. }
+            | Action::DeleteRemote { path, .. }
+            | Action::Upload { path, .. }
+            | Action::Download { path, .. }
+            | Action::TrashLocal { path, .. }
+            | Action::Forget { path } => other.push(path),
         }
     }
     let show = |title: &str, paths: &[&String], limit: usize| {
@@ -226,7 +302,7 @@ fn print_preview(actions: &[Action]) {
     show("一致（そのまま）", &same, 5);
     show("手元のみ（GitHub に送る）", &local_only, 50);
     show("GitHub のみ（手元に取り込む）", &remote_only, 10);
-    show("食い違い（GitHub の版にして、手元の版は .conflicted-日時.md に残す）", &differ, 50);
+    show("食い違い（GitHub の版にして、手元の版は .conflicted-日時 の写しに残す）", &differ, 50);
     if !held.is_empty() {
         show("触らない（大文字小文字だけが違う名前など）", &held, 50);
     }
@@ -238,15 +314,26 @@ fn print_preview(actions: &[Action]) {
 fn print_report(report: &Report) {
     let n = |v: usize| v.to_string();
     println!(
-        "そろえました（送信 {}、取り込み {}、まとめ {}、食い違い {}、退避 {}）",
+        "そろえました（送信 {}、取り込み {}、まとめ {}、食い違い {}、名前の変更 {}、削除 {}、退避 {}）",
         n(report.uploaded.len()),
         n(report.downloaded.len()),
         n(report.merged.len()),
         n(report.conflicts.len()),
+        n(report.moved.len()),
+        n(report.deleted.len()),
         n(report.trashed.len())
     );
+    for (from, to) in &report.moved {
+        println!("名前の変更: {from} → {to}");
+    }
+    for path in &report.deleted {
+        println!("削除: {path}");
+    }
     for (note, copy, recovered) in &report.conflicts {
-        println!("食い違い: {note}\n  手元の編集（印付き）: {copy}\n  手元の元の本文: {}", recovered.display());
+        println!("食い違い: {note}\n  手元の版（写し）: {copy}\n  手元の元の本文: {}", recovered.display());
+    }
+    for n in &report.notices {
+        println!("お知らせ: {}（{}）", n.path, n.reason);
     }
     for h in &report.held {
         println!("保留: {}（{}）", h.path, h.reason);
@@ -254,7 +341,7 @@ fn print_report(report: &Report) {
 }
 
 fn once() -> Result<()> {
-    let config = config::load()?.ok_or("まだ同期フォルダがありません。rootlore sync init <フォルダ> で始めてください")?;
+    let config = config::load()?.ok_or(NOT_STARTED)?;
     let dir = open_dir(&config)?;
     let _lock = Lock::take(dir.lock_path(), Duration::from_secs(10))?;
     if let Err(e) = config::check_folder(&config) {
@@ -264,7 +351,7 @@ fn once() -> Result<()> {
         dir.save(&state)?;
         return Err(e);
     }
-    let mut ctx = Ctx { api: Api::new()?, repo: config.repo(), folder: config.path.clone(), dir };
+    let mut ctx = context(&config, dir)?;
     let report = cycle(&mut ctx)?;
     print_report(&report);
     let state = ctx.dir.load()?;
@@ -274,9 +361,86 @@ fn once() -> Result<()> {
     Ok(())
 }
 
-/// 未解消の食い違い（ノート、写し）
+/// 止めている手元の削除を、送る（confirm-deletes）か、取り消して GitHub の版を手元に戻す（restore）
+fn settle_paused(confirm: bool) -> Result<()> {
+    let config = config::load()?.ok_or(NOT_STARTED)?;
+    let dir = open_dir(&config)?;
+    let _lock = Lock::take(dir.lock_path(), Duration::from_secs(10))?;
+    config::check_folder(&config)?;
+    let Some(paused) = dir.load()?.paused_deletes else {
+        println!("止めている削除はありません。");
+        return Ok(());
+    };
+    println!("{}: {} 件", if confirm { "GitHub からも消します" } else { "手元に戻します" }, paused.len());
+    let decision = if confirm { Decision::Confirm(paused) } else { Decision::Restore(paused) };
+    let mut ctx = context(&config, dir)?;
+    let report = cycle_with(&mut ctx, &decision)?;
+    print_report(&report);
+    Ok(())
+}
+
+/// rootlore sync config [--obsidian on|off] [--allow-public]
+fn configure(args: &[&str]) -> Result<()> {
+    let mut config = config::load()?.ok_or(NOT_STARTED)?;
+    let mut obsidian = None;
+    let mut allow_public = false;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match *word {
+            "--obsidian" => {
+                obsidian = Some(match words.next().copied() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err("--obsidian には on か off を付けてください".into()),
+                })
+            }
+            "--allow-public" => allow_public = true,
+            other => return Err(format!("知らないオプションです: {other}（{USAGE}）")),
+        }
+    }
+    let Some(on) = obsidian else {
+        if allow_public {
+            return Err("--allow-public は --obsidian on と一緒に付けてください".into());
+        }
+        println!(".obsidian/ の同期: {}", describe(&config));
+        return Ok(());
+    };
+    if !on && allow_public {
+        return Err("--allow-public は --obsidian on と一緒に付けてください".into());
+    }
+    let dir = open_dir(&config)?;
+    let _lock = Lock::take(dir.lock_path(), Duration::from_secs(10))?;
+    if on {
+        let mut api = Api::new()?;
+        let private = remote::is_private(&mut api, &config.repo())?;
+        if !private && !allow_public {
+            return Err(PUBLIC_REFUSED.into());
+        }
+        if !private {
+            eprintln!("注意: Public のリポジトリです。.obsidian/ の設定は誰でも読めるようになります。plugins/*/data.json は送りません。");
+        }
+    }
+    config.obsidian = on;
+    config.allow_public = on && allow_public;
+    config::save(&config)?;
+    println!(".obsidian/ の同期: {}", describe(&config));
+    if on {
+        println!("同期するもの: .obsidian/ の設定（*.json）、snippets/*.css、themes/<名前>/、plugins/<id>/ の manifest.json・main.js・styles.css・data.json（data.json は非公開のときだけ）。workspace*.json とキャッシュは送りません。");
+    }
+    Ok(())
+}
+
+fn describe(config: &SyncConfig) -> &'static str {
+    match (config.obsidian, config.allow_public) {
+        (false, _) => "off",
+        (true, false) => "on（非公開のリポジトリのときだけ）",
+        (true, true) => "on（Public でも続ける。plugins/*/data.json は Public のあいだ送らない）",
+    }
+}
+
+/// 未解消の食い違い（ファイル、写し）
 fn open_conflicts(state: &SyncState) -> Vec<(String, String)> {
-    state.files.keys().filter_map(|p| Some((conflict_original(p)?, p.clone()))).collect()
+    state.files.keys().filter_map(|p| Some((copy_original(p)?, p.clone()))).collect()
 }
 
 fn status(json_out: bool) -> Result<()> {
@@ -291,6 +455,7 @@ fn status(json_out: bool) -> Result<()> {
     let state = open_dir(&config)?.load()?;
     let conflicts = open_conflicts(&state);
     let folder_ok = config::check_folder(&config).is_ok();
+    let paused: Vec<&String> = state.paused_deletes.iter().flatten().collect();
     if json_out {
         println!(
             "{}",
@@ -299,18 +464,23 @@ fn status(json_out: bool) -> Result<()> {
                 "folder": config.path,
                 "folderOk": folder_ok,
                 "repo": { "owner": config.owner, "repo": config.repo, "branch": config.branch },
+                "obsidian": config.obsidian,
+                "allowPublic": config.allow_public,
                 "files": state.files.len(),
                 "lastRunAt": state.last_run_at,
                 "lastOkAt": state.last_ok_at,
                 "lastError": state.last_error,
                 "conflicts": conflicts.iter().map(|(n, c)| json!({ "note": n, "copy": c })).collect::<Vec<_>>(),
+                "pausedDeletes": paused,
                 "held": state.held,
+                "notices": state.notices,
             })
         );
     } else {
         println!("同期フォルダ: {}{}", config.path.display(), if folder_ok { "" } else { "（見つからないか、目印がありません）" });
         println!("リポジトリ: {}/{}（{}）", config.owner, config.repo, config.branch);
-        println!("ノート: {} 件", state.files.len());
+        println!(".obsidian/ の同期: {}", describe(&config));
+        println!("ファイル: {} 件", state.files.len());
         match state.last_ok_at {
             Some(t) => println!("最後にそろえた: {} 秒前", now_secs().saturating_sub(t)),
             None => println!("最後にそろえた: まだ"),
@@ -318,10 +488,19 @@ fn status(json_out: bool) -> Result<()> {
         if let Some(e) = &state.last_error {
             println!("最後のエラー: {e}");
         }
-        for (note, copy) in &conflicts {
-            println!("食い違い: {note}（{copy} を読んで元のノートを直し、写しは GitHub 側で消す。手元での削除を送るのは次の版から）");
+        if !paused.is_empty() {
+            println!("止めている削除: {} 件（rootlore sync confirm-deletes で GitHub からも消す / rootlore sync restore で手元に戻す）", paused.len());
+            for p in paused.iter().take(50) {
+                println!("  {p}");
+            }
         }
-        for h in &state.held {
+        for (note, copy) in &conflicts {
+            println!("食い違い: {note}（{copy} を読んで元のファイルを直し、写しを消す）");
+        }
+        for n in &state.notices {
+            println!("お知らせ: {}（{}）", n.path, n.reason);
+        }
+        for h in state.held.iter().filter(|h| !state.paused_deletes.as_ref().is_some_and(|p| p.contains(&h.path))) {
             println!("保留: {}（{}）", h.path, h.reason);
         }
     }
@@ -330,4 +509,3 @@ fn status(json_out: bool) -> Result<()> {
     }
     Ok(())
 }
-

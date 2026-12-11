@@ -908,10 +908,6 @@ fn stdin_text() -> Result<String> {
     String::from_utf8(buf).map_err(|_| "本文が UTF-8 ではありません".into())
 }
 
-fn b64(text: &str) -> String {
-    base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
-}
-
 /// 送ったが、書けたかどうかの返事を受け取れなかった（send の Err の先頭に付く）
 const SENT_UNKNOWN: &str = "書き込みの返事を受け取れませんでした";
 
@@ -946,12 +942,30 @@ fn send_to(api: &mut Api, files: &[(&str, &str, Option<&str>)], deletions: &[(&s
             return Err(format!("大きすぎて送れません（1MB まで）: {path}"));
         }
     }
+    let files: Vec<(&str, &[u8], Option<&str>)> = files.iter().map(|(p, t, b)| (*p, t.as_bytes(), *b)).collect();
+    send_raw(api, &files, deletions, message, expected, false)
+}
+
+/// 送る本体。本文はバイト列（同期フォルダの添付も送る）。obsidian_config は同期フォルダが .obsidian/ を同期するときだけ付ける
+/// （付けないときの要求は前と同じ）。大きさは呼ぶ側が確かめる
+fn send_raw(
+    api: &mut Api,
+    files: &[(&str, &[u8], Option<&str>)],
+    deletions: &[(&str, &str)],
+    message: Option<&str>,
+    expected: Option<&str>,
+    obsidian_config: bool,
+) -> Result<Sent> {
+    let encode = |data: &[u8]| base64::engine::general_purpose::STANDARD.encode(data);
     let mut body = json!({
-        "files": files.iter().map(|(p, t, b)| json!({ "path": p, "content": b64(t), "baseSha": b })).collect::<Vec<_>>(),
+        "files": files.iter().map(|(p, d, b)| json!({ "path": p, "content": encode(d), "baseSha": b })).collect::<Vec<_>>(),
         "deletions": deletions.iter().map(|(p, b)| json!({ "path": p, "baseSha": b })).collect::<Vec<_>>(),
     });
     if let Some(m) = message {
         body["message"] = json!(m);
+    }
+    if obsidian_config {
+        body["obsidianConfig"] = json!(true);
     }
     let headers: Vec<(&str, &str)> = expected.map(|r| vec![("X-Rootlore-Repo", r)]).unwrap_or_default();
     let resp = api.call_allowing("POST", "/api/gh/commit", &headers, Some(&body.to_string()), Some(409)).map_err(|e| {
@@ -1198,14 +1212,19 @@ fn join_append(current: &str, addition: &str) -> String {
 
 /// GitHub に残せない本文を、この PC に残す。名前に乱数を付け、すでにあるファイルは置き換えない
 fn keep_locally(path: &str, text: &str, now: u64) -> Result<PathBuf> {
-    keep_in(&private_dir(cache_root()?.join("recovered"))?, path, text, now)
+    keep_in(&private_dir(cache_root()?.join("recovered"))?, path, text.as_bytes(), now)
 }
 
-/// keep_locally の本体。dir に「ノート名.日時-乱数.md」として残す
-fn keep_in(dir: &Path, path: &str, text: &str, now: u64) -> Result<PathBuf> {
-    let name = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".md");
+/// keep_locally の本体。dir に「ノート名.日時-乱数.md」として残す（同期フォルダの添付は、もとの拡張子のまま）
+fn keep_in(dir: &Path, path: &str, data: &[u8], now: u64) -> Result<PathBuf> {
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    let (name, extension) = match file_name.rsplit_once('.') {
+        _ if file_name.ends_with(".md") => (file_name.trim_end_matches(".md"), "md"),
+        Some((stem, extension)) if !stem.is_empty() => (stem, extension),
+        _ => (file_name, "md"),
+    };
     for _ in 0..5 {
-        let file = dir.join(format!("{name}.{}-{}.md", stamp(now), random_hex(4)));
+        let file = dir.join(format!("{name}.{}-{}.{extension}", stamp(now), random_hex(4)));
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -1215,7 +1234,7 @@ fn keep_in(dir: &Path, path: &str, text: &str, now: u64) -> Result<PathBuf> {
         }
         match opts.open(&file) {
             Ok(mut f) => {
-                std::io::Write::write_all(&mut f, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+                std::io::Write::write_all(&mut f, data).map_err(|e| format!("{}: {e}", file.display()))?;
                 return Ok(file);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1437,10 +1456,15 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   rootlore path                  写しの場所（rg などで直接探すとき。読むだけにすること）
   rootlore update                配布中の新しい版に入れ替える（アプリに入っている rootlore はアプリの更新で新しくなる）
 
-同期フォルダ（Obsidian などで開くフォルダを GitHub とそろえる。写しとは別のフォルダ）:
+同期フォルダ（Obsidian などで開くフォルダを GitHub とそろえる。写しとは別のフォルダ。ノート・.canvas・画像と PDF を扱う）:
   rootlore sync init <フォルダ> [--dry-run] [--force]  同期を始める。--dry-run は一致・手元のみ・GitHub のみ・食い違いを見せるだけ
-  rootlore sync once             1回そろえる（手元の変更を送り、GitHub の変更を取り込む。同じ所の食い違いは .conflicted-日時.md に残し、終了コード 3）
+  rootlore sync once             1回そろえる（手元の変更・削除・名前の変更を送り、GitHub の変更を取り込む。同じ所の食い違いは
+                                 .conflicted-日時 の写しに残し、終了コード 3。画像や PDF は両方の版を残す）
   rootlore sync status [--json]  同期の状態（未解消の食い違いがあれば終了コード 3）
+  rootlore sync config --obsidian on|off [--allow-public]  .obsidian/ の設定（許可したものだけ）も同期する。既定は off。
+                                 Public のリポジトリでは断る（--allow-public でも plugins/*/data.json は送らない）
+  rootlore sync confirm-deletes  一度に多く消えたので止めた削除（20 件超か 10% 超）を、GitHub からも消す
+  rootlore sync restore          止めた削除を取り消し、GitHub の版を手元に戻す
 
 書く（本文は標準入力で渡す）:
   rootlore write <場所> --base <版>  ノートを丸ごと書く。版は read --json の sha（まだないノートは --base new か省く）
