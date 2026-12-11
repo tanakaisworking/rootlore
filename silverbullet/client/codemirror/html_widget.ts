@@ -68,6 +68,7 @@ class HtmlWidget extends WidgetType {
         shortWikiLinks: this.client.config.get("shortWikiLinks", true),
         translateUrls: buildTranslateUrls(this.client),
         resolveTransclusion,
+        knownFiles: this.client.clientSystem.allKnownFiles,
       });
       setTimeout(() => {
         attachWidgetEventHandlers(dom, this.client, this.sourceText);

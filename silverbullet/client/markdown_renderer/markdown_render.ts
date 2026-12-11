@@ -3,6 +3,7 @@ import {
   encodeRef,
   parseToRef,
 } from "@silverbulletmd/silverbullet/lib/ref";
+import type { PathIndex } from "@silverbulletmd/silverbullet/lib/resolve_path";
 import { extractHashtag } from "@silverbulletmd/silverbullet/lib/tags";
 import {
   parseTransclusion,
@@ -26,6 +27,10 @@ import { Fragment, RawHtml, renderHtml, type Tag } from "./html_render.ts";
 import { CustomSyntaxRenderedHtmlType, createMediaElement } from "./inline.ts";
 import { justifiedTableRender } from "./justified_tables.ts";
 import { sanitizeTag } from "./sanitize_html.ts";
+import {
+  inlineCodeLinkTarget,
+  notePathAttribute,
+} from "./vault_web_link_target.ts";
 
 export type MarkdownRenderOptions = {
   failOnUnknown?: true;
@@ -38,6 +43,9 @@ export type MarkdownRenderOptions = {
   // Resolve a wiki-link transclusion's target the way wiki links resolve
   // (see buildResolveTransclusion)
   resolveTransclusion?: (t: Transclusion) => void;
+  // The space's files: inline code naming one of them exactly links to it
+  // (see vault_web_link_target.ts)
+  knownFiles?: PathIndex;
   expand?: true;
 };
 
@@ -274,14 +282,47 @@ function render(t: ParseTree, options: MarkdownRenderOptions = {}): Tag | null {
         name: "del",
         body: cleanTags(mapRender(t.children!)),
       };
-    case "InlineCode":
-      return {
+    case "InlineCode": {
+      const code: Tag = {
         name: "code",
         attrs: {
           class: "sb-code",
         },
         body: cleanTags(mapRender(t.children!)),
       };
+      // Code inside [title](url) belongs to that link (as in the editor).
+      const insideLink =
+        t.parent?.type === "Link" || t.parent?.type === "Image";
+      const target = insideLink
+        ? null
+        : inlineCodeLinkTarget(
+            t
+              .children!.filter((c) => c.type !== "CodeMark")
+              .map(renderToText)
+              .join(""),
+            options.knownFiles,
+          );
+      if (target?.kind === "url") {
+        return {
+          name: "a",
+          attrs: { href: target.url, target: "_blank" },
+          body: [code],
+        };
+      }
+      if (target?.kind === "path") {
+        // Not data-ref: the data-ref pass below rewrites the
+        // body as page text, which would drop the code element.
+        return {
+          name: "a",
+          attrs: {
+            href: `/${encodePageURI(encodeRef({ path: target.path }))}`,
+            [notePathAttribute]: target.path,
+          },
+          body: [code],
+        };
+      }
+      return code;
+    }
     case "BulletList":
       return {
         name: "ul",
