@@ -44,6 +44,10 @@ import {
   vaultWebPageText,
 } from "./components/vault_web_dialogs.tsx";
 import {
+  signInNeededFor,
+  signInToOpenTitle,
+} from "./components/vault_web_sign_in_view.tsx";
+import {
   type ActiveDocumentEditor,
   IFrameDocumentEditor,
 } from "./document_editor.ts";
@@ -678,6 +682,17 @@ export class ContentManager {
         doc.text = folderPage;
         doc.meta.perm = "ro";
         this.vaultWebFolderShown = pageName;
+      } else if (
+        results.length === 0 &&
+        this.client.bootConfig.readOnly &&
+        signInNeededFor(this.client, pageName)
+      ) {
+        // vault-web: ログインしていない（セッションが切れた）ときは、見本のノートとアプリのページしか無い。
+        // 「見つかりません」ではなく、ログインすれば開けることを出す（画面は components/vault_web_sign_in_view.tsx）。
+        // 同期しても見つからないので頼まない。起動直後の開き直し（client.ts）のため missingPageShown は付ける
+        doc.text = `# ${signInToOpenTitle()}\n`;
+        doc.meta.perm = "ro";
+        this.missingPageShown = pageName;
       } else if (results.length === 0 && this.client.bootConfig.readOnly) {
         // vault-web: 日本語にする。起動直後はホームなどの virtual page がまだ定義されていないので、
         // スクリプトを読み終えたら開き直す（client.ts の maybeDispatchWidgetsReady）

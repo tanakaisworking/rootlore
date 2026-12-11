@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { githubApiFetch } from "./vault_web_fetch.ts";
+import { githubApiFetch, loginUrl } from "./vault_web_fetch.ts";
 
 const api = "https://app.example/api/gh";
 
@@ -53,4 +53,50 @@ test("writes carry the repository this page has open, so another tab's switch ca
   await githubApiFetch(api, "/move", { method: "POST" });
   await githubApiFetch(api, "/repos/me/notes/commits");
   expect(seen).toEqual(["me/notes", "me/notes", null]);
+});
+
+test("the login URL carries the open note so sign-in can come back to it", () => {
+  expect(loginUrl("https://app.example/v/Projects/sample-note")).toBe("/.auth?return=%2Fv%2FProjects%2Fsample-note");
+  expect(loginUrl("https://app.example/v/%E3%83%95%E3%82%A9%E3%83%AB%E3%83%80/%E3%83%A1%E3%83%A2#top")).toBe(
+    "/.auth?return=" + encodeURIComponent("/v/%E3%83%95%E3%82%A9%E3%83%AB%E3%83%80/%E3%83%A1%E3%83%A2#top"),
+  );
+  // ホームや /v/ の外、読めない URL は、ただのログイン
+  expect(loginUrl("https://app.example/v/")).toBe("/.auth");
+  expect(loginUrl("https://app.example/other")).toBe("/.auth");
+  expect(loginUrl(undefined)).toBe("/.auth");
+  expect(loginUrl("not a url")).toBe("/.auth");
+});
+
+test("an ended session sends the page to sign-in with the open note as the place to come back to", async () => {
+  const assign = vi.fn();
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("location", { href: "https://app.example/v/Projects/sample-note", assign });
+  stubServer("login");
+  await githubApiFetch(api, "/x");
+  expect(assign).toHaveBeenCalledWith("/.auth?return=%2Fv%2FProjects%2Fsample-note");
+});
+
+test("from the Service Worker, each open page is sent to sign-in with its own note", async () => {
+  const a = vi.fn();
+  const b = vi.fn();
+  vi.stubGlobal("clients", {
+    matchAll: async () => [
+      { url: "https://app.example/v/Projects/sample-note", navigate: a },
+      { url: "https://app.example/v/", navigate: b },
+    ],
+  });
+  stubServer("login");
+  await githubApiFetch(api, "/x");
+  await vi.waitFor(() => expect(b).toHaveBeenCalled());
+  expect(a).toHaveBeenCalledWith("/.auth?return=%2Fv%2FProjects%2Fsample-note");
+  expect(b).toHaveBeenCalledWith("/.auth");
+});
+
+test("saving an edit does not leave the page for sign-in", async () => {
+  const assign = vi.fn();
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("location", { href: "https://app.example/v/Projects/sample-note", assign });
+  stubServer("login");
+  await githubApiFetch(api, "/commit", {}, { redirectToLogin: false });
+  expect(assign).not.toHaveBeenCalled();
 });

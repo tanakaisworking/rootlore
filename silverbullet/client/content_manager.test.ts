@@ -1118,6 +1118,37 @@ test("only text read from a file gets its page name for ${...} rendering", async
 });
 
 describe("ContentManager read-only missing pages", () => {
+  // vault-web: ログインしていない（セッションが切れた）ときに AI が返したノートの URL を開くと、
+  // 「見つかりません」ではなくログインの案内。同期は頼まない（ログインしないと届かない）
+  test("signed out, a note that isn't here asks to sign in instead of saying it doesn't exist", async () => {
+    const client = makeClientStub({
+      initialDoc: "",
+      readPage: async () => {
+        throw notFoundError;
+      },
+    });
+    client.bootConfig.readOnly = true;
+    Object.assign(client.bootConfig, { connected: false });
+    Object.assign(client, { getIndexRef: () => ({ path: "ホーム.md" }) });
+    const cm = new ContentManager(client as unknown as Client);
+    await cm.loadPage({ path: "Projects/sample-note.md" }, false);
+    const text = client.editorView.state.sliceDoc();
+    expect(text).not.toContain("ページが見つかりません");
+    expect(text).toMatch(/ログインが必要です|Sign in required/);
+    expect(cm.missingPageShown).toBe("Projects/sample-note");
+    expect(client.postServiceWorkerMessage).not.toHaveBeenCalled();
+
+    // ホームは起動直後にまだ作れていないだけ。これまでどおり「見つかりません」を出して、あとで開き直す
+    await cm.loadPage({ path: "ホーム.md" }, false);
+    expect(client.editorView.state.sliceDoc()).toContain("# ページが見つかりません");
+
+    // 見本のノートのように中身があれば、ふつうに開く
+    client.space.readPage = async () => ({ text: "# Demo", meta: pageMeta("") });
+    await cm.loadPage({ path: "はじめに.md" }, false);
+    expect(client.editorView.state.sliceDoc()).toBe("# Demo");
+    expect(cm.missingPageShown).toBeUndefined();
+  });
+
   test("shows a read-only error linking home, and can then open an existing page", async () => {
     const writePage = vi.fn();
     const client = makeClientStub({

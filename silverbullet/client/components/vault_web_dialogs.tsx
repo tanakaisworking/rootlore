@@ -39,6 +39,7 @@ import { githubApiFetch } from "../vault_web_fetch.ts";
 import { clearLastSync, readLastSync, subscribeLastSync } from "../vault_web_last_sync.ts";
 import { clearAllDrafts } from "../vault_web_save.ts";
 import { errorReportsEnabled, saveErrorReportsSetting } from "../vault_web_error_reports.ts";
+import { showSignInToOpen, SignInToOpenView } from "./vault_web_sign_in_view.tsx";
 import {
   accentPresets,
   clearAccent,
@@ -900,6 +901,10 @@ export function VaultWebPageView({ client, path }: { client: Client; path?: stri
     client.contentManager?.vaultWebHomeShown === path.replace(/\.md$/, "")
   ) {
     return <HomeView client={client} />;
+  }
+  // ログインしていないときに開いたノート。「見つかりません」の代わりにログインを案内する
+  if (showSignInToOpen(client, path)) {
+    return <SignInToOpenView href={globalThis.location?.href} />;
   }
   return null;
 }

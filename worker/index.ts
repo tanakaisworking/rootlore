@@ -175,8 +175,9 @@ app.get(`${APP_PREFIX}/admin`, async (c) => {
 // 根は LP（別の Worker）が持つ。ここに来たのは、アプリの場所を直接開いたときだけ
 app.get("/", (c) => c.redirect(`${APP_PREFIX}/`));
 
-// /v の下からログインを開いても、根の画面に渡す（Cookie の場所と GitHub App の戻り先が根のため）
-app.all(`${APP_PREFIX}/.auth`, (c) => c.redirect("/.auth"));
+// /v の下からログインを開いても、根の画面に渡す（Cookie の場所と GitHub App の戻り先が根のため）。
+// ?return=（ログインのあとに開くノート）も一緒に渡す。中身は /.auth が確かめる
+app.all(`${APP_PREFIX}/.auth`, (c) => c.redirect(`/.auth${new URL(c.req.url).search}`));
 app.all(`${APP_PREFIX}/.auth/*`, (c) => {
   const url = new URL(c.req.url);
   return c.redirect(`/.auth${url.pathname.slice(`${APP_PREFIX}/.auth`.length)}${url.search}`);

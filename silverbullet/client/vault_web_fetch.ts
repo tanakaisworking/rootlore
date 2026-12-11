@@ -27,18 +27,33 @@ function withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** セッションが切れた。開いている画面をログイン画面へ移す */
+/**
+ * ログイン画面の URL。ノート（/v/ の下）を開いていれば、ログインのあとにそこへ戻るよう ?return= に添える。
+ * 戻し先として使ってよいかは Worker が確かめる（worker/return_to.ts）。ここでは場所を渡すだけ
+ */
+export function loginUrl(href: string | undefined): string {
+  let url: URL;
+  try {
+    url = new URL(href ?? "");
+  } catch {
+    return "/.auth";
+  }
+  if (!url.pathname.startsWith("/v/") || url.pathname === "/v/") return "/.auth";
+  return `/.auth?return=${encodeURIComponent(url.pathname + url.hash)}`;
+}
+
+/** セッションが切れた。開いている画面をログイン画面へ移す。ログインのあとは、開いていたノートに戻る */
 function goToLogin() {
   const self = globalThis as any;
   if (typeof self.window !== "undefined") {
-    self.location.assign("/.auth");
+    self.location.assign(loginUrl(self.location.href));
     return;
   }
   // Service Worker から: 管理している画面をすべて移す
   self.clients
     ?.matchAll({ type: "window" })
     .then((clients: any[]) => {
-      for (const client of clients) client.navigate?.("/.auth");
+      for (const client of clients) client.navigate?.(loginUrl(client.url));
     })
     .catch(() => undefined);
 }
