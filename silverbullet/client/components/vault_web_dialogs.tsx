@@ -35,7 +35,7 @@ import { FeedbackView, isDesktopApp } from "./vault_web_feedback_view.tsx";
 import { McpSection } from "./vault_web_mcp_section.tsx";
 import { ReleaseNotesView } from "./vault_web_release_notes_view.tsx";
 import { PageFrame as CommonPageFrame } from "./vault_web_page_frame.tsx";
-import { githubApiFetch } from "../vault_web_fetch.ts";
+import { githubApiFetch, loginUrl } from "../vault_web_fetch.ts";
 import { clearLastSync, readLastSync, subscribeLastSync } from "../vault_web_last_sync.ts";
 import { clearAllDrafts } from "../vault_web_save.ts";
 import { errorReportsEnabled, saveErrorReportsSetting } from "../vault_web_error_reports.ts";
@@ -564,6 +564,39 @@ type RepoInfo = {
   pushed_at: string | null;
 };
 
+/**
+ * リポジトリの情報の読み込み結果。401 はトークンの更新を試したあとも通らなかった（ログインが切れている）ので "signedOut"。
+ * ほかの失敗（5xx、通信の失敗）は一時的なものとして null
+ */
+export type RepoDetails = RepoInfo | "signedOut" | null;
+
+export async function readRepoDetails(res: Response): Promise<RepoDetails> {
+  if (res.ok) return (await res.json()) as RepoInfo;
+  return res.status === 401 ? "signedOut" : null;
+}
+
+/**
+ * ログインが切れて同期できないときの案内。/.auth/me は長く続くセッションだけで通るので、
+ * アカウント名が出ていても GitHub には繋がらないことがある。ログインし直すボタンを出す（ログインのあとはこのページに戻る）
+ */
+export function SignedOutNotice({ href }: { href: string | undefined }) {
+  return (
+    <>
+      <p className="vw-connect-error" role="alert">
+        {t(
+          "ログインの有効期限が切れたため、GitHubと同期できません。ログインし直すと、同期を再開します。",
+          "Your sign-in has expired, so your notes can't sync with GitHub. Sign in again to resume syncing.",
+        )}
+      </p>
+      <p className="vw-card-note">
+        <a className="vw-home-connect" href={loginUrl(href, "/.auth/login")}>
+          {t("ログインし直す", "Sign in again")}
+        </a>
+      </p>
+    </>
+  );
+}
+
 const updatedFormat = new Intl.DateTimeFormat(t("ja-JP", "en-US"), {
   year: "numeric",
   month: "short",
@@ -721,7 +754,9 @@ function ConnectSection() {
 function AccountPage({ client }: { client: Client }) {
   const [login, setLogin] = useState<Login>({ status: "loading" });
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [repoInfo, setRepoInfo] = useState<RepoInfo | null | undefined>(undefined);
+  const [repoDetails, setRepoDetails] = useState<RepoDetails | undefined>(undefined);
+  const signedOut = repoDetails === "signedOut";
+  const repoInfo = repoDetails === "signedOut" ? undefined : repoDetails;
   const [lastSync, setLastSync] = useState(readLastSync());
   const repo = client.bootConfig.githubRepo;
   // 開いている間に「最新の状態に更新」が終わったら、すぐ書き換える
@@ -735,9 +770,9 @@ function AccountPage({ client }: { client: Client }) {
         apiBase,
         `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}`,
       )
-        .then(async (res) => (res.ok ? ((await res.json()) as RepoInfo) : null))
+        .then(readRepoDetails)
         .catch(() => null)
-        .then(setRepoInfo);
+        .then(setRepoDetails);
     }
   }, []);
   const loginName = login.status === "ok" ? login.login : undefined;
@@ -779,10 +814,14 @@ function AccountPage({ client }: { client: Client }) {
             </span>
           </a>
         )}
-        <p className="vw-account-sub vw-card-note">
-          <Github size={13} aria-hidden="true" />
-          {t("GitHubアカウントでログインしています", "Signed in with your GitHub account")}
-        </p>
+        {signedOut ? (
+          <SignedOutNotice href={location.href} />
+        ) : (
+          <p className="vw-account-sub vw-card-note">
+            <Github size={13} aria-hidden="true" />
+            {t("GitHubアカウントでログインしています", "Signed in with your GitHub account")}
+          </p>
+        )}
       </Section>
       {repo && (
         <Section title={t("接続中のリポジトリ", "Connected repository")}>

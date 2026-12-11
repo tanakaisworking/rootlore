@@ -23,7 +23,7 @@ The maintainers keep a more detailed line-by-line ledger outside the repository.
 - `client/vault_web_last_sync.ts` and its test: last successful GitHub read for this browser (`vw-last-sync`), shown on the Account page.
 - `client/components/vault_web_sidebar_rail.tsx`: the 44px rail shown when the sidebar is collapsed on desktop, plus a matching spacer for the top bar. It holds the open-sidebar button, the buttons moved out of the top bar, and Settings/Account at the bottom. Hidden on phones (600px and below).
 - `client/components/vault_web_sidebar_actions.tsx` and its test: places the former top-bar actions in the sidebar and rail. Renames the search icon to a magnifier.
-- `client/components/vault_web_dialogs.tsx` and its test: Settings (theme, font size, local data deletion, version) and Account (GitHub login, connected repository, sign-out) as normal pages under `Library/Std/Rootlore/`. The note body is hidden with CSS while the page view is shown. Adds the feedback link to GitHub Issues.
+- `client/components/vault_web_dialogs.tsx` and its test: Settings (theme, font size, local data deletion, version) and Account (GitHub login, connected repository, sign-out) as normal pages under `Library/Std/Rootlore/`. The note body is hidden with CSS while the page view is shown. Adds the feedback link to GitHub Issues. When the repository request is still 401 after a refresh, Account says the sign-in has expired and offers "Sign in again" (`/.auth/login?return=...`).
 - `client/vault_web_i18n.ts` and its test: UI language (Japanese/English), persisted in `vw-language`. The language is resolved once at load; changing it reloads the page. Copy is written as `t(Japanese, English)`. The choice is also exposed through the `vw-lang` cookie, the `vwLanguage` clientStore value, and `js.window.vaultWebLanguage` for bundled Lua.
 - `client/components/vault_web_sidebar_backdrop.tsx`: the tap target behind the left sidebar's mobile drawer; see the `editor_ui.tsx` entry under Upstream edits.
 
@@ -31,7 +31,7 @@ The maintainers keep a more detailed line-by-line ledger outside the repository.
 
 - `client/vault_web_trust.ts`: `isTrustedLuaSource`, which allows Lua only from the bundled `Library/Std/`. Excludes `Infrastructure/Page Templates` and `Slash Templates`, which evaluate vault notes. Also provides `luaDirectivePageName`.
 - `client/vault_web_trust.test.ts`: verifies that `${...}` in notes is not executed.
-- `client/vault_web_fetch.ts` and its test: calls `/api/gh`, refreshes an expired token through `/.auth/refresh` once, serializes refreshes across tabs and the Service Worker with Web Locks, and redirects to sign-in when the session is gone.
+- `client/vault_web_fetch.ts` and its test: calls `/api/gh`, refreshes an expired token through the root `/.auth/refresh` once (also when the API is under `/v/`), serializes refreshes across tabs and the Service Worker with Web Locks, and redirects to sign-in when the session is gone. A refresh that does not return 204 is not retried and leaves the 401 for the caller.
 - `client/markdown_renderer/sanitize_html.ts` and its test: strips `<style>`, `<link>`, and `<meta>` from note HTML so a note cannot restyle the whole app.
 - `client/service_worker/byte_range.ts` and its test: adds a `sandbox` CSP to `text/html` responses from `/.fs`, so vault HTML cannot run scripts on our origin.
 

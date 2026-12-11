@@ -706,6 +706,53 @@ test("opening sign-in under /v/ keeps the note to come back to", async () => {
   expect(res.headers.get("Location")).toBe("/.auth?return=%2Fv%2FProjects%2Fsample-note");
 });
 
+/** ブラウザの fetch と同じ決まりで転送をたどる（301・302・303 の POST は GET に変わる。307・308 はそのまま） */
+async function follow(url: string, init: RequestInit, e: Env) {
+  let res = await app.request(url, init, e);
+  for (let hops = 0; hops < 5 && [301, 302, 303, 307, 308].includes(res.status); hops++) {
+    url = new URL(res.headers.get("Location")!, url).href;
+    if (res.status !== 307 && res.status !== 308) init = { ...init, method: "GET", body: undefined };
+    res = await app.request(url, init, e);
+  }
+  return res;
+}
+
+test("POST /v/.auth/refresh stays a POST and refreshes the token (older pages still call it)", async () => {
+  const { e } = await desktopEnv();
+  const cookie = await cookieFor("me", { owner: "me", repo: "notes", branch: "main" });
+  stubGitHub();
+  try {
+    const res = await follow("https://app.example/v/.auth/refresh", { method: "POST", headers: { Cookie: cookie } }, e);
+    expect(res.status).toBe(204);
+    const session = await sessionOf(res);
+    expect(session?.accessToken).toBe("new-at");
+    expect(session?.repo).toEqual({ owner: "me", repo: "notes", branch: "main" });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("POST /v/.auth/refresh with a revoked refresh token asks to sign in again and clears the session", async () => {
+  const { e } = await desktopEnv();
+  const cookie = await cookieFor("me", { owner: "me", repo: "notes", branch: "main" });
+  vi.stubGlobal("fetch", async () => Response.json({ error: "bad_refresh_token" }));
+  try {
+    const res = await follow("https://app.example/v/.auth/refresh", { method: "POST", headers: { Cookie: cookie } }, e);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "login" });
+    expect(res.headers.get("Set-Cookie")).toMatch(/^vw_session=;/);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("GET under /v/.auth still lands on the same sign-in pages with the query", async () => {
+  const { e } = await desktopEnv();
+  const res = await app.request("https://app.example/v/.auth/login?return=%2Fv%2FProjects%2Fsample-note", {}, e);
+  expect(res.status).toBe(307);
+  expect(res.headers.get("Location")).toBe("/.auth/login?return=%2Fv%2FProjects%2Fsample-note");
+});
+
 test("the CLI and app sign-in drop the browser's remembered note and still end where they started", async () => {
   const { e } = await desktopEnv();
   const remembered = "vw_return=%2Fv%2FProjects%2Fsample-note";

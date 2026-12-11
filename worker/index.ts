@@ -177,10 +177,12 @@ app.get("/", (c) => c.redirect(`${APP_PREFIX}/`));
 
 // /v の下からログインを開いても、根の画面に渡す（Cookie の場所と GitHub App の戻り先が根のため）。
 // ?return=（ログインのあとに開くノート）も一緒に渡す。中身は /.auth が確かめる
-app.all(`${APP_PREFIX}/.auth`, (c) => c.redirect(`/.auth${new URL(c.req.url).search}`));
+// 307 で渡す。302 だとブラウザは POST を GET に変えるので、古い画面が送る POST /v/.auth/refresh が
+// 更新に届かず、トークンが切れたまま同期が止まる
+app.all(`${APP_PREFIX}/.auth`, (c) => c.redirect(`/.auth${new URL(c.req.url).search}`, 307));
 app.all(`${APP_PREFIX}/.auth/*`, (c) => {
   const url = new URL(c.req.url);
-  return c.redirect(`/.auth${url.pathname.slice(`${APP_PREFIX}/.auth`.length)}${url.search}`);
+  return c.redirect(`/.auth${url.pathname.slice(`${APP_PREFIX}/.auth`.length)}${url.search}`, 307);
 });
 
 // 画面のファイルは /v/ の下にだけ置く

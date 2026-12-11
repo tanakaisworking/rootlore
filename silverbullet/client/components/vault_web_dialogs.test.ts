@@ -5,11 +5,13 @@ import type { Client } from "../client.ts";
 import type { CommandHook } from "../plugos/hooks/command.ts";
 import type { Command } from "../types/command.ts";
 import {
+  SignedOutNotice,
   SidebarFooterButtons,
   applyFontSize,
   fetchLogin,
   readColorScheme,
   readFontSize,
+  readRepoDetails,
   registerVaultWebDialogCommands,
   vaultWebPageFor,
   vaultWebPageText,
@@ -52,6 +54,22 @@ test("ログイン名は /.auth/me から読む。読めなければ error", asy
     throw new TypeError("Failed to fetch");
   };
   expect(await fetchLogin(offline as typeof fetch)).toEqual({ status: "error" });
+});
+
+test("リポジトリの情報が 401 のままなら、ログインが切れた扱い。5xx や通信の失敗とは分ける", async () => {
+  const info = { private: true, description: null, html_url: "https://github.com/me/notes", pushed_at: null };
+  expect(await readRepoDetails(Response.json(info))).toEqual(info);
+  expect(await readRepoDetails(Response.json({ error: "refresh" }, { status: 401 }))).toBe("signedOut");
+  expect(await readRepoDetails(Response.json({ error: "login" }, { status: 401 }))).toBe("signedOut");
+  expect(await readRepoDetails(new Response("bad gateway", { status: 502 }))).toBeNull();
+  expect(await readRepoDetails(new Response(null, { status: 404 }))).toBeNull();
+});
+
+test("ログインが切れたときは、同期できないことと、ログインし直すボタンを出す（ログインのあとはこのページに戻る）", () => {
+  const html = render(h(SignedOutNotice, { href: "https://rootlore.app/v/Library/Std/Rootlore/account" }));
+  expect(html).toContain("GitHub");
+  expect(html).toContain('role="alert"');
+  expect(html).toContain('href="/.auth/login?return=%2Fv%2FLibrary%2FStd%2FRootlore%2Faccount"');
 });
 
 test("コマンドからも開ける。ポップアップではなく、ページとして開く", async () => {
