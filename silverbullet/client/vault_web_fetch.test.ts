@@ -65,6 +65,7 @@ test("the login URL carries the open note so sign-in can come back to it", () =>
   expect(loginUrl("https://app.example/other")).toBe("/.auth");
   expect(loginUrl(undefined)).toBe("/.auth");
   expect(loginUrl("not a url")).toBe("/.auth");
+  expect(loginUrl("https://app.example/v/" + "a".repeat(5000))).toBe("/.auth");
 });
 
 test("an ended session sends the page to sign-in with the open note as the place to come back to", async () => {

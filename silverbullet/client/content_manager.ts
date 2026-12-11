@@ -385,7 +385,10 @@ export class ContentManager {
     }
   }
 
-  /** vault-web: 「ページが見つかりません」を出したページ名 */
+  /**
+   * vault-web: 「ページが見つかりません」か、ログインの案内（signInShown）を出したページ名。
+   * 案内のときは同期を頼まない（未ログインの同期は 401 で画面をログインへ移し、案内が消える）。同期を頼むのは recheckMissingPage だけ
+   */
   missingPageShown?: string;
 
   /** vault-web: 「見つかりません」のあとに同期を頼んだページ名。同じページで何度も頼まない */

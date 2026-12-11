@@ -10,6 +10,8 @@ import { APP_PREFIX } from "./paths";
 const MAX_LENGTH = 4096;
 /** Cookie 1つの上限（名前と属性を含めて 4096 バイト）に収める、値の長さ */
 const MAX_COOKIE_VALUE = 3800;
+/** /v/api/ の下でアプリが使っている口（worker/paths.ts） */
+const APP_API = new Set(["gh", "feedback", "errors"]);
 /** 形を確かめるためだけの仮の origin。ここから外れた URL は、よそを指している */
 const BASE = "https://rootlore.invalid";
 
@@ -17,7 +19,8 @@ const BASE = "https://rootlore.invalid";
  * 戻し先として使える場所なら、整えた /v/...（# 以降も残す）を返す。使えなければ undefined。
  * - /v/ で始まるパスだけ（http://、//、\、制御文字は捨てる）
  * - .. や %2e%2e で /v/ の外へ出るものは捨てる
- * - /v/.auth などアプリの口（. で始まる名前と api）は捨てる。ログインに戻って回り続けないように
+ * - /v/.auth などアプリの口（. で始まる名前と /v/api/gh・feedback・errors）は捨てる。ログインに戻って回り続けないように。
+ *   api という名前のフォルダのノート（/v/api/設計 など）は戻せる
  */
 export function safeReturnPath(raw: unknown): string | undefined {
   if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_LENGTH) return undefined;
@@ -30,13 +33,15 @@ export function safeReturnPath(raw: unknown): string | undefined {
     return undefined;
   }
   if (url.origin !== BASE || !url.pathname.startsWith(`${APP_PREFIX}/`)) return undefined;
-  let first: string;
+  let segments: string[];
   try {
-    first = decodeURIComponent(url.pathname.slice(APP_PREFIX.length + 1).split("/")[0] ?? "");
+    segments = url.pathname.slice(APP_PREFIX.length + 1).split("/").slice(0, 2).map(decodeURIComponent);
   } catch {
     return undefined;
   }
-  if (first.startsWith(".") || first === "api") return undefined;
+  const [first = "", second = ""] = segments;
+  if (first.startsWith(".")) return undefined;
+  if (first === "api" && APP_API.has(second)) return undefined;
   return url.pathname + url.hash;
 }
 

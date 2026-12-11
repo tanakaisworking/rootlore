@@ -49,10 +49,14 @@ test("refuses paths that climb out of /v/ or point back at sign-in or the app's 
     "/v/.config",
     "/v/.fs/x.md",
     "/v/api/gh/user",
+    "/v/api/feedback",
+    "/v/api/errors",
     "/v/%E3%81",
   ]) {
     expect(safeReturnPath(raw), raw).toBeUndefined();
   }
+  // api という名前のフォルダのノートは戻せる
+  expect(safeReturnPath("/v/api/sample-note")).toBe("/v/api/sample-note");
 });
 
 test("long Japanese note paths fit: as long as CLI and MCP make links for (1024 bytes)", () => {

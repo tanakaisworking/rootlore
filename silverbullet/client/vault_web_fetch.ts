@@ -39,7 +39,10 @@ export function loginUrl(href: string | undefined): string {
     return "/.auth";
   }
   if (!url.pathname.startsWith("/v/") || url.pathname === "/v/") return "/.auth";
-  return `/.auth?return=${encodeURIComponent(url.pathname + url.hash)}`;
+  const back = url.pathname + url.hash;
+  // Worker が戻し先として受け付ける長さ（worker/return_to.ts の MAX_LENGTH）を超えるなら付けない（URL が長すぎて開けなくなる）
+  if (back.length > 4096) return "/.auth";
+  return `/.auth?return=${encodeURIComponent(back)}`;
 }
 
 /** セッションが切れた。開いている画面をログイン画面へ移す。ログインのあとは、開いていたノートに戻る */
