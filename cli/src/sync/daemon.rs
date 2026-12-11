@@ -268,7 +268,8 @@ pub fn run() -> Result<()> {
         return Ok(());
     };
     let dir = open_dir(&config)?;
-    let _daemon = match Lock::take(dir.root.join(DAEMON_LOCK), Duration::ZERO) {
+    // 少し待つ: sync status などの生存確認は、ロックを一瞬だけ取って確かめる（その瞬間に起動しても締め出されない）
+    let _daemon = match Lock::take(dir.root.join(DAEMON_LOCK), Duration::from_secs(3)) {
         Ok(lock) => lock,
         Err(_) => {
             log("already-running");
@@ -277,7 +278,8 @@ pub fn run() -> Result<()> {
         }
     };
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-    let watcher = watch(&config.path, tx);
+    // 送り口を1つ手元に残す（監視を始められなくても、受け口が待たずに戻り続けないように）
+    let mut watcher = watch(&config.path, tx.clone());
     log(&format!("start version={} watch={} pull={}s", env!("CARGO_PKG_VERSION"), watcher.is_some(), pull_every(&config).as_secs()));
     let mut runner = Runner::new(Instant::now(), pull_every(&config), Notifier::new(alert::os_sink()));
     runner.paused = status::paused_by_user(&dir);
@@ -326,6 +328,13 @@ pub fn run() -> Result<()> {
         }
         let ctx = StateDir::open(dir.root.clone()).and_then(|d| context(&config, d));
         runner.run(job, now, &config, &dir, ctx);
+        // 監視を始められなかった（フォルダがまだない、など）ときは、全体の読み直しのたびに張り直す
+        if watcher.is_none() && job == Job::Full {
+            watcher = watch(&config.path, tx.clone());
+            if watcher.is_some() {
+                log("watch-started");
+            }
+        }
     }
 }
 

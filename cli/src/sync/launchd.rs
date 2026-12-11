@@ -126,12 +126,25 @@ pub fn write_plist(places: &Places, exe: &Path) -> Result<PathBuf> {
 pub fn install() -> Result<PathBuf> {
     let places = places()?;
     let exe = std::env::current_exe().map_err(|e| format!("rootlore の場所が分かりません: {e}"))?;
+    let existed = places.plist_path().is_file();
     let path = write_plist(&places, &exe)?;
     let domain = domain()?;
     // 登録済みなら外してから入れ直す（実行ファイルの場所や環境変数が変わっていても、新しい内容で動く）
     let _ = launchctl(&["bootout", &format!("{domain}/{LABEL}")]);
-    if let Err(e) = launchctl(&["bootstrap", &domain, &path.to_string_lossy()]) {
-        let _ = fs::remove_file(&path);
+    // bootout は少し遅れて終わる。終わる前の bootstrap は失敗するので、何回かやり直す
+    let mut result = Ok(());
+    for _ in 0..5 {
+        result = launchctl(&["bootstrap", &domain, &path.to_string_lossy()]);
+        if result.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    if let Err(e) = result {
+        // 新しく書いた plist だけ消す。前からあったもの（登録し直し）は残し、次のログインで動くようにする
+        if !existed {
+            let _ = fs::remove_file(&path);
+        }
         return Err(e);
     }
     Ok(path)

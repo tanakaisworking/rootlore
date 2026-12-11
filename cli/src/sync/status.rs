@@ -68,9 +68,9 @@ pub fn stop_reason(state: &SyncState) -> Option<&'static str> {
     state.paused_deletes.as_ref().map(|_| "deletes")
 }
 
-/// 設定から見た同期の範囲（GitHub に聞かずに決める。Public で外した data.json も数に入りうる）
+/// 設定から見た同期の範囲（GitHub に聞かずに決める）。Public のまま続ける設定では、周回と同じく plugins/*/data.json を外す
 pub fn scope_of(config: &SyncConfig) -> Scope {
-    Scope { obsidian: config.obsidian, plugin_data: config.obsidian }
+    Scope { obsidian: config.obsidian, plugin_data: config.obsidian && !config.allow_public }
 }
 
 /// 手元のフォルダから見た、未送信の数と、未解消の食い違い
