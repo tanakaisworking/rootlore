@@ -43,10 +43,7 @@ import {
   vaultWebPageFor,
   vaultWebPageText,
 } from "./components/vault_web_dialogs.tsx";
-import {
-  signInNeededFor,
-  signInToOpenTitle,
-} from "./components/vault_web_sign_in_view.tsx";
+import { signInToOpenTitle } from "./components/vault_web_sign_in_view.tsx";
 import {
   type ActiveDocumentEditor,
   IFrameDocumentEditor,
@@ -442,6 +439,8 @@ export class ContentManager {
 
   /** vault-web: GitHub から作ったホームを出しているページ名。画面は vault_web_home_view.tsx が描く */
   vaultWebHomeShown?: string;
+  /** vault-web: ログインの案内を出しているページ名。画面は components/vault_web_sign_in_view.tsx が描く */
+  signInShown?: string;
 
   /** vault-web: 中身の一覧を出しているフォルダの名前（上部のバーの「パスをコピー」が フォルダ/ を写す。vault_web_copy_path.ts） */
   vaultWebFolderShown?: string;
@@ -609,6 +608,7 @@ export class ContentManager {
     const pageName = getNameFromPath(path);
     this.vaultWebHomeShown = undefined;
     this.vaultWebFolderShown = undefined;
+    this.signInShown = undefined;
 
     let doc;
     let markerIndex = -1;
@@ -650,6 +650,8 @@ export class ContentManager {
         | (() => Promise<string>)
         | undefined;
       const vaultWebPage = vaultWebPageFor(path);
+      const isHome = () =>
+        pageName === this.client.getIndexRef().path.replace(/\.md$/, "");
       if (results.length === 0 && vaultWebPage) {
         // vault-web: 設定とアカウントのページ。画面では本文の代わりに components/vault_web_dialogs.tsx が出る
         doc.text = vaultWebPageText(vaultWebPage);
@@ -657,7 +659,7 @@ export class ContentManager {
       } else if (
         results.length === 0 &&
         vaultWebHome &&
-        pageName === this.client.getIndexRef().path.replace(/\.md$/, "")
+        isHome()
       ) {
         // vault-web: ホーム（最近の更新）。vault に同じ名前のノートがあれば、そちらを開く
         doc.text = `# ${t("ホーム", "Home")}\n\n${await vaultWebHome()}`;
@@ -685,14 +687,17 @@ export class ContentManager {
       } else if (
         results.length === 0 &&
         this.client.bootConfig.readOnly &&
-        signInNeededFor(this.client, pageName)
+        this.client.bootConfig.connected === false &&
+        !isHome()
       ) {
         // vault-web: ログインしていない（セッションが切れた）ときは、見本のノートとアプリのページしか無い。
         // 「見つかりません」ではなく、ログインすれば開けることを出す（画面は components/vault_web_sign_in_view.tsx）。
-        // 同期しても見つからないので頼まない。起動直後の開き直し（client.ts）のため missingPageShown は付ける
+        // 同期しても見つからないので頼まない。起動直後の開き直し（client.ts）のため missingPageShown は付ける。
+        // ホームは起動直後にまだ作れていないだけなので除く（下の「見つかりません」のあと開き直す）
         doc.text = `# ${signInToOpenTitle()}\n`;
         doc.meta.perm = "ro";
         this.missingPageShown = pageName;
+        this.signInShown = pageName;
       } else if (results.length === 0 && this.client.bootConfig.readOnly) {
         // vault-web: 日本語にする。起動直後はホームなどの virtual page がまだ定義されていないので、
         // スクリプトを読み終えたら開き直す（client.ts の maybeDispatchWidgetsReady）

@@ -41,7 +41,8 @@ const PENDING_TTL = 900;
 /** 選ぶ画面の「一覧にない」から App を入れに行った印。戻ってきたら、前に選んだものではなく選ぶ画面を出す */
 const PICK_COOKIE = "vw_pick";
 /**
- * ブラウザのログインのあとに戻すページ（/.auth?return=/v/...）。ログインの間だけ持ち、使ったら消す。
+ * ブラウザのログインのあとに戻すページ（/.auth?return=/v/... から /.auth/login?return= に渡す）。
+ * ログインを始めたときに入れ、使ったら消す。return の無いログインを始めたときも消す（前に放っておいた戻し先を使わない）。
  * 中身は worker/return_to.ts で確かめた /v/ の下の場所だけ。読むときにも確かめ直す
  */
 const RETURN_COOKIE = "vw_return";
@@ -169,18 +170,26 @@ auth.get("/", async (c) => {
     deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
     return c.redirect(back ?? `${APP_PREFIX}/`);
   }
-  // 新しく始めるブラウザのログイン。戻し先が無ければ、前に中断したログインの戻し先も残さない
+  if (session) {
+    // ログインは済んでいて、リポジトリを選ぶところから。選んだあとに戻す
+    rememberReturn(c, back);
+    return c.redirect("/.auth/repo");
+  }
+  deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
+  if (!(await app(c))) {
+    return html(c, messageFor(lang(c), messages(lang(c)).notReady));
+  }
+  return html(c, loginPage(lang(c), back));
+});
+
+/** ブラウザのログインを始めるときに、戻し先を覚える。無ければ、前に放っておいた戻し先を消す */
+function rememberReturn(c: C, back: string | undefined) {
   if (back) {
     setCookie(c, RETURN_COOKIE, back, { httpOnly: true, secure: true, sameSite: "Lax", path: "/.auth", maxAge: RETURN_TTL });
   } else {
     deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
   }
-  if (session) return c.redirect("/.auth/repo");
-  if (!(await app(c))) {
-    return html(c, messageFor(lang(c), messages(lang(c)).notReady));
-  }
-  return html(c, loginPage(lang(c)));
-});
+}
 
 /** GitHub の認可へ送る。アプリと CLI・MCP のログインなら、戻し先を合言葉の Cookie に一緒に入れる */
 async function startOAuth(c: C, desktop?: Handoff) {
@@ -196,10 +205,12 @@ async function startOAuth(c: C, desktop?: Handoff) {
   return c.redirect(url.toString());
 }
 
-// ふつうのログイン。中断したアプリや CLI のログインの残り（vw_desktop）は消す
+// ふつうのログイン。中断したアプリや CLI のログインの残り（vw_desktop）は消す。
+// ?return=/v/... はログインのあとに開くノート（ログイン画面のボタンが渡す）。無ければホームへ
 auth.get("/login", (c) => {
   deleteCookie(c, DESKTOP_COOKIE, { path: "/.auth" });
   deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
+  rememberReturn(c, safeReturnPath(c.req.query("return")));
   return startOAuth(c);
 });
 

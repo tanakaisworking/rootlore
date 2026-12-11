@@ -564,7 +564,7 @@ test("ブラウザで覚えたノートの戻し先は、MCP の接続では使�
   fakeGitHub(["notes", "wiki"]);
   const go = browser(env);
   // ブラウザでノートの URL からログインを始めて、放っておいた
-  const started = await go("/.auth?return=" + encodeURIComponent("/v/Projects/sample-note"));
+  const started = await go("/.auth/login?return=" + encodeURIComponent("/v/Projects/sample-note"));
   expect(started.headers.getSetCookie().some((c) => /^vw_return=[^;]/.test(c))).toBe(true);
   const clientId = await register(go);
   const { challenge } = await pkce();

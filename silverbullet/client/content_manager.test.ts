@@ -1136,11 +1136,13 @@ describe("ContentManager read-only missing pages", () => {
     expect(text).not.toContain("ページが見つかりません");
     expect(text).toMatch(/ログインが必要です|Sign in required/);
     expect(cm.missingPageShown).toBe("Projects/sample-note");
+    expect(cm.signInShown).toBe("Projects/sample-note");
     expect(client.postServiceWorkerMessage).not.toHaveBeenCalled();
 
     // ホームは起動直後にまだ作れていないだけ。これまでどおり「見つかりません」を出して、あとで開き直す
     await cm.loadPage({ path: "ホーム.md" }, false);
     expect(client.editorView.state.sliceDoc()).toContain("# ページが見つかりません");
+    expect(cm.signInShown).toBeUndefined();
 
     // 見本のノートのように中身があれば、ふつうに開く
     client.space.readPage = async () => ({ text: "# Demo", meta: pageMeta("") });

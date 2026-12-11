@@ -3,6 +3,7 @@
 // 「見つかりません」と出すと消えたように見えるので、本文の場所でログインを案内し、ログインのあとはこのノートに戻す。
 // 出すかどうかは content_manager.ts が決める（見本・ホーム・設定などのページには出さない）
 import type { Client } from "../client.ts";
+import { getNameFromPath, type Path } from "@silverbulletmd/silverbullet/lib/ref";
 import { t } from "../vault_web_i18n.ts";
 import { loginUrl } from "../vault_web_fetch.ts";
 import { PageFrame } from "./vault_web_page_frame.tsx";
@@ -11,25 +12,13 @@ export function signInToOpenTitle(): string {
   return t("ログインが必要です", "Sign in required");
 }
 
-/**
- * 無いページを開いたとき、「見つかりません」の代わりにログインを案内するか。ログインしていないときだけ。
- * ホームは起動直後にまだ作れていないだけなので除く（スクリプトを読んだあとで開き直す。client.ts）
- */
-export function signInNeededFor(
-  client: Pick<Client, "bootConfig" | "getIndexRef">,
-  pageName: string,
-): boolean {
-  return (
-    client.bootConfig.connected === false &&
-    pageName !== client.getIndexRef().path.replace(/\.md$/, "")
-  );
-}
-
-/** このページで案内を出すか（content_manager.ts が、無いページとして開いたもの） */
+/** このページで案内を出すか。出すかどうかは content_manager.ts が決めて signInShown に残す */
 export function showSignInToOpen(client: Client, path: string | undefined): boolean {
   if (!path) return false;
-  const name = path.replace(/\.md$/, "");
-  return client.contentManager?.missingPageShown === name && signInNeededFor(client, name);
+  const name = getNameFromPath(path as Path);
+  const content = client.contentManager;
+  // 起動直後の開き直し（client.ts）で missingPageShown が外れたら、開き直すまで出さない
+  return content?.signInShown === name && content.missingPageShown === name;
 }
 
 /** href は今の画面の URL。ログインのあとに戻る場所になる */
