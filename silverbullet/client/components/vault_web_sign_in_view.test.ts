@@ -15,8 +15,8 @@ test("the view shows only on the page content_manager opened with the sign-in pr
   expect(showSignInToOpen(clientWith(undefined, undefined), "はじめに.md")).toBe(false);
   expect(showSignInToOpen(clientWith(undefined, "Projects/sample-note"), "Projects/sample-note.md")).toBe(false);
   expect(showSignInToOpen(clientWith("Other", "Other"), "Projects/sample-note.md")).toBe(false);
-  // 起動直後の開き直しで missingPageShown が外れた間は出さない
-  expect(showSignInToOpen(clientWith("Projects/sample-note", undefined), "Projects/sample-note.md")).toBe(false);
+  // 起動直後の開き直し（client.ts）が missingPageShown を外しても、開き直すまで案内を出し続ける
+  expect(showSignInToOpen(clientWith("Projects/sample-note", undefined), "Projects/sample-note.md")).toBe(true);
   expect(showSignInToOpen(clientWith("x", "x"), undefined)).toBe(false);
 });
 

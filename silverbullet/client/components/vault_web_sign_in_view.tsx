@@ -15,10 +15,8 @@ export function signInToOpenTitle(): string {
 /** このページで案内を出すか。出すかどうかは content_manager.ts が決めて signInShown に残す */
 export function showSignInToOpen(client: Client, path: string | undefined): boolean {
   if (!path) return false;
-  const name = getNameFromPath(path as Path);
-  const content = client.contentManager;
-  // 起動直後の開き直し（client.ts）で missingPageShown が外れたら、開き直すまで出さない
-  return content?.signInShown === name && content.missingPageShown === name;
+  // signInShown は loadPage の始めに消える。ほかの場所の値には頼らない
+  return client.contentManager?.signInShown === getNameFromPath(path as Path);
 }
 
 /** href は今の画面の URL。ログインのあとに戻る場所になる */
