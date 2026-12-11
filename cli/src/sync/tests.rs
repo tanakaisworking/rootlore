@@ -1,5 +1,6 @@
-// 結合テスト。Worker の中継（/.config、ETag 付きの一覧、GraphQL の本文、blob、commit の版の確認と 409）を
-// 手元の小さな HTTP サーバーでまねて、本物の周回（走査・計画・実行・状態の保存）を通す。
+// 結合テスト。Worker の中継（/.config、リポジトリの公開・非公開、ETag 付きの一覧、GraphQL の本文、blob、
+// commit・delete・move の版の確認と 409、ファイルの決まりでの 400）を手元の小さな HTTP サーバーでまねて、
+// 本物の周回（走査・計画・実行・状態の保存）を通す。
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -11,9 +12,12 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use super::apply::{Ctx, Report};
+use super::rules;
 use super::state::StateDir;
 use super::{cycle, plan::Action};
 use crate::{conflict_original, git_blob_sha, random_hex, Api, Repo};
+
+const ID: &str = "test-id";
 
 #[derive(Default)]
 struct Mock {
@@ -21,8 +25,16 @@ struct Mock {
     blobs: HashMap<String, Vec<u8>>,
     version: u64,
     commits: usize,
+    deletes: usize,
+    moves: usize,
     /// コミットはするが、返事を 502 にする（返事を受け取れなかった、をまねる）
     lose_reply: bool,
+    /// リポジトリが Public
+    public: bool,
+    /// Phase 1 より前の Worker（.md・.base しか書けず、.obsidian/ は動かせも消せもしない）
+    old_worker: bool,
+    /// 書き込みの要求に付いていた obsidianConfig
+    obsidian_flags: Vec<bool>,
 }
 
 impl Mock {
@@ -50,6 +62,39 @@ fn handle(mock: &Mutex<Mock>, mut req: tiny_http::Request) {
     if url == "/.config" {
         let v = json!({ "githubRepo": { "owner": "o", "repo": "r", "branch": "main" } });
         return respond(req, 200, v.to_string().into_bytes(), &json_headers);
+    }
+    if url == "/api/gh/repos/o/r" {
+        return respond(req, 200, json!({ "private": !m.public }).to_string().into_bytes(), &json_headers);
+    }
+    if url == "/api/gh/delete" || url == "/api/gh/move" {
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let obsidian = v["obsidianConfig"].as_bool() == Some(true);
+        m.obsidian_flags.push(obsidian);
+        let (source, destination) = if url == "/api/gh/delete" {
+            (v["path"].as_str().unwrap().to_string(), None)
+        } else {
+            (v["source"].as_str().unwrap().to_string(), Some(v["destination"].as_str().unwrap().to_string()))
+        };
+        let hidden_ok = obsidian && !m.old_worker;
+        let editable = |p: &str| !p.starts_with('.') || (hidden_ok && rules::classify(p, true).is_some());
+        if !editable(&source) || destination.as_deref().is_some_and(|d| !editable(d)) {
+            return respond(req, 400, b"Bad Request".to_vec(), &[]);
+        }
+        let now = m.files.get(&source).map(|d| git_blob_sha(d));
+        let taken = destination.as_ref().is_some_and(|d| m.files.contains_key(d));
+        if now.as_deref() != v["baseSha"].as_str() || taken {
+            return respond(req, 409, json!({ "error": "conflict" }).to_string().into_bytes(), &json_headers);
+        }
+        let data = m.files.remove(&source).unwrap();
+        match destination {
+            Some(d) => {
+                m.files.insert(d, data);
+                m.moves += 1;
+            }
+            None => m.deletes += 1,
+        }
+        m.version += 1;
+        return respond(req, 200, json!({ "ok": true }).to_string().into_bytes(), &json_headers);
     }
     if url == "/api/gh/repos/o/r/git/trees/main?recursive=1" {
         let etag = format!("\"v{}\"", m.version);
@@ -80,7 +125,19 @@ fn handle(mock: &Mutex<Mock>, mut req: tiny_http::Request) {
     }
     if url == "/api/gh/commit" {
         let v: Value = serde_json::from_str(&body).unwrap();
+        let obsidian = v["obsidianConfig"].as_bool() == Some(true);
+        m.obsidian_flags.push(obsidian);
         let files = v["files"].as_array().unwrap();
+        // Worker と同じ決まり（古い Worker は .md・.base だけ）で、送れないものがあれば要求ごと断る
+        let accepted = files.iter().all(|f| {
+            let path = f["path"].as_str().unwrap();
+            let len = base64::engine::general_purpose::STANDARD.decode(f["content"].as_str().unwrap()).unwrap().len();
+            let rule = if m.old_worker { rules::writable_path(path).then(|| rules::classify(path, false)).flatten() } else { rules::classify(path, obsidian) };
+            rule.is_some_and(|r| len <= r.max)
+        });
+        if !accepted {
+            return respond(req, 400, b"Bad Request".to_vec(), &[]);
+        }
         let conflicts: Vec<Value> = files
             .iter()
             .filter_map(|f| {
@@ -141,7 +198,17 @@ impl World {
         let folder = root.join("vault");
         fs::create_dir_all(&folder).unwrap();
         let dir = StateDir::open(root.join("state")).unwrap();
-        let ctx = Ctx { api: api_for(&url), repo: Repo { owner: "o".into(), repo: "r".into(), branch: "main".into() }, folder: folder.clone(), dir };
+        // 同期フォルダの目印（init が置くもの）
+        fs::write(folder.join(super::config::MARKER), json!({ "id": ID, "repo": "o/r" }).to_string()).unwrap();
+        let ctx = Ctx {
+            api: api_for(&url),
+            repo: Repo { owner: "o".into(), repo: "r".into(), branch: "main".into() },
+            folder: folder.clone(),
+            dir,
+            id: ID.into(),
+            obsidian: false,
+            allow_public: false,
+        };
         let w = World { mock, url, root, folder, ctx };
         for (p, t) in local {
             w.write(p, t);
@@ -153,18 +220,36 @@ impl World {
         cycle(&mut self.ctx).unwrap()
     }
     fn write(&self, path: &str, text: &str) {
+        self.write_bytes(path, text.as_bytes());
+    }
+    fn write_bytes(&self, path: &str, data: &[u8]) {
         let file = self.folder.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, text).unwrap();
+        fs::write(file, data).unwrap();
+    }
+    fn remove(&self, path: &str) {
+        fs::remove_file(self.folder.join(path)).unwrap();
     }
     fn read(&self, path: &str) -> Option<String> {
         fs::read_to_string(self.folder.join(path)).ok()
     }
+    fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        fs::read(self.folder.join(path)).ok()
+    }
     fn remote(&self, path: &str) -> Option<String> {
         self.mock.lock().unwrap().files.get(path).map(|d| String::from_utf8(d.clone()).unwrap())
     }
+    fn remote_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        self.mock.lock().unwrap().files.get(path).cloned()
+    }
+    fn remote_paths(&self) -> Vec<String> {
+        self.mock.lock().unwrap().files.keys().cloned().collect()
+    }
     fn set_remote(&self, path: &str, text: &str) {
-        self.mock.lock().unwrap().put(path, text.as_bytes());
+        self.set_remote_bytes(path, text.as_bytes());
+    }
+    fn set_remote_bytes(&self, path: &str, data: &[u8]) {
+        self.mock.lock().unwrap().put(path, data);
     }
     fn commits(&self) -> usize {
         self.mock.lock().unwrap().commits
@@ -178,6 +263,9 @@ impl World {
         fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
             for e in fs::read_dir(dir).unwrap().flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
+                if name == super::config::MARKER {
+                    continue;
+                }
                 let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
                 if e.file_type().unwrap().is_dir() {
                     walk(&e.path(), &rel, out);
@@ -339,18 +427,6 @@ fn github_deletions_move_unchanged_notes_to_trash_and_edits_win() {
 }
 
 #[test]
-fn local_deletions_are_held_and_not_sent() {
-    let mut w = World::new(&[("a.md", "A\n"), ("b.md", "B\n")], &[]);
-    w.sync();
-    fs::remove_file(w.folder.join("a.md")).unwrap();
-    let r = w.sync();
-    assert_eq!(r.held.len(), 1);
-    assert_eq!(r.held[0].path, "a.md");
-    assert_eq!(w.remote("a.md").as_deref(), Some("A\n"));
-    assert_eq!(w.commits(), 0);
-}
-
-#[test]
 fn an_emptied_folder_stops_without_touching_anything() {
     let mut w = World::new(&[("a.md", "A\n")], &[]);
     w.sync();
@@ -411,7 +487,7 @@ fn a_changed_local_file_is_not_overwritten() {
 fn plan_preview_names_every_initial_case() {
     // init --dry-run の分類は plan の結果そのもの
     let mut w = World::new(&[("same.md", "S\n"), ("diff.md", "G\n"), ("remote.md", "R\n")], &[("same.md", "S\n"), ("diff.md", "L\n"), ("local.md", "L\n")]);
-    let local = super::scan::scan(&w.folder, &BTreeMap::new()).unwrap();
+    let local = super::scan::scan(&w.folder, &BTreeMap::new(), rules::Scope::default()).unwrap();
     let remote = match super::remote::tree(&mut w.ctx.api, &w.ctx.repo, None).unwrap() {
         super::remote::Tree::Changed { files, .. } => files,
         super::remote::Tree::Same => panic!(),
@@ -456,3 +532,345 @@ fn stopping_right_after_the_conflict_copy_is_sent_does_not_make_another_copy() {
     assert_eq!(w.read("n.md").as_deref(), Some("GitHub\n"));
     assert!(w.read(&copy).unwrap().contains("手元"));
 }
+
+// --- Phase 3: 削除・名前の変更・添付・.obsidian/ ---
+
+fn many(n: usize) -> Vec<(String, String)> {
+    (0..n).map(|i| (format!("n{i:02}.md"), format!("本文 {i}\n"))).collect()
+}
+
+fn world_with(files: &[(String, String)]) -> World {
+    let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    World::new(&refs, &[])
+}
+
+#[test]
+fn a_local_delete_is_sent_and_a_github_edit_in_between_brings_the_file_back() {
+    let mut w = world_with(&many(20));
+    w.sync();
+    w.remove("n00.md");
+    let r = w.sync();
+    assert_eq!(r.deleted, ["n00.md"], "{r:?}");
+    assert_eq!(w.remote("n00.md"), None);
+    // 手元で消した間に、GitHub で直されていた: 消さずに GitHub の版を戻して知らせる
+    w.remove("n01.md");
+    let r = {
+        // 一覧を取ったあと、消す前に GitHub が変わる（Worker が 409）
+        let mut state = w.ctx.dir.load().unwrap();
+        state.etag = None;
+        w.ctx.dir.save(&state).unwrap();
+        let local = super::scan::scan(&w.folder, &state.files, rules::Scope::default()).unwrap();
+        let actions = super::plan::plan(&state.base(), &super::apply::local_shas(&local), &state.remote);
+        w.set_remote("n01.md", "GitHub で直した\n");
+        super::apply::apply(&mut w.ctx, &mut state, &actions, &local, rules::Scope::default()).unwrap()
+    };
+    assert!(r.deleted.is_empty() && r.retry, "{r:?}");
+    assert_eq!(r.notices[0].path, "n01.md");
+    assert_eq!(w.remote("n01.md").as_deref(), Some("GitHub で直した\n"));
+    let r = w.sync();
+    assert_eq!(r.downloaded, ["n01.md"], "{r:?}");
+    assert_eq!(w.read("n01.md").as_deref(), Some("GitHub で直した\n"));
+}
+
+#[test]
+fn mass_deletes_pause_until_confirmed_or_restored() {
+    let files = many(30);
+    let mut w = world_with(&files);
+    w.sync();
+    for (p, _) in &files[..25] {
+        w.remove(p);
+    }
+    let r = w.sync();
+    assert!(r.deleted.is_empty(), "{r:?}");
+    assert_eq!(w.mock.lock().unwrap().deletes, 0, "1件も消さない");
+    assert_eq!(w.ctx.dir.load().unwrap().paused_deletes.map(|p| p.len()), Some(25));
+    // 止めている間は、もう1件消しても送らない
+    w.remove(&files[25].0);
+    let r = w.sync();
+    assert!(r.deleted.is_empty(), "{r:?}");
+    assert_eq!(w.ctx.dir.load().unwrap().paused_deletes.map(|p| p.len()), Some(26));
+    // restore: 手元に戻る
+    let paused = w.ctx.dir.load().unwrap().paused_deletes.unwrap();
+    let r = super::cycle_with(&mut w.ctx, &super::plan::Decision::Restore(paused)).unwrap();
+    assert_eq!(r.downloaded.len(), 26, "{r:?}");
+    assert_eq!(w.read(&files[0].0).as_deref(), Some(files[0].1.as_str()));
+    assert_eq!(w.ctx.dir.load().unwrap().paused_deletes, None);
+    // もう一度消して、今度は confirm-deletes で消す
+    for (p, _) in &files[..25] {
+        w.remove(p);
+    }
+    w.sync();
+    let paused = w.ctx.dir.load().unwrap().paused_deletes.unwrap();
+    let r = super::cycle_with(&mut w.ctx, &super::plan::Decision::Confirm(paused)).unwrap();
+    assert_eq!(r.deleted.len(), 25, "{r:?}");
+    assert_eq!(w.remote_paths().len(), 5);
+    assert_eq!(w.ctx.dir.load().unwrap().paused_deletes, None);
+}
+
+#[test]
+fn a_missing_folder_or_marker_or_unreadable_subfolder_stops_without_deleting() {
+    let mut files = many(20);
+    files.push(("中/x.md".into(), "X\n".into()));
+    let mut w = world_with(&files);
+    w.sync();
+    // 目印が消えた
+    fs::remove_file(w.folder.join(super::config::MARKER)).unwrap();
+    w.remove("n00.md");
+    assert!(cycle(&mut w.ctx).unwrap_err().contains("目印"));
+    assert!(w.remote("n00.md").is_some());
+    fs::write(w.folder.join(super::config::MARKER), json!({ "id": ID, "repo": "o/r" }).to_string()).unwrap();
+    w.write("n00.md", "本文 0\n");
+    // 読めないサブフォルダ: 中のノートを「消えた」と読まない
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let sub = w.folder.join("中");
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = cycle(&mut w.ctx);
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.unwrap_err().contains("読めない"));
+        assert!(w.remote("中/x.md").is_some());
+    }
+    // フォルダごと消えた
+    fs::remove_dir_all(&w.folder).unwrap();
+    assert!(cycle(&mut w.ctx).is_err());
+    assert_eq!(w.remote_paths().len(), 21);
+    assert_eq!(w.mock.lock().unwrap().deletes, 0);
+}
+
+#[test]
+fn renames_and_folder_moves_are_sent_as_moves() {
+    let mut files = many(20);
+    files.push(("フォルダ/a.md".into(), "A\n".into()));
+    let mut w = world_with(&files);
+    w.set_remote_bytes("フォルダ/図.png", &[0x89, b'P', b'N', b'G', 0xff, 1, 2, 3]);
+    w.sync();
+    // ノートの名前を変え、フォルダを動かす（中の添付ごと）
+    fs::rename(w.folder.join("n00.md"), w.folder.join("名前を変えた.md")).unwrap();
+    fs::rename(w.folder.join("フォルダ"), w.folder.join("移した")).unwrap();
+    let r = w.sync();
+    let mut moved = r.moved.clone();
+    moved.sort();
+    assert_eq!(
+        moved,
+        [
+            ("n00.md".to_string(), "名前を変えた.md".to_string()),
+            ("フォルダ/a.md".to_string(), "移した/a.md".to_string()),
+            ("フォルダ/図.png".to_string(), "移した/図.png".to_string()),
+        ]
+    );
+    assert!(r.deleted.is_empty() && r.uploaded.is_empty(), "{r:?}");
+    assert_eq!(w.mock.lock().unwrap().moves, 3);
+    assert_eq!(w.commits(), 0, "本文は送らない");
+    assert_eq!(w.remote("名前を変えた.md").as_deref(), Some("本文 0\n"));
+    assert_eq!(w.remote_bytes("移した/図.png").unwrap()[0], 0x89);
+    assert!(w.remote("フォルダ/a.md").is_none() && w.remote("n00.md").is_none());
+    let r = w.sync();
+    assert!(r.moved.is_empty() && r.uploaded.is_empty() && r.downloaded.is_empty(), "{r:?}");
+}
+
+#[test]
+fn a_rename_whose_content_changes_after_planning_moves_first_then_sends_the_body() {
+    let mut w = world_with(&many(20));
+    w.sync();
+    fs::rename(w.folder.join("n00.md"), w.folder.join("新しい名前.md")).unwrap();
+    let mut state = w.ctx.dir.load().unwrap();
+    let local = super::scan::scan(&w.folder, &state.files, rules::Scope::default()).unwrap();
+    let actions = super::plan::plan(&state.base(), &super::apply::local_shas(&local), &state.remote);
+    assert!(actions.iter().any(|a| matches!(a, Action::Move { .. })), "{actions:?}");
+    // 計画のあと、送る前に中身も変わった
+    w.write("新しい名前.md", "本文 0\n書き足した\n");
+    let r = super::apply::apply(&mut w.ctx, &mut state, &actions, &local, rules::Scope::default()).unwrap();
+    w.ctx.dir.save(&state).unwrap();
+    assert_eq!(r.moved.len(), 1);
+    assert!(r.retry, "続けて本文を送る");
+    assert_eq!(w.remote("新しい名前.md").as_deref(), Some("本文 0\n"));
+    let r = w.sync();
+    assert_eq!(r.uploaded, ["新しい名前.md"], "{r:?}");
+    assert_eq!(w.remote("新しい名前.md").as_deref(), Some("本文 0\n書き足した\n"));
+}
+
+fn png(size: usize, seed: u8) -> Vec<u8> {
+    let mut data = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    data.extend((0..size - 8).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)));
+    data
+}
+
+#[test]
+fn attachments_go_both_ways_and_oversized_ones_are_held() {
+    let pdf_remote = {
+        let mut d = b"%PDF-1.7\n".to_vec();
+        d.extend(vec![0xe2; 1_200_000]);
+        d
+    };
+    let mut w = World::new(&[("n.md", "N\n")], &[("ボード/構成.canvas", "{\"nodes\":[]}\n")]);
+    w.set_remote_bytes("資料/契約書.pdf", &pdf_remote);
+    w.write_bytes("画像/5MB.png", &png(5 * 1_048_576, 1));
+    w.write_bytes("画像/12MB.png", &png(12 * 1_048_576, 2));
+    w.write("メモ.txt", "同期の対象外\n");
+    let r = w.sync();
+    assert_eq!(w.read_bytes("資料/契約書.pdf").as_deref(), Some(pdf_remote.as_slice()));
+    assert_eq!(w.remote_bytes("画像/5MB.png").as_deref(), Some(png(5 * 1_048_576, 1).as_slice()));
+    assert_eq!(w.remote("ボード/構成.canvas").as_deref(), Some("{\"nodes\":[]}\n"));
+    assert_eq!(w.remote("画像/12MB.png"), None, "上限を超えるものは送らない");
+    assert!(r.held.iter().any(|h| h.path == "画像/12MB.png" && h.reason.contains("10MB")), "{r:?}");
+    assert_eq!(w.remote("メモ.txt"), None);
+    // 添付は base の本文を持たない（objects/ にはテキストだけ）
+    let objects = fs::read_dir(w.root.join("state").join("objects")).unwrap().count();
+    assert_eq!(objects, 2, "n.md と .canvas だけ");
+    // もう一度回しても、何も起きない
+    let commits = w.commits();
+    let r = w.sync();
+    assert!(r.uploaded.is_empty() && r.downloaded.is_empty(), "{r:?}");
+    assert_eq!(w.commits(), commits);
+}
+
+#[test]
+fn a_binary_edited_on_both_sides_keeps_both_versions() {
+    let mut w = world_with(&[]);
+    w.set_remote_bytes("画像/a.png", &png(4_000, 1));
+    w.sync();
+    w.write_bytes("画像/a.png", &png(4_000, 2));
+    w.set_remote_bytes("画像/a.png", &png(4_000, 3));
+    let r = w.sync();
+    assert_eq!(r.conflicts.len(), 1, "{r:?}");
+    let (path, copy, recovered) = &r.conflicts[0];
+    assert_eq!(path, "画像/a.png");
+    assert!(copy.starts_with("画像/a.conflicted-") && copy.ends_with(".png"), "{copy}");
+    // GitHub の版が元の場所に、手元の版が写しに（GitHub と手元の両方）、生の手元の版が recovered/ に
+    assert_eq!(w.read_bytes("画像/a.png"), Some(png(4_000, 3)));
+    assert_eq!(w.read_bytes(copy), Some(png(4_000, 2)));
+    assert_eq!(w.remote_bytes(copy), Some(png(4_000, 2)));
+    assert_eq!(w.remote_bytes("画像/a.png"), Some(png(4_000, 3)));
+    assert_eq!(fs::read(recovered).unwrap(), png(4_000, 2));
+    assert!(recovered.to_string_lossy().ends_with(".png"));
+    let commits = w.commits();
+    let r = w.sync();
+    assert!(r.conflicts.is_empty() && r.uploaded.is_empty(), "{r:?}");
+    assert_eq!(w.commits(), commits);
+}
+
+#[test]
+fn an_old_worker_refusing_attachments_holds_them_without_touching_files() {
+    let mut w = World::new(&[], &[("ok.md", "ok\n")]);
+    w.write_bytes("a.png", &png(1_000, 1));
+    w.write_bytes("b.png", &png(1_000, 2));
+    w.mock.lock().unwrap().old_worker = true;
+    let r = w.sync();
+    assert_eq!(r.uploaded, ["ok.md"], "{r:?}");
+    assert!(r.outdated);
+    for p in ["a.png", "b.png"] {
+        assert!(r.held.iter().any(|h| h.path == p && h.reason.contains("Worker の更新待ち")), "{r:?}");
+    }
+    assert_eq!(w.read_bytes("a.png"), Some(png(1_000, 1)));
+    // Worker が新しくなれば送れる
+    w.mock.lock().unwrap().old_worker = false;
+    let r = w.sync();
+    assert_eq!(r.uploaded.len(), 2, "{r:?}");
+}
+
+fn obsidian_world(public: bool, allow_public: bool) -> World {
+    let mut w = World::new(&[("n.md", "N\n")], &[]);
+    w.mock.lock().unwrap().public = public;
+    w.ctx.obsidian = true;
+    w.ctx.allow_public = allow_public;
+    for (p, t) in [
+        (".obsidian/app.json", "{\"a\":1}"),
+        (".obsidian/snippets/見出し.css", "h1{}"),
+        (".obsidian/plugins/dv/manifest.json", "{}"),
+        (".obsidian/plugins/dv/main.js", "x"),
+        (".obsidian/plugins/dv/data.json", "{\"key\":\"secret\"}"),
+        (".obsidian/workspace.json", "{}"),
+        (".obsidian/cache/x.json", "{}"),
+    ] {
+        w.write(p, t);
+    }
+    w
+}
+
+#[test]
+fn obsidian_settings_sync_only_the_allow_list_with_the_flag() {
+    let mut w = obsidian_world(false, false);
+    w.sync();
+    let sent: Vec<String> = w.remote_paths().into_iter().filter(|p| p.starts_with(".obsidian")).collect();
+    assert_eq!(
+        sent,
+        [".obsidian/app.json", ".obsidian/plugins/dv/data.json", ".obsidian/plugins/dv/main.js", ".obsidian/plugins/dv/manifest.json", ".obsidian/snippets/見出し.css"]
+    );
+    assert!(w.mock.lock().unwrap().obsidian_flags.iter().all(|f| *f), "obsidianConfig を付ける");
+    // 別の端末の設定を取り込む
+    w.set_remote(".obsidian/snippets/見出し.css", "h1{color:red}");
+    w.sync();
+    assert_eq!(w.read(".obsidian/snippets/見出し.css").as_deref(), Some("h1{color:red}"));
+    // 止めても、GitHub の .obsidian/ は消さない
+    w.ctx.obsidian = false;
+    w.remove(".obsidian/app.json");
+    let r = w.sync();
+    assert!(r.deleted.is_empty(), "{r:?}");
+    assert!(w.remote(".obsidian/app.json").is_some());
+    assert!(w.ctx.dir.load().unwrap().files.keys().all(|p| !p.starts_with(".obsidian")));
+}
+
+#[test]
+fn public_repositories_stop_obsidian_sync_unless_allowed_and_never_get_plugin_data() {
+    // Public で許可なし: 何も送らずに止まる
+    let mut w = obsidian_world(true, false);
+    assert!(cycle(&mut w.ctx).unwrap_err().contains("Public"));
+    assert_eq!(w.commits(), 0);
+    // 許可あり: data.json だけは送らない
+    let mut w = obsidian_world(true, true);
+    w.sync();
+    assert!(w.remote(".obsidian/app.json").is_some());
+    assert_eq!(w.remote(".obsidian/plugins/dv/data.json"), None);
+    // 非公開で始めて、途中で Public になったら止まる
+    let mut w = obsidian_world(false, false);
+    w.sync();
+    w.mock.lock().unwrap().public = true;
+    w.write("n.md", "N2\n");
+    assert!(cycle(&mut w.ctx).unwrap_err().contains("Public"));
+    assert_eq!(w.remote("n.md").as_deref(), Some("N\n"));
+}
+
+#[test]
+fn an_old_worker_refusing_obsidian_settings_holds_them() {
+    let mut w = obsidian_world(false, false);
+    w.mock.lock().unwrap().old_worker = true;
+    let r = w.sync();
+    assert!(r.outdated);
+    assert_eq!(w.remote("n.md").as_deref(), Some("N\n"));
+    assert!(w.remote_paths().iter().all(|p| !p.starts_with(".obsidian")));
+    assert!(r.held.iter().any(|h| h.path == ".obsidian/app.json" && h.reason.contains("Worker の更新待ち")), "{r:?}");
+}
+
+#[test]
+fn a_large_plugin_script_edited_on_both_sides_takes_github_and_keeps_the_local_copy_every_time() {
+    let mut w = obsidian_world(false, false);
+    let big = |tag: &str| format!("// {tag}\n{}", "x".repeat(2 * 1_048_576));
+    w.write(".obsidian/plugins/dv/main.js", &big("base"));
+    w.sync();
+    for round in 0..2 {
+        w.write(".obsidian/plugins/dv/main.js", &big(&format!("手元 {round}")));
+        w.set_remote(".obsidian/plugins/dv/main.js", &big(&format!("GitHub {round}")));
+        // 写しを置けない種類なので、GitHub の版にして手元の版は recovered/ に残す（周回は止まらない）
+        let r = cycle(&mut w.ctx).unwrap();
+        assert!(r.notices.iter().any(|n| n.path == ".obsidian/plugins/dv/main.js"), "{r:?}");
+        assert_eq!(w.read(".obsidian/plugins/dv/main.js"), Some(big(&format!("GitHub {round}"))));
+    }
+    assert_eq!(w.recovered().len(), 2);
+}
+
+#[test]
+fn recovered_names_keep_the_extension_only_for_the_sync_folder() {
+    let dir = std::env::temp_dir().join(format!("rootlore-keep-test-{}", random_hex(6)));
+    fs::create_dir_all(&dir).unwrap();
+    let name = |path: &str, keep: bool| crate::keep_in(&dir, path, b"x", 1_800_000_000, keep).unwrap().file_name().unwrap().to_string_lossy().to_string();
+    // 単発コマンド（write など）の退避は、前と同じく .md
+    assert!(name("一覧.base", false).starts_with("一覧.base.") && name("一覧.base", false).ends_with(".md"));
+    assert!(name("a.md", false).starts_with("a.") && name("a.md", false).ends_with(".md"));
+    // 同期フォルダの添付は、もとの拡張子
+    assert!(name("画像/a.png", true).starts_with("a.") && name("画像/a.png", true).ends_with(".png"));
+    assert!(name("a.md", true).ends_with(".md"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+
