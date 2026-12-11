@@ -23,6 +23,7 @@ import { luaDirectivePlugin } from "./lua_directive.ts";
 import { tablePlugin } from "./table.ts";
 import { taskListPlugin } from "./task.ts";
 import { isReading } from "./util.ts";
+import { noteLinkPlugin } from "./vault_web_note_links.ts";
 import { cleanWikiLinkPlugin } from "./wiki_link.ts";
 
 export function cleanModePlugins(client: Client, reading: boolean) {
@@ -39,6 +40,7 @@ export function cleanModePlugins(client: Client, reading: boolean) {
 
   const preview = [
     linkPlugin(client),
+    noteLinkPlugin(() => client.clientSystem.allKnownFiles),
     blockquotePlugin(),
     admonitionPlugin(),
     commentRegionPlugin(client),

@@ -365,6 +365,7 @@ export class LuaWidget extends WidgetType {
             shortWikiLinks: this.opts.client.config.get("shortWikiLinks", true),
             translateUrls: buildTranslateUrls(this.opts.client),
             resolveTransclusion,
+            knownFiles: this.opts.client.clientSystem.allKnownFiles,
           },
           this.opts.client.ui.viewState.allPages,
         ),
