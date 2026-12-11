@@ -2,7 +2,11 @@
 // 本文の取得や再アップロードはせず、blob をそのまま付け替える（画像や実行属性も保つ）。
 // 確かめた後に別のコミットが入ったら、それを取り込んでやり直す（force:false の fast-forward で上書きしない）。
 import { githubHeaders } from "./github";
+import { readLimitedText } from "./file_rules";
 import type { Repo } from "./proxy";
+
+/** 移動・削除してよい場所の決まりは file_rules.ts にある */
+export { isEditablePath } from "./file_rules";
 
 export type Entry = { path: string; sha: string; mode: string; type: string };
 /** そのパスの今の状態。無ければ null、途中がファイルで辿れなければ "blocked" */
@@ -13,11 +17,6 @@ export type Plan = (found: Found[]) => { changes: TreeChange[]; message: string 
 
 export class ApiError extends Error {
   constructor(readonly status: number) { super(`GitHub tree edit: HTTP ${status}`); }
-}
-
-export function isEditablePath(path: string): boolean {
-  return path.length > 0 && path.length <= 1024 && !path.startsWith("Library/Std/") &&
-    !/[\\:\u0000-\u001f\u007f]/.test(path) && path.split("/").every((p) => p.length > 0 && !p.startsWith("."));
 }
 
 export async function editTree(token: string, repo: Repo, branch: string, paths: string[], plan: Plan): Promise<boolean> {
@@ -85,7 +84,9 @@ export async function readJsonRequest(request: Request): Promise<{ body: unknown
   if (!(request.headers.get("Content-Type") ?? "").toLowerCase().startsWith("application/json")) {
     return new Response("Unsupported Media Type", { status: 415, headers });
   }
-  const text = await request.text();
-  if (text.length > 4096) return new Response("Bad Request", { status: 400, headers });
+  // 移動・削除の本文は小さい（4096 文字まで。前と同じ 400）。UTF-8 は1文字（UTF-16 の1単位）が最大3バイトなので、
+  // バイトでは 3 倍まで読み、Content-Length がそれを超えるものは読まずに断る
+  const text = await readLimitedText(request, 4096 * 3);
+  if (text === "too-large" || text.length > 4096) return new Response("Bad Request", { status: 400, headers });
   try { return { body: JSON.parse(text) }; } catch { return { body: null }; }
 }

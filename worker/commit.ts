@@ -4,18 +4,32 @@
 // GitHub 側でそのファイルが baseSha から変わっていれば、何もコミットせずに 409 で今の SHA を返す
 // （CLI が3方向でまとめて、もう一度送る。まとまらなければ、食い違いの写しとして別に残す）。
 // 消せるのは食い違いの写し（ノート名.conflicted-日時.md）だけ。ほかのノートは消さない。
+// 書いてよいパスと大きさの上限は file_rules.ts（添付・.canvas、CLI の同期が obsidianConfig を付けたときの .obsidian/）。
 // GraphQL の query はすべてここで組み立て、パスや本文は変数で渡す。
 
+import {
+  classify,
+  isConflictCopy,
+  isSkillLinkPath,
+  isSkillLinkTarget,
+  MAX_REQUEST_BYTES,
+  MAX_TEXT_BYTES,
+  MAX_TOTAL_BYTES,
+  parseObsidianConfig,
+  readLimitedText,
+} from "./file_rules";
 import { githubHeaders } from "./github";
 import type { Repo } from "./proxy";
+
+export { isConflictCopy, isSkillLinkPath, isSkillLinkTarget, isSkillPath, isWritablePath, MAX_TOTAL_BYTES } from "./file_rules";
 
 const API = "https://api.github.com";
 const GRAPHQL = `${API}/graphql`;
 
-/** 1回で保存できるファイルの数と大きさ */
+/** 1回で保存できるファイルの数。大きさの上限は file_rules.ts（種類ごと） */
 export const MAX_FILES = 100;
-export const MAX_FILE_BYTES = 1_048_576;
-export const MAX_TOTAL_BYTES = 10 * 1_048_576;
+/** ノートの上限（MCP の案内と既存のテストが使う） */
+export const MAX_FILE_BYTES = MAX_TEXT_BYTES;
 const MAX_MESSAGE = 200;
 const MAX_ATTEMPTS = 3;
 
@@ -32,41 +46,6 @@ export type CommitRequest = {
 };
 export type Conflict = { path: string; sha: string | null };
 
-/** スキルの id（Agent Skills の name と同じ形。小文字・数字・ハイフン） */
-const SKILL_ID = "[a-z0-9]+(?:-[a-z0-9]+)*";
-
-/**
- * スキルの本体。`.claude/skills/<id>/SKILL.md` だけ、隠しフォルダの例外として書ける。
- * エージェントがリポジトリで作業したときに、そのまま読む場所
- */
-export function isSkillPath(path: string): boolean {
-  return new RegExp(`^\\.claude/skills/${SKILL_ID}/SKILL\\.md$`).test(path);
-}
-
-/** スキルの写し。Codex は `.agents/skills` を読むので、そこに symlink を1本だけ置く */
-export function isSkillLinkPath(path: string): boolean {
-  return new RegExp(`^\\.agents/skills/${SKILL_ID}$`).test(path);
-}
-
-/** symlink の指す先。同じ id の `.claude/skills/<id>` だけを許す（ほかの場所は指せない） */
-export function isSkillLinkTarget(path: string, target: string): boolean {
-  return target === `../../.claude/skills/${path.split("/").pop()}`;
-}
-
-/** Rootlore が書いてよいパスか。Markdown のノートと Obsidian の Bases（.base）だけで、隠しフォルダと同梱の標準ライブラリは除く */
-export function isWritablePath(path: string): boolean {
-  if (path.length === 0 || path.length > 1024) return false;
-  if (!(path.endsWith(".md") || path.endsWith(".base")) || path.startsWith("Library/Std/")) return false;
-  if (/[\\:\u0000-\u001f\u007f]/.test(path)) return false;
-  if (isSkillPath(path)) return true;
-  return path.split("/").every((segment) => segment.length > 0 && !segment.startsWith("."));
-}
-
-/** 食い違いの写し（CLI が作る「ノート名.conflicted-20261104-153000.md」）か */
-export function isConflictCopy(path: string): boolean {
-  return isWritablePath(path) && /\.conflicted-[0-9-]+\.md$/.test(path);
-}
-
 function base64Bytes(content: string): number | null {
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(content) || content.length % 4 !== 0) return null;
   const padding = content.endsWith("==") ? 2 : content.endsWith("=") ? 1 : 0;
@@ -75,10 +54,17 @@ function base64Bytes(content: string): number | null {
 
 const isSha = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
 
-/** 受け取った本文を確かめる。だめなら null */
+/**
+ * 受け取った本文を確かめる。だめなら null。
+ * obsidianConfig（省略可）は CLI の同期だけが付け、true のときだけ .obsidian/ の許可リストに書ける。
+ * 付けない要求の結果は前と同じ（添付と .canvas が新しく通るほかは変わらない）
+ */
 export function parseCommitRequest(body: unknown): CommitRequest | null {
   if (!body || typeof body !== "object") return null;
-  const { files, symlinks = [], deletions = [], message } = body as { files?: unknown; symlinks?: unknown; deletions?: unknown; message?: unknown };
+  const { files, symlinks = [], deletions = [], message, obsidianConfig: rawObsidian } =
+    body as { files?: unknown; symlinks?: unknown; deletions?: unknown; message?: unknown; obsidianConfig?: unknown };
+  const obsidianConfig = parseObsidianConfig(rawObsidian);
+  if (obsidianConfig === null) return null;
   if (!Array.isArray(files) || !Array.isArray(symlinks) || !Array.isArray(deletions)) return null;
   if (files.length === 0 || files.length + symlinks.length + deletions.length > MAX_FILES) return null;
   if (message !== undefined) {
@@ -91,11 +77,13 @@ export function parseCommitRequest(body: unknown): CommitRequest | null {
   for (const file of files) {
     if (!file || typeof file !== "object") return null;
     const { path, content, baseSha } = file as Record<string, unknown>;
-    if (typeof path !== "string" || !isWritablePath(path) || seen.has(path)) return null;
+    if (typeof path !== "string" || seen.has(path)) return null;
+    const rule = classify(path, { obsidianConfig });
+    if (!rule) return null;
     if (typeof content !== "string") return null;
     if (baseSha !== null && !isSha(baseSha)) return null;
     const bytes = base64Bytes(content);
-    if (bytes === null || bytes > MAX_FILE_BYTES) return null;
+    if (bytes === null || bytes > rule.maxBytes) return null;
     total += bytes;
     if (total > MAX_TOTAL_BYTES) return null;
     seen.add(path);
@@ -222,13 +210,20 @@ export function commitMutation({ owner, repo }: Repo, branch: string, headOid: s
 
 type Entry = { oid: string; type: string } | null;
 
+/** base64 をバイト列に。10MB でも1回の走査で済む（Uint8Array.from に関数を渡すと1文字ごとに呼ばれて遅い） */
+function decodeBase64(content: string, offset: number, out: Uint8Array): void {
+  const binary = atob(content);
+  for (let i = 0; i < binary.length; i++) out[offset + i] = binary.charCodeAt(i);
+}
+
 /** Git の blob SHA（"blob <長さ>\0" と中身の SHA-1）。content は base64 */
 export async function gitBlobSha(content: string): Promise<string> {
-  const data = Uint8Array.from(atob(content), (ch) => ch.charCodeAt(0));
-  const header = new TextEncoder().encode(`blob ${data.length}\0`);
-  const all = new Uint8Array(header.length + data.length);
+  const length = base64Bytes(content);
+  if (length === null) throw new Error("not base64");
+  const header = new TextEncoder().encode(`blob ${length}\0`);
+  const all = new Uint8Array(header.length + length);
   all.set(header);
-  all.set(data, header.length);
+  decodeBase64(content, header.length, all);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", all));
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -413,8 +408,11 @@ export async function handleCommit(request: Request, token: string, repo: Repo, 
     return new Response("Unsupported Media Type", { status: 415 });
   }
   let body: unknown;
+  // 本文を読む前に大きさを確かめる（10MB の base64 と JSON の枠で約 14MB まで）
+  const raw = await readLimitedText(request, MAX_REQUEST_BYTES);
+  if (raw === "too-large") return new Response("Payload Too Large", { status: 413, headers: noStore });
   try {
-    body = JSON.parse(await request.text());
+    body = JSON.parse(raw);
   } catch {
     return new Response("Bad Request", { status: 400 });
   }

@@ -1,23 +1,32 @@
 // ファイルとフォルダの移動。blob や tree をそのまま付け替える（tree_edit.ts）。
 // フォルダは、コミットする時点の中身（tree）を丸ごと付け替える。直前に中のファイルが書き換えられていても、その変更ごと移る
 // （読んだときの版を突き合わせる必要がない）。中のファイルの数に関係なく1回のコミットになる。
-import { ApiError, editTree, isEditablePath, readJsonRequest } from "./tree_edit";
+// 動かしてよい場所は file_rules.ts の isEditablePath（削除と同じ）。.obsidian/ の設定は、CLI の同期が obsidianConfig を付けたときだけ。
+import { isEditablePath, parseObsidianConfig } from "./file_rules";
+import { ApiError, editTree, readJsonRequest } from "./tree_edit";
 import type { Repo } from "./proxy";
 
 export type MoveRequest =
   | { source: string; destination: string; baseSha: string; folder?: false }
   | { source: string; destination: string; folder: true };
 
-/** 移動できる場所の決まりは tree_edit.ts の isEditablePath（削除と同じ） */
+/** 移動できる場所の決まりは file_rules.ts の isEditablePath（削除と同じ） */
 export const isMovablePath = isEditablePath;
 
 export function parseMoveRequest(body: unknown): MoveRequest | null {
   if (!body || typeof body !== "object") return null;
-  const { source, destination, baseSha, folder } = body as Record<string, unknown>;
+  const { source, destination, baseSha, folder, obsidianConfig: rawObsidian } = body as Record<string, unknown>;
+  const obsidianConfig = parseObsidianConfig(rawObsidian);
+  if (obsidianConfig === null) return null;
+  const editable = (path: string) => isEditablePath(path, { obsidianConfig });
   if (typeof source !== "string" || typeof destination !== "string" ||
-    !isEditablePath(source) || !isEditablePath(destination) || source === destination ||
+    !editable(source) || !editable(destination) || source === destination ||
     destination.startsWith(`${source}/`) || source.startsWith(`${destination}/`)) return null;
-  if (folder === true) return { source, destination, folder: true };
+  if (folder === true) {
+    // フォルダごとの移動は、隠しフォルダ（.obsidian/ を含む）には使えない
+    if (!isEditablePath(source) || !isEditablePath(destination)) return null;
+    return { source, destination, folder: true };
+  }
   if (typeof baseSha !== "string" || !/^[a-f0-9]{40}$/.test(baseSha)) return null;
   return { source, destination, baseSha };
 }
