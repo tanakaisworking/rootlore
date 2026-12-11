@@ -1308,13 +1308,11 @@ fn conflict_entries(store: &Store) -> Vec<ConflictEntry> {
 
 fn conflicts(o: &Options) -> Result<()> {
     // 同期フォルダ（rootlore sync）の食い違いも添える。写しを取り込めなくても、こちらは出す
+    // 写しを取り込めなかったときも同期フォルダの分は出し、最後に失敗として終える（写しに食い違いがないと読み違えないように）
     let folder = sync::folder_conflicts();
-    let store = match fresh_store(o.no_pull) {
-        Ok(store) => Some(store),
-        Err(e) if !folder.is_empty() => {
-            eprintln!("rootlore: {e}");
-            None
-        }
+    let (store, cache_error) = match fresh_store(o.no_pull) {
+        Ok(store) => (Some(store), None),
+        Err(e) if !folder.is_empty() => (None, Some(e)),
         Err(e) => return Err(e),
     };
     let entries = store.as_ref().map(conflict_entries).unwrap_or_default();
@@ -1324,7 +1322,11 @@ fn conflicts(o: &Options) -> Result<()> {
             .map(|e| json!({ "note": e.note, "noteSha": e.note_sha, "copy": e.copy, "copySha": e.copy_sha }))
             .collect();
         let synced: Vec<Value> = folder.iter().map(|(note, copy, file)| json!({ "note": note, "copy": copy, "file": file })).collect();
-        println!("{}", json!({ "total": items.len(), "conflicts": items, "syncFolder": synced }));
+        let mut out = json!({ "total": items.len(), "conflicts": items, "syncFolder": synced });
+        if cache_error.is_some() {
+            out["cacheError"] = json!(true);
+        }
+        println!("{out}");
     } else {
         for e in &entries {
             println!("{}（版 {}）\n  まとめ: {}@{}", e.note, e.note_sha.as_deref().unwrap_or("new"), e.copy, e.copy_sha);
@@ -1338,7 +1340,10 @@ fn conflicts(o: &Options) -> Result<()> {
             eprintln!("同期フォルダ: {} 件", folder.len());
         }
     }
-    Ok(())
+    match cache_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 fn resolve(o: &Options) -> Result<Done> {
