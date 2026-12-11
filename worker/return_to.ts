@@ -3,8 +3,13 @@
 
 import { APP_PREFIX } from "./paths";
 
-/** 受け付ける長さの上限。長いノートの名前（日本語は %XX で3倍になる）も入る長さ */
-const MAX_LENGTH = 2048;
+/**
+ * 受け付ける長さの上限（%XX にした形で数える）。日本語は1文字が %E3%83%95 の9文字になる。
+ * CLI と MCP が URL を作るパスの上限（worker/note_link.ts、1024 バイト）が入る長さにする
+ */
+const MAX_LENGTH = 4096;
+/** Cookie 1つの上限（名前と属性を含めて 4096 バイト）に収める、値の長さ */
+const MAX_COOKIE_VALUE = 3800;
 /** 形を確かめるためだけの仮の origin。ここから外れた URL は、よそを指している */
 const BASE = "https://rootlore.invalid";
 
@@ -33,4 +38,20 @@ export function safeReturnPath(raw: unknown): string | undefined {
   }
   if (first.startsWith(".") || first === "api") return undefined;
   return url.pathname + url.hash;
+}
+
+/**
+ * Cookie に入れる形。Cookie の値はもう一度 %XX にされる（%E3 → %25E3）ので、日本語などの
+ * 2バイト以上の文字だけ元の文字に戻して短くする（%25 や %2F などの記号は戻さない）。
+ * それでも Cookie に入らない長さなら undefined（ログインのあとはホームへ）
+ */
+export function returnCookieValue(path: string): string | undefined {
+  const compact = path.replace(/(?:%[89A-F][0-9A-F])+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+  return encodeURIComponent(compact).length <= MAX_COOKIE_VALUE ? compact : undefined;
 }

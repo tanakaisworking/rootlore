@@ -897,3 +897,16 @@ test("a CLI login continues even when someone else is signed in to the browser",
     vi.unstubAllGlobals();
   }
 });
+
+test("a long Japanese note path still comes back after sign-in", async () => {
+  const { e } = await desktopEnv();
+  const path = "/v/" + encodeURIComponent("メ".repeat(340));
+  const { state, remembered } = await loginWithReturn(e, path);
+  stubGitHub();
+  try {
+    const back = await callback(e, state, remembered);
+    expect(back.headers.get("Location")).toBe(path);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

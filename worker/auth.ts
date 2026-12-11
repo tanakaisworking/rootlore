@@ -22,7 +22,7 @@ import { APP_PREFIX } from "./paths";
 import { findRepo, listInstalledRepos, RepoListRejected, type RepoChoice } from "./repos";
 import { randomToken, seal, unseal, type Session, type SessionRepo } from "./session";
 import { finishMcpLogin, MCP_HANDOFF_ID, mcpConsent, mcpDecide } from "./mcp_auth";
-import { safeReturnPath } from "./return_to";
+import { returnCookieValue, safeReturnPath } from "./return_to";
 import type { Env } from "./env";
 
 const SESSION_COOKIE = "vw_session";
@@ -184,8 +184,9 @@ auth.get("/", async (c) => {
 
 /** ブラウザのログインを始めるときに、戻し先を覚える。無ければ、前に放っておいた戻し先を消す */
 function rememberReturn(c: C, back: string | undefined) {
-  if (back) {
-    setCookie(c, RETURN_COOKIE, back, { httpOnly: true, secure: true, sameSite: "Lax", path: "/.auth", maxAge: RETURN_TTL });
+  const value = back && returnCookieValue(back);
+  if (value) {
+    setCookie(c, RETURN_COOKIE, value, { httpOnly: true, secure: true, sameSite: "Lax", path: "/.auth", maxAge: RETURN_TTL });
   } else {
     deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
   }
