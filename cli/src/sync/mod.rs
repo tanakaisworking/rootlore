@@ -86,10 +86,19 @@ pub(crate) fn cycle(ctx: &mut Ctx) -> Result<Report> {
 
 /// decision は、止めている手元の削除を送る（confirm-deletes）か、取り消す（restore）か
 pub(crate) fn cycle_with(ctx: &mut Ctx, decision: &Decision) -> Result<Report> {
+    cycle_inner(ctx, decision, false)
+}
+
+/// 全体の読み直し（常駐が 5 分ごとに使う）。大きさと時刻の近道を使わずに、どのファイルも SHA を計算し直す
+pub(crate) fn cycle_rescan(ctx: &mut Ctx) -> Result<Report> {
+    cycle_inner(ctx, &Decision::Normal, true)
+}
+
+fn cycle_inner(ctx: &mut Ctx, decision: &Decision, rescan: bool) -> Result<Report> {
     let mut state = ctx.dir.load()?;
     let started = now_secs();
     state.last_run_at = Some(started);
-    let result = cycle_rounds(ctx, &mut state, decision);
+    let result = cycle_rounds(ctx, &mut state, decision, rescan);
     match &result {
         Ok(report) => {
             state.last_ok_at = Some(started);
@@ -127,7 +136,7 @@ fn outside_obsidian<'a>(paths: impl Iterator<Item = &'a String>) -> usize {
     paths.filter(|p| !p.starts_with(".obsidian/")).count()
 }
 
-fn cycle_rounds(ctx: &mut Ctx, state: &mut SyncState, decision: &Decision) -> Result<Report> {
+fn cycle_rounds(ctx: &mut Ctx, state: &mut SyncState, decision: &Decision, rescan: bool) -> Result<Report> {
     // ログインし直して別のリポジトリを選んでいたら、そちらに書かない
     let current = remote::current_repo(&mut ctx.api)?;
     if (current.owner.as_str(), current.repo.as_str(), current.branch.as_str()) != (ctx.repo.owner.as_str(), ctx.repo.repo.as_str(), ctx.repo.branch.as_str()) {
@@ -137,6 +146,8 @@ fn cycle_rounds(ctx: &mut Ctx, state: &mut SyncState, decision: &Decision) -> Re
         ));
     }
     let scope = scope_for(ctx)?;
+    // 常駐が手元の変化を調べるときに、周回と同じ範囲を使えるよう残す
+    state.plugin_data = Some(scope.plugin_data);
     // 同期するファイルの決まりが変わった（前の版はノートだけ）。前の一覧を使わずに取り直す
     if state.rules != RULES_VERSION {
         state.etag = None;
@@ -145,9 +156,15 @@ fn cycle_rounds(ctx: &mut Ctx, state: &mut SyncState, decision: &Decision) -> Re
     // 範囲の外になったもの（.obsidian/ をやめた、Public になって外した data.json）は、どちらでも消さずに記録から外す
     state.files.retain(|path, _| sync_rule(path, scope).is_some());
     let mut total = Report::default();
-    for _ in 0..MAX_ROUNDS {
+    for round in 0..MAX_ROUNDS {
         config::check_marker(&ctx.folder, &ctx.id)?;
-        let local = scan::scan(&ctx.folder, &state.files, scope)?;
+        let local = if rescan && round == 0 {
+            // 記録した時刻を使わない（変わっていないファイルは、実行のあとに記録し直される）
+            let known = state.files.iter().map(|(p, f)| (p.clone(), state::FileState { mtime: None, ..f.clone() })).collect();
+            scan::scan(&ctx.folder, &known, scope)?
+        } else {
+            scan::scan(&ctx.folder, &state.files, scope)?
+        };
         // 手元のノートや添付が1つもないのに、前回そろえたものがある（フォルダの中身が丸ごと消えた）なら、何もしない
         if outside_obsidian(local.keys()) == 0 && outside_obsidian(state.files.keys()) > 0 {
             return Err("同期フォルダのノートが1つもありません。フォルダが空になった理由を確かめるまで、何もせずに止めました".into());

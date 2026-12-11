@@ -142,14 +142,20 @@ pub fn os_sink() -> Sink {
         super::daemon::log(&format!("notify kind={}", alert.kind.code()));
         #[cfg(target_os = "macos")]
         {
-            // 文は引数で渡す（スクリプトに埋め込まないので、どんな文字でもスクリプトとして読まれない）
+            // 文は引数で渡す（スクリプトに埋め込まないので、どんな文字でもスクリプトとして読まれない）。
+            // 終わるのを待たない（通知が止まっても、同期は止めない）。終わったら別のスレッドで後始末する
             let result = std::process::Command::new("/usr/bin/osascript")
                 .args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", "Rootlore", &alert.body])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .status();
-            if let Err(e) = result {
-                super::daemon::log(&format!("notify-failed kind={} error={e}", alert.kind.code()));
+                .spawn();
+            match result {
+                Ok(mut child) => {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                Err(e) => super::daemon::log(&format!("notify-failed kind={} error={e}", alert.kind.code())),
             }
         }
         #[cfg(not(target_os = "macos"))]

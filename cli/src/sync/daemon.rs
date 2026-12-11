@@ -15,11 +15,10 @@ use sha2::{Digest, Sha256};
 use super::alert::{self, Notifier};
 use super::apply::{local_shas, Ctx, Report};
 use super::config::{self, SyncConfig};
-use super::rules::Scope;
 use super::scan;
 use super::state::StateDir;
 use super::status::{self, Daemon, DAEMON_LOCK};
-use super::{context, cycle, open_dir, NOT_STARTED};
+use super::{context, cycle, cycle_rescan, open_dir, NOT_STARTED};
 use crate::{now_secs, stamp, Lock, Result};
 
 /** 最後の変更からこれだけ静かになったら送る */
@@ -143,8 +142,9 @@ pub fn relevant(folder: &Path, event: &notify::Event, obsidian: bool) -> bool {
 }
 
 /// 手元が前回そろえたときから変わっているか（変わっていなければ、通信しない）
-fn local_changed(ctx_folder: &Path, id: &str, dir: &StateDir, scope: Scope) -> bool {
+fn local_changed(config: &SyncConfig, dir: &StateDir) -> bool {
     let Ok(state) = dir.load() else { return true };
+    let (ctx_folder, id, scope) = (&config.path, config.id.as_str(), status::scope_of(config, &state));
     if config::check_marker(ctx_folder, id).is_err() {
         return true;
     }
@@ -152,15 +152,6 @@ fn local_changed(ctx_folder: &Path, id: &str, dir: &StateDir, scope: Scope) -> b
         Ok(local) => local_shas(&local) != state.base(),
         Err(_) => true,
     }
-}
-
-/// 全体の読み直しの前に、記録した大きさと時刻を忘れる（どのファイルも SHA を計算し直す。変わっていなければ記録し直される）
-fn forget_stats(dir: &StateDir) -> Result<()> {
-    let mut state = dir.load()?;
-    for f in state.files.values_mut() {
-        f.mtime = None;
-    }
-    dir.save(&state)
 }
 
 /// 周回のきっかけを持ち、1周回ずつ実行して、様子を書き出し、通知する
@@ -198,7 +189,7 @@ impl Runner {
 
     /// 1周回。ctx が作れなかった（ログインしていない、など）ときも、状態と通知を更新する
     pub fn run(&mut self, job: Job, now: Instant, config: &SyncConfig, dir: &StateDir, ctx: Result<Ctx>) -> Outcome {
-        if job == Job::Changes && !local_changed(&config.path, &config.id, dir, status::scope_of(config)) {
+        if job == Job::Changes && !local_changed(config, dir) {
             return Outcome::Skipped;
         }
         let result = (|| -> Result<Report> {
@@ -211,9 +202,10 @@ impl Runner {
                 }
             };
             if job == Job::Full {
-                forget_stats(dir)?;
+                cycle_rescan(&mut ctx)
+            } else {
+                cycle(&mut ctx)
             }
-            cycle(&mut ctx)
         })();
         self.schedule.ran(now, job);
         let outcome = match &result {

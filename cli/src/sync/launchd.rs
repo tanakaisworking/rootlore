@@ -118,7 +118,8 @@ pub fn write_plist(places: &Places, exe: &Path) -> Result<PathBuf> {
     fs::create_dir_all(&places.agents).map_err(|e| format!("{}: {e}", places.agents.display()))?;
     fs::create_dir_all(&places.logs).map_err(|e| format!("{}: {e}", places.logs.display()))?;
     let path = places.plist_path();
-    crate::write_atomic(&path, plist(&resolve_exe(exe)?, &places.log_path(), &inherited_env()).as_bytes())?;
+    // 本人だけが読める（引き継ぐ環境変数に、プロキシの資格情報が入っていることがある）
+    crate::write_private(&path, plist(&resolve_exe(exe)?, &places.log_path(), &inherited_env()).as_bytes())?;
     Ok(path)
 }
 
@@ -219,6 +220,8 @@ mod tests {
         let real = fs::canonicalize(&real).unwrap();
         assert!(text.contains(&format!("<string>{}</string>", real.display())), "{text}");
         assert!(places.logs.is_dir());
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(resolve_exe(&root.join("missing")).is_err());
         let _ = fs::remove_dir_all(root);
     }

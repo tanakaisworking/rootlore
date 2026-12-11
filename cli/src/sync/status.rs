@@ -68,9 +68,9 @@ pub fn stop_reason(state: &SyncState) -> Option<&'static str> {
     state.paused_deletes.as_ref().map(|_| "deletes")
 }
 
-/// 設定から見た同期の範囲（GitHub に聞かずに決める）。Public のまま続ける設定では、周回と同じく plugins/*/data.json を外す
-pub fn scope_of(config: &SyncConfig) -> Scope {
-    Scope { obsidian: config.obsidian, plugin_data: config.obsidian && !config.allow_public }
+/// 周回と同じ同期の範囲（GitHub に聞かずに決める）。plugins/*/data.json は、最後の周回が入れたかどうかに合わせる
+pub fn scope_of(config: &SyncConfig, state: &SyncState) -> Scope {
+    Scope { obsidian: config.obsidian, plugin_data: config.obsidian && state.plugin_data.unwrap_or(!config.allow_public) }
 }
 
 /// 手元のフォルダから見た、未送信の数と、未解消の食い違い
@@ -95,7 +95,7 @@ pub fn recorded_conflicts(state: &SyncState) -> Vec<ConflictItem> {
 
 /// 手元のフォルダの食い違い（読めなければ状態に残っているもの）と、未送信の数
 pub fn conflicts_and_pending(config: &SyncConfig, state: &SyncState) -> (Vec<ConflictItem>, Option<usize>) {
-    match folder_view(&config.path, &config.id, state, scope_of(config)) {
+    match folder_view(&config.path, &config.id, state, scope_of(config, state)) {
         Ok(view) => (view.conflicts, Some(view.pending)),
         Err(_) => (recorded_conflicts(state), None),
     }
