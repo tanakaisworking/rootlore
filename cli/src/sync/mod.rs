@@ -4,14 +4,19 @@
 // 手元を書き換えるのは書く直前の SHA が base と同じときだけで、違えば手元に残した base の本文で3方向にまとめる
 // （GitHub に base を聞かないので、オフラインから戻ったあとも動く）。添付は3方向でまとめず、両方の版を残す。
 // 同期するファイルの決まりは rules.rs（Worker の file_rules.ts と同じ）。.obsidian/ は設定したときだけ、許可リストのものだけ。
+// 常駐（rootlore sync run）は daemon.rs、自動起動は launchd.rs、OS 通知は alert.rs、status.json は status.rs。
 
+mod alert;
 mod apply;
 mod config;
+mod daemon;
+mod launchd;
 mod plan;
 mod remote;
 mod rules;
 mod scan;
 mod state;
+mod status;
 #[cfg(test)]
 mod tests;
 
@@ -22,7 +27,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use apply::{copy_original, local_shas, Ctx, Report};
+use apply::{local_shas, Ctx, Report};
 use config::SyncConfig;
 use plan::{plan, settle_deletes, Action, Decision, Shas};
 use remote::Tree;
@@ -34,7 +39,7 @@ use crate::{now_secs, random_hex, Api, Lock, Result, EXIT_CONFLICT, HELP};
 /** 送る間に GitHub が先に変わったとき、一覧を取り直して計画し直す回数 */
 const MAX_ROUNDS: usize = 3;
 const NOT_STARTED: &str = "まだ同期フォルダがありません。rootlore sync init <フォルダ> で始めてください";
-const USAGE: &str = "使い方: rootlore sync init <フォルダ> [--dry-run] [--force] / once / status [--json] / config [--obsidian on|off] [--allow-public] / confirm-deletes / restore";
+const USAGE: &str = "使い方: rootlore sync init <フォルダ> [--dry-run] [--force] / once / run / install / uninstall / pause / resume / status [--json] / config [--obsidian on|off] [--allow-public] [--interval 秒] / confirm-deletes / restore";
 const PUBLIC_REFUSED: &str = "Public のリポジトリなので、.obsidian/ の同期を有効にしませんでした。プラグインの設定（plugins/*/data.json）には API キーなどが入っていることがあり、Public では誰でも読めるためです。それでも有効にするときは --allow-public を付けてください（そのときも plugins/*/data.json は送りません）";
 const PUBLIC_STOP: &str = "リポジトリが Public になっていたので、同期を止めました（.obsidian/ のプラグインの設定には API キーなどが入っていることがあります）。非公開に戻すか、rootlore sync config --obsidian off で .obsidian/ の同期をやめてください（Public のまま続けるときは rootlore sync config --obsidian on --allow-public。plugins/*/data.json は送りません）";
 
@@ -60,6 +65,11 @@ pub fn run(args: &[String]) -> Result<()> {
             init(Path::new(folder.ok_or("同期するフォルダを付けてください: rootlore sync init ~/Documents/Vault")?), dry_run, force)
         }
         ["once"] => once(),
+        ["run"] => daemon::run(),
+        ["install"] => install(),
+        ["uninstall"] => uninstall(),
+        ["pause"] => pause(true),
+        ["resume"] => pause(false),
         ["status"] => status(false),
         ["status", "--json"] => status(true),
         ["config", rest @ ..] => configure(rest),
@@ -83,6 +93,9 @@ pub(crate) fn cycle_with(ctx: &mut Ctx, decision: &Decision) -> Result<Report> {
     match &result {
         Ok(report) => {
             state.last_ok_at = Some(started);
+            if !(report.uploaded.is_empty() && report.merged.is_empty() && report.conflicts.is_empty() && report.moved.is_empty() && report.deleted.is_empty()) {
+                state.last_push_at = Some(started);
+            }
             state.last_error = None;
             state.held = report.held.clone();
             state.notices = report.notices.clone();
@@ -241,6 +254,7 @@ fn init(folder: &Path, dry_run: bool, force: bool) -> Result<()> {
         branch: repo.branch.clone(),
         obsidian: false,
         allow_public: false,
+        interval: None,
     };
     let dir = open_dir(&config)?;
     let _lock = Lock::take(dir.lock_path(), Duration::from_secs(10))?;
@@ -348,22 +362,95 @@ fn print_report(report: &Report) {
 fn once() -> Result<()> {
     let config = config::load()?.ok_or(NOT_STARTED)?;
     let dir = open_dir(&config)?;
-    let _lock = Lock::take(dir.lock_path(), Duration::from_secs(10))?;
-    if let Err(e) = config::check_folder(&config) {
-        let mut state = dir.load()?;
-        state.last_run_at = Some(now_secs());
-        state.last_error = Some(e.clone());
-        dir.save(&state)?;
-        return Err(e);
+    let result = (|| {
+        let _lock = Lock::take(dir.lock_path(), Duration::from_secs(10))?;
+        if let Err(e) = config::check_folder(&config) {
+            record_error(&dir, &e)?;
+            return Err(e);
+        }
+        let mut ctx = context(&config, StateDir::open(dir.root.clone())?)?;
+        cycle(&mut ctx)
+    })();
+    // 常駐が動いていないときは、status.json もここで新しくする（動いていれば常駐が書く）
+    let state = dir.load()?;
+    if !status::daemon_alive(&dir) {
+        let _ = status::publish(&dir, &status::build(&config, &dir, &state, status::Daemon::Stopped));
     }
-    let mut ctx = context(&config, dir)?;
-    let report = cycle(&mut ctx)?;
-    print_report(&report);
-    let state = ctx.dir.load()?;
-    if !open_conflicts(&state).is_empty() {
+    print_report(&result?);
+    if !status::conflicts_and_pending(&config, &state).0.is_empty() {
         std::process::exit(EXIT_CONFLICT as i32);
     }
     Ok(())
+}
+
+/// 周回の前に止まったこと（フォルダがない、ログインしていない）を、状態に残す
+fn record_error(dir: &StateDir, e: &str) -> Result<()> {
+    let mut state = dir.load()?;
+    state.last_run_at = Some(now_secs());
+    state.last_error = Some(e.to_string());
+    dir.save(&state)
+}
+
+/// rootlore sync install: ログインしたら常駐が動くようにする
+fn install() -> Result<()> {
+    config::load()?.ok_or(NOT_STARTED)?;
+    let plist = launchd::install()?;
+    println!("自動起動に登録しました。ログインすると同期が動き続けます（{}）。", plist.display());
+    println!("ログ: ~/Library/Logs/Rootlore/sync.log ／ 止める: rootlore sync pause ／ 外す: rootlore sync uninstall");
+    Ok(())
+}
+
+fn uninstall() -> Result<()> {
+    if launchd::uninstall()? {
+        println!("自動起動から外し、常駐を止めました。");
+    } else {
+        println!("自動起動には登録されていません。");
+    }
+    Ok(())
+}
+
+/// rootlore update のあと。自動起動に登録していれば、新しい実行ファイルで登録し直して起こし直す
+pub fn after_update() {
+    if !launchd::installed() {
+        return;
+    }
+    match launchd::install() {
+        Ok(_) => println!("常駐の同期を、新しい版で起動し直しました。"),
+        Err(e) => eprintln!("注意: 常駐の同期を登録し直せませんでした（rootlore sync install でやり直せます）: {e}"),
+    }
+}
+
+/// rootlore sync pause / resume: 常駐の周回を止める・再開する（目印のファイルで伝える）
+fn pause(on: bool) -> Result<()> {
+    let config = config::load()?.ok_or(NOT_STARTED)?;
+    let dir = open_dir(&config)?;
+    let flag = dir.root.join(status::PAUSE_FLAG);
+    if on {
+        crate::write_private(&flag, b"")?;
+    } else if let Err(e) = std::fs::remove_file(&flag) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("{}: {e}", flag.display()));
+        }
+    }
+    let running = status::daemon_alive(&dir);
+    match (on, running) {
+        (true, true) => println!("常駐の同期を一時停止しました（rootlore sync resume で再開）。"),
+        (true, false) => println!("一時停止にしました。常駐は今は動いていません（動き出しても、resume まで同期しません）。"),
+        (false, true) => println!("常駐の同期を再開しました。"),
+        (false, false) => println!("一時停止を解きました。常駐は今は動いていません（rootlore sync run か rootlore sync install）。"),
+    }
+    if !running {
+        let state = dir.load()?;
+        let _ = status::publish(&dir, &status::build(&config, &dir, &state, status::Daemon::Stopped));
+    }
+    Ok(())
+}
+
+/// rootlore conflicts に添える、同期フォルダの食い違い（同期していなければ空）
+pub fn folder_conflicts() -> Vec<(String, String, std::path::PathBuf)> {
+    let Ok(Some(config)) = config::load() else { return vec![] };
+    let Ok(state) = open_dir(&config).and_then(|dir| dir.load()) else { return vec![] };
+    status::conflicts_and_pending(&config, &state).0.into_iter().map(|c| (c.note, c.copy.clone(), config.path.join(&c.copy))).collect()
 }
 
 /// 止めている手元の削除を、送る（confirm-deletes）か、取り消して GitHub の版を手元に戻す（restore）
@@ -389,6 +476,7 @@ fn configure(args: &[&str]) -> Result<()> {
     let mut config = config::load()?.ok_or(NOT_STARTED)?;
     let mut obsidian = None;
     let mut allow_public = false;
+    let mut interval = None;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match *word {
@@ -400,7 +488,22 @@ fn configure(args: &[&str]) -> Result<()> {
                 })
             }
             "--allow-public" => allow_public = true,
+            "--interval" => {
+                let secs: u64 = words.next().and_then(|w| w.parse().ok()).ok_or("--interval には秒数を付けてください（例: --interval 60）")?;
+                if secs < daemon::MIN_PULL_SECS {
+                    return Err(format!("取り込みの間隔は {} 秒より短くできません", daemon::MIN_PULL_SECS));
+                }
+                interval = Some(secs);
+            }
             other => return Err(format!("知らないオプションです: {other}（{USAGE}）")),
+        }
+    }
+    if let Some(secs) = interval {
+        config.interval = Some(secs);
+        config::save(&config)?;
+        println!("取り込みの間隔: {secs} 秒（常駐は次の周回から使います）");
+        if obsidian.is_none() && !allow_public {
+            return Ok(());
         }
     }
     let Some(on) = obsidian else {
@@ -408,6 +511,7 @@ fn configure(args: &[&str]) -> Result<()> {
             return Err("--allow-public は --obsidian on と一緒に付けてください".into());
         }
         println!(".obsidian/ の同期: {}", describe(&config));
+        println!("取り込みの間隔: {} 秒", daemon::pull_every(&config).as_secs());
         return Ok(());
     };
     if !on && allow_public {
@@ -446,11 +550,6 @@ fn describe(config: &SyncConfig) -> &'static str {
     }
 }
 
-/// 未解消の食い違い（ファイル、写し）
-fn open_conflicts(state: &SyncState) -> Vec<(String, String)> {
-    state.files.keys().filter_map(|p| Some((copy_original(p)?, p.clone()))).collect()
-}
-
 fn status(json_out: bool) -> Result<()> {
     let Some(config) = config::load()? else {
         if json_out {
@@ -460,8 +559,10 @@ fn status(json_out: bool) -> Result<()> {
         }
         return Ok(());
     };
-    let state = open_dir(&config)?.load()?;
-    let conflicts = open_conflicts(&state);
+    let dir = open_dir(&config)?;
+    let state = dir.load()?;
+    let file = status::build(&config, &dir, &state, status::daemon_of(&dir));
+    let conflicts = &file.conflicts;
     let folder_ok = config::check_folder(&config).is_ok();
     let paused: Vec<&String> = state.paused_deletes.iter().flatten().collect();
     if json_out {
@@ -478,20 +579,42 @@ fn status(json_out: bool) -> Result<()> {
                 "lastRunAt": state.last_run_at,
                 "lastOkAt": state.last_ok_at,
                 "lastError": state.last_error,
-                "conflicts": conflicts.iter().map(|(n, c)| json!({ "note": n, "copy": c })).collect::<Vec<_>>(),
+                "conflicts": conflicts,
                 "pausedDeletes": paused,
                 "held": state.held,
                 "notices": state.notices,
+                "daemon": file.daemon,
+                "pausedByUser": file.paused_by_user,
+                "lastPullAt": file.last_pull_at,
+                "lastPushAt": file.last_push_at,
+                "pending": file.pending,
+                "stopReason": file.stop_reason,
+                "interval": daemon::pull_every(&config).as_secs(),
+                "autostart": launchd::installed(),
+                "statusFile": status::status_path(&dir),
             })
         );
     } else {
         println!("同期フォルダ: {}{}", config.path.display(), if folder_ok { "" } else { "（見つからないか、目印がありません）" });
         println!("リポジトリ: {}/{}（{}）", config.owner, config.repo, config.branch);
+        let daemon = match file.daemon {
+            status::Daemon::Running => "動いている",
+            status::Daemon::Paused => "一時停止中（rootlore sync resume で再開）",
+            status::Daemon::Stopped if file.paused_by_user => "止まっている（一時停止の設定あり）",
+            status::Daemon::Stopped => "止まっている（rootlore sync run か rootlore sync install）",
+        };
+        println!("常駐: {daemon}{}", if launchd::installed() { "、自動起動あり" } else { "" });
         println!(".obsidian/ の同期: {}", describe(&config));
         println!("ファイル: {} 件", state.files.len());
+        if let Some(n) = file.pending {
+            println!("未送信: {n} 件");
+        }
         match state.last_ok_at {
             Some(t) => println!("最後にそろえた: {} 秒前", now_secs().saturating_sub(t)),
             None => println!("最後にそろえた: まだ"),
+        }
+        if let Some(t) = state.last_push_at {
+            println!("最後に送った: {} 秒前", now_secs().saturating_sub(t));
         }
         if let Some(e) = &state.last_error {
             println!("最後のエラー: {e}");
@@ -502,8 +625,8 @@ fn status(json_out: bool) -> Result<()> {
                 println!("  {p}");
             }
         }
-        for (note, copy) in &conflicts {
-            println!("食い違い: {note}（{copy} を読んで元のファイルを直し、写しを消す）");
+        for c in conflicts {
+            println!("食い違い: {}（{} を読んで元のファイルを直し、写しを消す）", c.note, c.copy);
         }
         for n in &state.notices {
             println!("お知らせ: {}（{}）", n.path, n.reason);

@@ -55,6 +55,9 @@ pub struct SyncState {
     pub last_run_at: Option<u64>,
     #[serde(default)]
     pub last_ok_at: Option<u64>,
+    /// 最後に GitHub へ送った（送信・削除・名前の変更・まとめ）時刻
+    #[serde(default)]
+    pub last_push_at: Option<u64>,
     #[serde(default)]
     pub last_error: Option<String>,
 }

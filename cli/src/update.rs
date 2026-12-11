@@ -30,7 +30,8 @@ struct Asset {
     signature: String,
 }
 
-pub fn run() -> Result<(), String> {
+/// 入れ替えたら true（最新だったら false）
+pub fn run() -> Result<bool, String> {
     let exe = std::env::current_exe().and_then(fs::canonicalize).map_err(|e| format!("自分の場所が分かりません: {e}"))?;
     if cfg!(windows) || exe.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS")) {
         return Err("この rootlore は Rootlore アプリに入っているものです。アプリを更新すると新しくなります。".into());
@@ -48,7 +49,7 @@ pub fn run() -> Result<(), String> {
     let current = env!("CARGO_PKG_VERSION");
     if !newer(&manifest.version, current)? {
         println!("最新です（{current}）。");
-        return Ok(());
+        return Ok(false);
     }
     let platform = platform(std::env::consts::OS, std::env::consts::ARCH, cfg!(target_env = "musl"));
     let file = format!("rootlore-{platform}");
@@ -68,7 +69,7 @@ pub fn run() -> Result<(), String> {
     verify(PUBKEY, &data, &asset.signature, &file)?;
     replace(&exe, &data, &manifest.version)?;
     println!("{current} から {} に更新しました。", manifest.version);
-    Ok(())
+    Ok(true)
 }
 
 fn version(text: &str) -> Result<(u64, u64, u64), String> {
