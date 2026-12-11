@@ -387,6 +387,25 @@ test("the repository chooser without a login goes back to sign-in", async () => 
   expect(res.headers.get("Location")).toBe("/.auth/login");
 });
 
+test("when the chooser has to sign in again, the note to come back to is carried along", async () => {
+  const { e } = await desktopEnv();
+  const remembered = { headers: { Cookie: "vw_return=%2Fv%2FProjects%2Fsample-note" } };
+  const res = await app.request("https://app.example/.auth/repo", remembered, e);
+  expect(res.headers.get("Location")).toBe("/.auth/login?return=%2Fv%2FProjects%2Fsample-note");
+  const posted = await app.request("https://app.example/.auth/repo", { ...remembered, method: "POST" }, e);
+  expect(posted.headers.get("Location")).toBe("/.auth/login?return=%2Fv%2FProjects%2Fsample-note");
+  // リポジトリの切り替えでは引き継がない
+  const switching = await app.request("https://app.example/.auth/repo?switch=1", remembered, e);
+  expect(switching.headers.get("Location")).toBe("/.auth/login");
+});
+
+test("coming back from installing the App keeps the note to come back to for another while", async () => {
+  const { e } = await desktopEnv();
+  const res = await app.request("https://app.example/.auth/installed", { headers: { Cookie: "vw_return=%2Fv%2FProjects%2Fsample-note" } }, e);
+  expect(res.headers.get("Location")).toMatch(/^https:\/\/github\.com\/login\/oauth\/authorize\?/);
+  expect(res.headers.get("Set-Cookie") ?? "").toMatch(/vw_return=%2Fv%2FProjects%2Fsample-note; Max-Age=900; Path=\/\.auth; HttpOnly; Secure; SameSite=Lax/);
+});
+
 test("a session without a repository is sent to the chooser, and the app treats it as not connected", async () => {
   const { e } = await desktopEnv();
   const cookie = await cookieFor("me");
@@ -567,7 +586,164 @@ test("signing out also drops an unfinished login, so the next person can't finis
   const { e } = await desktopEnv();
   const res = await app.request("https://app.example/.logout", { headers: { Cookie: await cookieFor("me") } }, e);
   const cookies = res.headers.get("Set-Cookie") ?? "";
-  for (const name of ["vw_session", "vw_pending", "vw_desktop", "vw_pick"]) expect(cookies).toContain(`${name}=;`);
+  for (const name of ["vw_session", "vw_pending", "vw_desktop", "vw_pick", "vw_return"]) expect(cookies).toContain(`${name}=;`);
+});
+
+// ログインのあとに、開こうとしていたノートへ戻す（/.auth?return=/v/... → /.auth/login?return=... → callback）
+async function loginWithReturn(e: Env, ret: string, cookies = "") {
+  const res = await app.request(
+    "https://app.example/.auth/login?return=" + encodeURIComponent(ret),
+    cookies ? { headers: { Cookie: cookies } } : {},
+    e,
+  );
+  return { res, state: decodeURIComponent(cookieValue(res, "vw_state") ?? ""), remembered: "vw_return=" + cookieValue(res, "vw_return") };
+}
+
+test("the sign-in page passes the note on to the GitHub sign-in button", async () => {
+  const { e } = await desktopEnv();
+  const page = await app.request("https://app.example/.auth?return=" + encodeURIComponent("/v/Projects/sample-note#heading"), {}, e);
+  expect(page.status).toBe(200);
+  expect(await page.text()).toContain('href="/.auth/login?return=%2Fv%2FProjects%2Fsample-note%23heading"');
+  // 押すまでは覚えない。前に放っておいた戻し先は消す
+  expect(cookieValue(page, "vw_return")).toBe("");
+});
+
+test("signing in from a note's URL comes back to that note, and the remembered place is short-lived and HttpOnly", async () => {
+  const { e } = await desktopEnv();
+  const { res, state, remembered } = await loginWithReturn(e, "/v/Projects/sample-note#heading");
+  expect(res.headers.get("Location")).toMatch(/^https:\/\/github\.com\/login\/oauth\/authorize\?/);
+  expect(res.headers.get("Set-Cookie") ?? "").toMatch(/vw_return=[^;]+; Max-Age=900; Path=\/\.auth; HttpOnly; Secure; SameSite=Lax/);
+  stubGitHub();
+  try {
+    const back = await callback(e, state, remembered);
+    expect(back.headers.get("Location")).toBe("/v/Projects/sample-note#heading");
+    expect(cookieValue(back, "vw_session")).toBeTruthy();
+    // 使ったら消す
+    expect(cookieValue(back, "vw_return")).toBe("");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a Japanese note path survives the round trip", async () => {
+  const { e } = await desktopEnv();
+  const { state, remembered } = await loginWithReturn(e, "/v/フォルダ/メモ");
+  stubGitHub();
+  try {
+    const back = await callback(e, state, remembered);
+    expect(back.headers.get("Location")).toBe("/v/%E3%83%95%E3%82%A9%E3%83%AB%E3%83%80/%E3%83%A1%E3%83%A2");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("with several repositories, choosing one comes back to the note", async () => {
+  const { e } = await desktopEnv();
+  const { state, remembered } = await loginWithReturn(e, "/v/Projects/sample-note");
+  stubGitHub(["me/notes", "me/wiki"]);
+  try {
+    const back = await callback(e, state, remembered);
+    expect(back.headers.get("Location")).toBe("/.auth/repo");
+    const pending = "vw_pending=" + cookieValue(back, "vw_pending");
+    const done = await app.request(
+      "https://app.example/.auth/repo",
+      {
+        method: "POST",
+        headers: { Cookie: pending + "; " + remembered, Origin: "https://app.example", "Content-Type": "application/x-www-form-urlencoded" },
+        body: "repo=me%2Fwiki",
+      },
+      e,
+    );
+    expect(done.headers.get("Location")).toBe("/v/Projects/sample-note");
+    expect(cookieValue(done, "vw_return")).toBe("");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a place outside /v/ is never remembered or used, so sign-in can't send people to another site", async () => {
+  const { e } = await desktopEnv();
+  for (const bad of ["https://evil.example/", "//evil.example", "/\\evil.example", "/v/../.auth", "/v/.auth", "/.auth"]) {
+    const page = await app.request("https://app.example/.auth?return=" + encodeURIComponent(bad), {}, e);
+    expect(await page.text(), bad).toContain('href="/.auth/login"');
+    const { res } = await loginWithReturn(e, bad);
+    expect(cookieValue(res, "vw_return"), bad).toBe("");
+  }
+  // Cookie を書き換えられても、読むときに確かめ直す
+  stubGitHub();
+  try {
+    const back = await callback(e, await plainLogin(e), "vw_return=" + encodeURIComponent("//evil.example/v/x"));
+    expect(back.headers.get("Location")).toBe("/v/");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a sign-in started without a note (like the account page's button) forgets a place left from an abandoned one", async () => {
+  const { e } = await desktopEnv();
+  const res = await app.request("https://app.example/.auth/login", { headers: { Cookie: "vw_return=%2Fv%2Fold" } }, e);
+  expect(cookieValue(res, "vw_return")).toBe("");
+  const page = await app.request("https://app.example/.auth", { headers: { Cookie: "vw_return=%2Fv%2Fold" } }, e);
+  expect(cookieValue(page, "vw_return")).toBe("");
+});
+
+test("an already signed-in browser goes straight to the note; a bad place goes home", async () => {
+  const { e } = await desktopEnv();
+  const cookie = await cookieFor("me", { owner: "me", repo: "notes", branch: "main" });
+  const open = (ret: string, c: string) =>
+    app.request("https://app.example/.auth?return=" + encodeURIComponent(ret), { headers: { Cookie: c } }, e);
+  expect((await open("/v/Projects/sample-note", cookie)).headers.get("Location")).toBe("/v/Projects/sample-note");
+  expect((await open("https://evil.example/", cookie)).headers.get("Location")).toBe("/v/");
+  // ログインは済んでいて、リポジトリをまだ選んでいない: 選ぶ画面のあとで戻す
+  const noRepo = await open("/v/Projects/sample-note", await cookieFor("me"));
+  expect(noRepo.headers.get("Location")).toBe("/.auth/repo");
+  expect(cookieValue(noRepo, "vw_return")).toBe("%2Fv%2FProjects%2Fsample-note");
+});
+
+test("opening sign-in under /v/ keeps the note to come back to", async () => {
+  const { e } = await desktopEnv();
+  const res = await app.request("https://app.example/v/.auth?return=%2Fv%2FProjects%2Fsample-note", {}, e);
+  expect(res.headers.get("Location")).toBe("/.auth?return=%2Fv%2FProjects%2Fsample-note");
+});
+
+test("the CLI and app sign-in drop the browser's remembered note and still end where they started", async () => {
+  const { e } = await desktopEnv();
+  const remembered = "vw_return=%2Fv%2FProjects%2Fsample-note";
+  const challenge = await challengeOf(verifier);
+  const started = await app.request(
+    "https://app.example/.auth/desktop?state=" + appState + "&port=49152&challenge=" + challenge,
+    { headers: { Cookie: remembered } },
+    e,
+  );
+  expect(cookieValue(started, "vw_return")).toBe("");
+  const stateCookie = decodeURIComponent(cookieValue(started, "vw_state") ?? "");
+  stubGitHub();
+  try {
+    // 消したあとに残っていても、アプリと CLI の戻し先が勝つ
+    const back = await callback(e, stateCookie, remembered);
+    expect(back.headers.get("Location")).toMatch(/^http:\/\/127\.0\.0\.1:49152\/callback\?code=/);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("switching repositories from the account page does not jump to a note remembered earlier", async () => {
+  const { e } = await desktopEnv();
+  const cookie = await cookieFor("me", { owner: "me", repo: "notes", branch: "main" });
+  stubGitHub(["me/notes", "me/wiki"]);
+  try {
+    const picker = await app.request("https://app.example/.auth/repo?switch=1", { headers: { Cookie: cookie + "; vw_return=%2Fv%2Fold" } }, e);
+    expect(picker.status).toBe(200);
+    expect(cookieValue(picker, "vw_return")).toBe("");
+    const done = await app.request(
+      "https://app.example/.auth/repo",
+      { method: "POST", headers: { Cookie: cookie, "Content-Type": "application/x-www-form-urlencoded" }, body: "repo=me%2Fwiki" },
+      e,
+    );
+    expect(done.headers.get("Location")).toBe("/v/");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test("an unfinished login of an account removed from ALLOWED_LOGINS can't be finished", async () => {
@@ -717,6 +893,19 @@ test("a CLI login continues even when someone else is signed in to the browser",
     );
     expect(done.headers.get("Location")).toMatch(/^http:\/\/127\.0\.0\.1:49152\/callback\?code=/);
     expect(cookieValue(done, "vw_session")).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a long Japanese note path still comes back after sign-in", async () => {
+  const { e } = await desktopEnv();
+  const path = "/v/" + encodeURIComponent("メ".repeat(340));
+  const { state, remembered } = await loginWithReturn(e, path);
+  stubGitHub();
+  try {
+    const back = await callback(e, state, remembered);
+    expect(back.headers.get("Location")).toBe(path);
   } finally {
     vi.unstubAllGlobals();
   }

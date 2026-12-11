@@ -22,6 +22,7 @@ import { APP_PREFIX } from "./paths";
 import { findRepo, listInstalledRepos, RepoListRejected, type RepoChoice } from "./repos";
 import { randomToken, seal, unseal, type Session, type SessionRepo } from "./session";
 import { finishMcpLogin, MCP_HANDOFF_ID, mcpConsent, mcpDecide } from "./mcp_auth";
+import { returnCookieValue, safeReturnPath } from "./return_to";
 import type { Env } from "./env";
 
 const SESSION_COOKIE = "vw_session";
@@ -39,6 +40,13 @@ const PENDING_COOKIE = "vw_pending";
 const PENDING_TTL = 900;
 /** 選ぶ画面の「一覧にない」から App を入れに行った印。戻ってきたら、前に選んだものではなく選ぶ画面を出す */
 const PICK_COOKIE = "vw_pick";
+/**
+ * ブラウザのログインのあとに戻すページ（/.auth?return=/v/... から /.auth/login?return= に渡す）。
+ * ログインを始めたときに入れ、使ったら消す。return の無いログインを始めたときも消す（前に放っておいた戻し先を使わない）。
+ * 中身は worker/return_to.ts で確かめた /v/ の下の場所だけ。読むときにも確かめ直す
+ */
+const RETURN_COOKIE = "vw_return";
+const RETURN_TTL = 900;
 /** アプリと CLI のログイン: 専用に発行したトークンを、使い捨ての番号で渡す。番号は5分で消える（ブラウザで「開く」を押すまでの時間） */
 const DESKTOP_CODE_PREFIX = "desktop-code:";
 const DESKTOP_CODE_TTL = 300;
@@ -145,16 +153,57 @@ async function app(c: C): Promise<AppConfig | null> {
 
 export const auth = new Hono<{ Bindings: Env }>();
 
-// ログイン画面。ログイン済みでリポジトリをまだ選んでいなければ、選ぶ画面へ
+/** ログインを終えたブラウザを移す先。覚えておいたノートがあればそこ、なければホーム。覚えたものは消す */
+function takeReturn(c: C): string {
+  const back = safeReturnPath(getCookie(c, RETURN_COOKIE));
+  deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
+  return back ?? `${APP_PREFIX}/`;
+}
+
+// ログイン画面。ログイン済みでリポジトリをまだ選んでいなければ、選ぶ画面へ。
+// ?return=/v/... は、ログインのあとに開くノート（セッションが切れた画面や、AI が返した URL から来たとき）
 auth.get("/", async (c) => {
-  if (devToken(c)) return c.redirect(`${APP_PREFIX}/`);
+  const back = safeReturnPath(c.req.query("return"));
+  if (devToken(c)) return c.redirect(back ?? `${APP_PREFIX}/`);
   const session = await readSession(c);
-  if (session) return c.redirect(session.repo ? `${APP_PREFIX}/` : "/.auth/repo");
+  if (session?.repo) {
+    deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
+    return c.redirect(back ?? `${APP_PREFIX}/`);
+  }
+  if (session) {
+    // ログインは済んでいて、リポジトリを選ぶところから。選んだあとに戻す
+    rememberReturn(c, back);
+    return c.redirect("/.auth/repo");
+  }
+  deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
   if (!(await app(c))) {
     return html(c, messageFor(lang(c), messages(lang(c)).notReady));
   }
-  return html(c, loginPage(lang(c)));
+  return html(c, loginPage(lang(c), back));
 });
+
+/** ブラウザのログインを始めるときに、戻し先を覚える。無ければ、前に放っておいた戻し先を消す */
+function rememberReturn(c: C, back: string | undefined) {
+  const value = back && returnCookieValue(back);
+  if (value) {
+    setCookie(c, RETURN_COOKIE, value, { httpOnly: true, secure: true, sameSite: "Lax", path: "/.auth", maxAge: RETURN_TTL });
+  } else {
+    deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
+  }
+}
+
+/** 覚えている戻し先（確かめ直したもの）。無ければ undefined */
+function rememberedReturn(c: C): string | undefined {
+  return safeReturnPath(getCookie(c, RETURN_COOKIE));
+}
+
+/** ログインの途中で認可からやり直すときの行き先。覚えている戻し先を引き継ぐ（/.auth/login は return が無いと消すため） */
+function loginAgain(c: C): string {
+  // リポジトリの切り替え（?switch=1）は、前に覚えた戻し先を消して始める（repoSource）
+  if (c.req.query("switch") === "1") return "/.auth/login";
+  const back = rememberedReturn(c);
+  return back ? `/.auth/login?return=${encodeURIComponent(back)}` : "/.auth/login";
+}
 
 /** GitHub の認可へ送る。アプリと CLI・MCP のログインなら、戻し先を合言葉の Cookie に一緒に入れる */
 async function startOAuth(c: C, desktop?: Handoff) {
@@ -170,10 +219,12 @@ async function startOAuth(c: C, desktop?: Handoff) {
   return c.redirect(url.toString());
 }
 
-// ふつうのログイン。中断したアプリや CLI のログインの残り（vw_desktop）は消す
+// ふつうのログイン。中断したアプリや CLI のログインの残り（vw_desktop）は消す。
+// ?return=/v/... はログインのあとに開くノート（ログイン画面のボタンが渡す）。無ければホームへ
 auth.get("/login", (c) => {
   deleteCookie(c, DESKTOP_COOKIE, { path: "/.auth" });
   deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
+  rememberReturn(c, safeReturnPath(c.req.query("return")));
   return startOAuth(c);
 });
 
@@ -264,7 +315,7 @@ async function finishLogin(c: C, session: Session, desktop: Handoff | null | und
   deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
   if (!desktop) {
     await writeSession(c, session);
-    return c.redirect(`${APP_PREFIX}/`);
+    return c.redirect(takeReturn(c));
   }
   if ("mcp" in desktop) return finishMcpLogin(c, session, desktop.mcp);
   const handoff = randomToken();
@@ -332,6 +383,8 @@ auth.get("/desktop", async (c) => {
   if (!(await app(c))) return html(c, messageFor(lang(c), messages(lang(c)).notReady));
   deleteCookie(c, DESKTOP_COOKIE, { path: "/.auth" });
   deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
+  // ブラウザのログインの戻し先は、アプリと CLI のログインでは使わない
+  deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
   return startOAuth(c, desktop);
 });
 
@@ -378,6 +431,7 @@ auth.post("/mcp", (c) =>
     }
     deleteCookie(c, DESKTOP_COOKIE, { path: "/.auth" });
     deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
+    deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
     return startOAuth(c, handoff);
   }),
 );
@@ -403,6 +457,11 @@ auth.get("/installed", async (c) => {
     (pending?.desktop ? { ...pending.desktop, login: pending.session.login } : null);
   deleteCookie(c, DESKTOP_COOKIE, { path: "/.auth" });
   deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
+  // ブラウザのログインの続きなら、App のインストールに時間がかかっても戻し先が切れないよう、期限を延ばす
+  if (!desktop) {
+    const back = rememberedReturn(c);
+    if (back) rememberReturn(c, back);
+  }
   return startOAuth(c, desktop ?? undefined);
 });
 
@@ -425,6 +484,8 @@ auth.get("/add", async (c) => {
 async function repoSource(c: C): Promise<{ session: Session; pending?: Pending } | null> {
   if (c.req.query("switch") === "1") {
     deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
+    // リポジトリの切り替え。前に中断したログインの戻し先（前のリポジトリのノート）へは戻さない
+    deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
   } else {
     const pending = await readPending(c);
     // 別の人がログインしているブラウザに残った、ブラウザの途中のログインは使わない。
@@ -464,14 +525,14 @@ auth.get("/repo", async (c) => {
     if (c.req.query("switch") === "1") {
       setCookie(c, PICK_COOKIE, "1", { httpOnly: true, secure: true, sameSite: "Lax", path: "/.auth", maxAge: PENDING_TTL });
     }
-    return c.redirect("/.auth/login");
+    return c.redirect(loginAgain(c));
   }
   const repos = await reposOf(c, source.session.accessToken);
   if (!repos) {
     if (c.req.query("switch") === "1") {
       setCookie(c, PICK_COOKIE, "1", { httpOnly: true, secure: true, sameSite: "Lax", path: "/.auth", maxAge: PENDING_TTL });
     }
-    return c.redirect("/.auth/login");
+    return c.redirect(loginAgain(c));
   }
   if (repos === "busy") return githubBusy(c);
   if (repos.length === 0) {
@@ -493,11 +554,11 @@ auth.post("/repo", async (c) => {
   // よそのページから送らせない（Cookie も SameSite=Lax で、よそからの POST には付かない）
   if (postedFromOtherSite(c.req.header("Origin"), c.req.url)) return c.text("Forbidden", 403);
   const source = await repoSource(c);
-  if (!source) return c.redirect("/.auth/login");
+  if (!source) return c.redirect(loginAgain(c));
   const form = await c.req.parseBody();
   const name = typeof form.repo === "string" ? form.repo : "";
   const repos = await reposOf(c, source.session.accessToken);
-  if (!repos) return c.redirect("/.auth/login");
+  if (!repos) return c.redirect(loginAgain(c));
   if (repos === "busy") return githubBusy(c);
   const chosen = findRepo(repos, name);
   if (!chosen) return c.redirect("/.auth/repo");
@@ -507,7 +568,7 @@ auth.post("/repo", async (c) => {
     return finishLogin(c, session, source.pending.desktop);
   }
   await writeSession(c, session);
-  return c.redirect(`${APP_PREFIX}/`);
+  return c.redirect(takeReturn(c));
 });
 
 // 画面の起動時に、ログインしているかを確かめる
@@ -585,6 +646,7 @@ export function clearSession(c: C) {
   deleteCookie(c, PENDING_COOKIE, { path: "/.auth" });
   deleteCookie(c, DESKTOP_COOKIE, { path: "/.auth" });
   deleteCookie(c, PICK_COOKIE, { path: "/.auth" });
+  deleteCookie(c, RETURN_COOKIE, { path: "/.auth" });
 }
 
 // 初期設定: GitHub App を manifest で作る。SETUP_TOKEN を知っている人だけ、App がまだないときだけ

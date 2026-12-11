@@ -70,14 +70,16 @@ export function page(lang: Lang, title: string, body: string, { wide = false }: 
 <body><main${wide ? ' class="wide"' : ""}><p class="brand">Rootlore</p>${body}</main></body></html>`;
 }
 
-export function loginPage(lang: Lang): string {
+/** returnPath は、ログインのあとに開くノート（worker/return_to.ts で確かめたもの）。ボタンの先へ渡す */
+export function loginPage(lang: Lang, returnPath?: string): string {
   const title = tr(lang, "ログイン", "Sign in");
+  const href = returnPath ? `/.auth/login?return=${encodeURIComponent(returnPath)}` : "/.auth/login";
   return page(
     lang,
     title,
     `<h1>${title}</h1>
 <p>${tr(lang, "GitHubアカウントで本人確認を行います。リポジトリへのアクセスは、次の画面で個別に許可します。", "Sign in with your GitHub account. You'll grant access to the repository separately on the next screen.")}</p>
-<a class="button" href="/.auth/login">${tr(lang, "GitHubでログイン", "Sign in with GitHub")}</a>`,
+<a class="button" href="${escapeHtml(href)}">${tr(lang, "GitHubでログイン", "Sign in with GitHub")}</a>`,
   );
 }
 

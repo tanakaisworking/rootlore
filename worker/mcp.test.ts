@@ -559,6 +559,33 @@ test("リポジトリが2つ以上なら選ぶ画面を通り、選んだもの�
   expect(github.calls.some((c) => c.includes("/repos/me/wiki"))).toBe(false);
 });
 
+test("ブラウザで覚えたノートの戻し先は、MCP の接続では使わず消す", async () => {
+  const env = await makeEnv();
+  fakeGitHub(["notes", "wiki"]);
+  const go = browser(env);
+  // ブラウザでノートの URL からログインを始めて、放っておいた
+  const started = await go("/.auth/login?return=" + encodeURIComponent("/v/Projects/sample-note"));
+  expect(started.headers.getSetCookie().some((c) => /^vw_return=[^;]/.test(c))).toBe(true);
+  const clientId = await register(go);
+  const { challenge } = await pkce();
+  const handle = await consentHandle(await go(authorizeUrl(clientId, challenge)));
+  const approve = await go("/.auth/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN },
+    body: new URLSearchParams({ handle, decision: "approve" }),
+  });
+  expect(approve.headers.getSetCookie().some((c) => /^vw_return=;/.test(c))).toBe(true);
+  const state = new URL(approve.headers.get("Location")!).searchParams.get("state");
+  expect((await go(`/.auth/callback?code=gh-code&state=${state}`)).headers.get("Location")).toBe("/.auth/repo");
+  const done = await go("/.auth/repo", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN },
+    body: "repo=me%2Fnotes",
+  });
+  expect(done.status).toBe(200);
+  expect(await done.text()).toContain("http://127.0.0.1:5555/callback?code=");
+});
+
 test("クライアントの登録は、接続元ごとの回数の上限を超えると断る", async () => {
   const env = await makeEnv();
   fakeGitHub();
