@@ -6,6 +6,42 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.18",
+    date: "2026-12-12",
+    ja: [
+      "Windows 11（x64）版のアプリを公開しました。インストーラーで入れられ、新しい版が出ると自動で更新します。Windows 版はメニューバーを出さず、新規作成・検索・編集・設定は Ctrl キーのショートカットで使えます。",
+      "Windows 版には rootlore コマンドが入っています。アプリを一度開くと、新しく開いたターミナルから rootlore で使えます。Windows のフォルダに置けない名前のノート（末尾が空白のものなど）は、そのノートだけ取り込まずに知らせます。",
+      "Obsidian で使うフォルダを、GitHub のノートと同じ内容に保てるようにしました。rootlore sync で設定すると、裏で変更を送り合います。削除や名前の変更、添付ファイル、選んだ .obsidian/ の設定も同期します。",
+      "Mac アプリの設定に「Obsidian と同期」を足しました。フォルダを選んで同期を始められ、「Obsidian で開く」でそのまま開けます。両方で同じノートを直したときは写しを残し、見比べられるように案内します。",
+      "ノートの中の URL（` で囲んだものと、そのまま書いたもの）と、Vault の中のファイルの場所をリンクにしました。スマホでもタップで開けます。",
+      "SVG の画像を、中身の文字ではなく画像として表示するようにしました。",
+      "AI アプリから MCP でノートを書けるようにしました。書き込みは1回ごとに GitHub のコミットになり、読んだあとにノートが変わっていたら何も保存しません。つなぐときに「読むだけ」も選べます。",
+      "CLI と MCP の返事に、そのノートを Web で開くリンクを添えるようにしました。",
+      "rootlore append と rootlore write で、本文を --file でファイルから渡せるようにしました。",
+      "ログインしていないときにノートの URL を開くと、ログインを案内し、ログインのあとそのノートに戻るようにしました。",
+      "しばらく開いたままにしていると、ログインの更新に失敗して同期が止まることがある問題を直しました。",
+      "CLI や AI アプリで足したノートを URL で開くと「見つかりません」になる問題を直しました。",
+      "まだ GitHub につないでいないときに「GitHubに接続」を押すと、読み込み中のまま進まない問題を直しました。",
+      "サイドバーのノート一覧から、名前で絞り込む欄をなくしました。ノートを探すときは検索を使ってください。",
+    ],
+    en: [
+      "Rootlore is now available for Windows 11 (x64). Install it with the installer, and it updates itself when a new version comes out. The Windows app has no menu bar; use Ctrl shortcuts for New note, Search, Edit, and Settings.",
+      "The Windows app includes the rootlore command. After you open the app once, new terminals can run rootlore. Notes whose names a Windows folder cannot hold (such as names ending in a space) are skipped one by one, with a message.",
+      "You can now keep a folder for Obsidian in step with your notes on GitHub. Set it up with rootlore sync, and changes go both ways in the background, including deletions, renames, attachments, and the .obsidian/ settings you choose.",
+      "The Mac app's Settings has a new Obsidian sync section. Choose a folder to start syncing and open it with Open in Obsidian. When the same note changed in both places, Rootlore keeps a copy and guides you through comparing them.",
+      "URLs in notes, in backticks or written plainly, and paths of files in your vault are now links. On phones, tap to open them.",
+      "SVG images now appear as images instead of their source text.",
+      "AI apps can now write notes over MCP. Each write is one commit on GitHub, and nothing is saved if the note changed after the app read it. You can also choose read only when you connect.",
+      "Replies from the CLI and MCP now include a link that opens the note on the web.",
+      "rootlore append and rootlore write can now read the text from a file with --file.",
+      "Opening a note's URL while signed out now asks you to sign in, then returns you to that note.",
+      "Fixed syncing stopping after the app stayed open for a while, when renewing the sign-in failed.",
+      "Fixed Page not found when opening, by URL, a note added from the CLI or an AI app.",
+      "Fixed Connect to GitHub staying on Loading… before you connect.",
+      "The sidebar note list no longer has the name filter box. Use Search to find notes.",
+    ],
+  },
+  {
     version: "0.0.17",
     date: "2026-12-09",
     ja: [
