@@ -123,7 +123,7 @@ pub fn install() -> Result<PathBuf> {
     let before = registry::read()?;
     registry::write(&line)?;
     // タスクマネージャーで無効にされていたら、有効に戻す（install は「ログインで動かす」の指示なので）
-    registry::delete_approval()?;
+    let approved = registry::delete_approval();
     // 動いている常駐は止めてから、新しい実行ファイルで起こす（実行ファイルの場所が変わっていても、新しい内容で動く）。
     // 止められなくても起こしてみる（古い常駐が動いていれば、新しいほうは already-running で何もせずに終わる）
     let stopped = stop_daemon();
@@ -135,15 +135,19 @@ pub fn install() -> Result<PathBuf> {
         return Err(e);
     }
     stopped?;
+    approved?;
     Ok(place())
 }
 
 #[cfg(windows)]
 pub fn uninstall() -> Result<bool> {
-    let removed = registry::delete()?;
-    registry::delete_approval()?;
-    stop_daemon()?;
-    Ok(removed)
+    // どれかが失敗しても残りはやる（登録を消せなくても常駐は止める）。最初の失敗を返す
+    let removed = registry::delete();
+    let approved = registry::delete_approval();
+    let stopped = stop_daemon();
+    stopped?;
+    approved?;
+    removed
 }
 
 #[cfg(windows)]
