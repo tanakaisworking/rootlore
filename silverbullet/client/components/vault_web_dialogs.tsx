@@ -22,7 +22,6 @@ import {
   User,
 } from "preact-feather";
 import { Button } from "@silverbulletmd/silverbullet/ui";
-import type { Path } from "@silverbulletmd/silverbullet/lib/ref";
 import type { Client } from "../client.ts";
 import type { CommandHook } from "../plugos/hooks/command.ts";
 import { shortcutKeys, vaultShortcuts } from "../vault_web_shortcuts.ts";
@@ -56,21 +55,10 @@ import {
   t,
 } from "../vault_web_i18n.ts";
 
-export type VaultWebPage = "settings" | "account" | "share" | "skills" | "feedback" | "updates";
+import { openVaultWebPage, pagePaths, type VaultWebPage } from "./vault_web_pages.ts";
 
-// --- ページの場所 ---
-// 同梱のページ（Library/Std/）の下に置き、vault のノートと名前がぶつからないようにする。
-// 場所は日本語のまま変えない（英語の画面でも、ブックマークや履歴が同じページを指すように）。
-// タイトル欄とブラウザのタブ名は vaultWebPageTitle() にする（top_bar.tsx、editor_ui.tsx）。
-
-const pagePaths: Record<VaultWebPage, Path> = {
-  settings: "Library/Std/Rootlore/設定.md",
-  account: "Library/Std/Rootlore/アカウント.md",
-  share: "Library/Std/Rootlore/紹介.md",
-  skills: "Library/Std/Rootlore/スキル.md",
-  feedback: "Library/Std/Rootlore/要望.md",
-  updates: "Library/Std/Rootlore/アップデート履歴.md",
-};
+// ページの場所と開き方は vault_web_pages.ts（ノート一覧などが、この画面一式を読み込まずに使う）
+export { openVaultWebPage, type VaultWebPage };
 
 const pageTitles: Record<VaultWebPage, string> = {
   settings: t("設定", "Settings"),
@@ -120,14 +108,6 @@ export function vaultWebTopBarName(
 /** content_manager.ts で仮に作るページの中身（画面では本文の代わりに VaultWebPageView が出る） */
 export function vaultWebPageText(page: VaultWebPage): string {
   return `# ${vaultWebPageTitle(page)}\n`;
-}
-
-/** 設定・アカウント・紹介のページを開く（左のサイドバーの下のボタンと、未連携の案内から使う） */
-export function openVaultWebPage(
-  client: Client,
-  page: VaultWebPage,
-): Promise<void> {
-  return client.navigate({ path: pagePaths[page] });
 }
 
 export function registerVaultWebDialogCommands(

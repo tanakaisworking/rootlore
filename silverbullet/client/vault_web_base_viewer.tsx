@@ -382,7 +382,7 @@ function BaseView({ client, name, source: loaded, bytes }: { client: Client; nam
                               <td key={column.property}>
                                 {columnIndex === 0 ? (
                                   <a
-                                    href={`/${encodePageURI(row.name)}`}
+                                    href={encodePageURI(row.name)}
                                     className="vw-base-link"
                                     onClick={(e) => {
                                       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;

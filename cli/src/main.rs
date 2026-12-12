@@ -7,6 +7,7 @@
 // GitHub のノートはそのままにして、印付きのまとめを「ノート名.conflicted-日時.md」に残す（何も消さない）。
 
 mod linkable;
+mod local_name;
 mod net;
 mod sync;
 mod update;
@@ -501,7 +502,11 @@ fn pull(api: &mut Api) -> Result<Store> {
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
     let mut seen = CaseSeen::default();
     for e in sorted {
-        if seen.take(&e.path) {
+        // この OS で作れない名前（Windows の末尾の空白など）は、そのノートだけ飛ばす。1件のために全体を止めない
+        if !local_name::storable_here(&e.path) {
+            // 末尾の空白や制御文字が見えるように、引用符付きで出す
+            eprintln!("注意: {}ので、取り込みませんでした: {:?}", local_name::NOT_STORABLE, e.path);
+        } else if seen.take(&e.path) {
             wanted.insert(e.path, e.sha);
         } else {
             eprintln!("注意: 大文字小文字だけが違うノートやフォルダと重なるので、取り込みませんでした: {}", e.path);
@@ -1174,6 +1179,10 @@ fn check_writable(store: &Store, path: &str) -> Result<()> {
     if store.state.files.contains_key(path) {
         return Ok(());
     }
+    // 手元に写せない名前は、GitHub に書けても Windows の写しに置けない
+    if !local_name::storable_here(path) {
+        return Err(format!("{}ので、書けません: {path}", local_name::NOT_STORABLE));
+    }
     // 大文字小文字だけが違うノートを作ると、Mac や Windows の写しで片方が消える
     let mut seen = CaseSeen::default();
     for existing in store.state.files.keys() {
@@ -1293,6 +1302,8 @@ fn keep_in(dir: &Path, path: &str, data: &[u8], now: u64, keep_extension: bool) 
         Some((stem, extension)) if keep_extension && !stem.is_empty() && extension != "md" => (stem, extension),
         _ => (file_name.trim_end_matches(".md"), "md"),
     };
+    // Windows で作れない名前のノートでも、本文は必ず残す（名前だけ置ける形に替える）
+    let name = local_name::local_file_stem(name);
     for _ in 0..5 {
         let file = dir.join(format!("{name}.{}-{}.{extension}", stamp(now), random_hex(4)));
         let mut opts = fs::OpenOptions::new();

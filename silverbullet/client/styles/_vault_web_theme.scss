@@ -886,6 +886,9 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
 // ホームの「GitHubに接続」。.sb-button-primary と同じ見た目を、変数で作る
 .vw-home-connect {
   display: inline-block;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
   padding: var(--vw-button-padding-y) var(--vw-button-padding-x);
   border-radius: var(--vw-button-radius);
   background: var(--ui-accent-color);
@@ -979,6 +982,9 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
 // サイドバーの「GitHubに接続」。小さいボタンの変数を使う
 .vw-nav-connect {
   display: inline-block;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
   margin-top: 2px;
   padding: var(--vw-button-small-padding-y) var(--vw-button-small-padding-x);
   border-radius: var(--vw-button-small-radius);
