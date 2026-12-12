@@ -173,6 +173,8 @@ export const spaceTreeView: BuiltinView<TreeObj> = {
     followEditor: true,
     hasCreate: true,
     uploadFiles: true,
+    // vault-web: 検索ボタンがあるので、サイドバーの絞り込み欄は出さない
+    noFilter: true,
     foldersFirst: false,
     // vault-web: フォルダを押したら開閉だけにする（中身の一覧のページを開かない）。
     // 同じ名前のノートがあるフォルダは、ノートとして開く
