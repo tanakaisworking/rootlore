@@ -8,7 +8,7 @@
 <p align="center"><strong>Obsidian Sync alternative — zero sync, GitHub as the source of truth.</strong><br>Your Markdown notes live in GitHub. Your Mac, your browser, and your AI all read and write the same latest copy.</p>
 
 <p align="center">
-  <a href="https://github.com/tanakaisworking/rootlore/releases/latest"><strong>Download for macOS</strong></a> ·
+  <a href="https://github.com/tanakaisworking/rootlore/releases/latest"><strong>Download for macOS and Windows</strong></a> ·
   <a href="https://rootlore.app/v/">Open the web app (beta)</a> ·
   <a href="#use-with-ai-apps-mcp">Use with AI apps (MCP)</a> ·
   <a href="https://github.com/tanakaisworking/rootlore/issues/new">Send feedback</a>
@@ -83,6 +83,10 @@ The home screen reads your Git history: a year of contributions, how each folder
 3. Open Rootlore, paste the token under "Use a token", and enter the repository as `owner/repo`.
 
 The token is stored in the macOS Keychain, and the app sends your notes only to and from GitHub. You can revoke the token on GitHub at any time.
+
+### On Windows 11
+
+Download `Rootlore_<version>_x64-setup.exe` from the [latest release](https://github.com/tanakaisworking/rootlore/releases/latest) and run it; it installs for your user only. Then connect as in steps 2 and 3 above. The token is stored in Windows Credential Manager. The app also adds the `rootlore` command to your `Path`, so new terminals can run it.
 
 ### In the browser (beta)
 
