@@ -4,11 +4,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::apply::copy_original;
+
 /// パス -> blob SHA
 pub type Shas = BTreeMap<String, String>;
 
-/** 1周回で送ってよい削除の数。これを超える（または同期中のファイルの 10% を超える）と、削除を止めて確認を待つ */
+/** 1周回で送ってよい削除の数。これを超える（または同期中のファイルの 10% を超える）と、削除を止めて確認を待つ。食い違いの写しは数えない */
 pub const MAX_DELETES: usize = 20;
+/** この数までの削除は、10% の決まりでは止めない（小さい Vault で1〜2件消すたびに止まらないように） */
+pub const FEW_DELETES: usize = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -93,17 +97,30 @@ fn pair_renames(base: &Shas, actions: Vec<Action>) -> Vec<Action> {
         .collect()
 }
 
-/// 1周回の削除が多すぎるか（20 件超、または同期中のファイルの 10% 超）
-pub fn too_many_deletes(deletes: usize, synced: usize) -> bool {
-    deletes > MAX_DELETES || deletes * 10 > synced
+/// 1周回の削除が多すぎるか。deletes は食い違いの写しを除いた削除、copies は食い違いの写しの削除、synced は同期中のファイルの数。
+/// 同期中のファイルが全部消える、20 件超、または 4 件以上で同期中の 10% 超なら止める
+pub fn too_many_deletes(deletes: usize, copies: usize, synced: usize) -> bool {
+    empties(deletes + copies, synced) || deletes > MAX_DELETES || (deletes > FEW_DELETES && deletes * 10 > synced)
+}
+
+/// この削除で、同期中のファイルが1つも残らないか（食い違いの写しの削除も含めて数える）
+fn empties(deletes: usize, synced: usize) -> bool {
+    deletes > 0 && deletes >= synced
 }
 
 /// 手元の削除を、送る・止める・取り消す（GitHub の版を戻す）に分ける。synced は同期中のファイルの数、
 /// paused は前の周回から止めている削除。返り値の2つ目は、このあと止めておく削除（なければ None）。
-/// 止めている間に増えた削除も、確認があるまで送らない。名前の変更は削除に数えない
+/// 止めている間に増えた削除も、確認があるまで送らない。名前の変更は削除に数えない。
+/// 食い違いの写し（a.conflicted-20261104-153000.md など）の削除は、食い違いを片付けるふつうの操作なので数えず、止めずに送る（全部消えるときだけは止める）
 pub fn settle_deletes(actions: Vec<Action>, synced: usize, paused: Option<&BTreeSet<String>>, decision: &Decision) -> (Vec<Action>, Option<BTreeSet<String>>) {
-    let deletes = actions.iter().filter(|a| matches!(a, Action::DeleteRemote { .. })).count();
-    let hold_all = paused.is_some() || too_many_deletes(deletes, synced);
+    let is_copy = |path: &str| copy_original(path).is_some();
+    let (copies, deletes) = actions.iter().fold((0, 0), |(c, d), a| match a {
+        Action::DeleteRemote { path, .. } if is_copy(path) => (c + 1, d),
+        Action::DeleteRemote { .. } => (c, d + 1),
+        _ => (c, d),
+    });
+    let all_gone = empties(deletes + copies, synced);
+    let hold_all = paused.is_some() || too_many_deletes(deletes, copies, synced);
     let mut held = BTreeSet::new();
     let actions = actions
         .into_iter()
@@ -112,6 +129,7 @@ pub fn settle_deletes(actions: Vec<Action>, synced: usize, paused: Option<&BTree
             match decision {
                 Decision::Confirm(chosen) if chosen.contains(&path) => Action::DeleteRemote { path, sha },
                 Decision::Restore(chosen) if chosen.contains(&path) => Action::Download { path, remote: sha, local: None },
+                _ if is_copy(&path) && !all_gone => Action::DeleteRemote { path, sha },
                 Decision::Normal if !hold_all => Action::DeleteRemote { path, sha },
                 _ => {
                     held.insert(path.clone());
@@ -288,11 +306,73 @@ mod tests {
 
     #[test]
     fn mass_deletes_are_held_by_count_or_share() {
-        // (消した数, 同期中の数, 止めるか)
-        let cases = [(1, 100, false), (10, 100, false), (11, 100, true), (20, 1000, false), (21, 1000, true), (21, 10_000, true), (1, 9, true), (0, 0, false)];
-        for (deletes, synced, want) in cases {
-            assert_eq!(too_many_deletes(deletes, synced), want, "{deletes}/{synced}");
+        // (消した数, 消した食い違いの写しの数, 同期中の数, 止めるか)
+        let cases = [
+            (1, 0, 100, false),
+            (10, 0, 100, false),
+            (11, 0, 100, true),
+            (20, 1000, 1000 + 2000, false),
+            (20, 0, 1000, false),
+            (21, 0, 1000, true),
+            (21, 0, 10_000, true),
+            (0, 0, 0, false),
+            // 小さい Vault: 3件までは 10% の決まりで止めない
+            (1, 0, 5, false),
+            (1, 0, 9, false),
+            (2, 0, 9, false),
+            (3, 0, 9, false),
+            (4, 0, 9, true),
+            (4, 0, 41, false),
+            (4, 0, 39, true),
+            // 食い違いの写しは数えない
+            (0, 1, 5, false),
+            (0, 1, 9, false),
+            (0, 30, 100, false),
+            (3, 2, 9, false),
+            // 同期中のファイルが全部消えるときは、数が少なくても、写しだけでも止める
+            (1, 0, 1, true),
+            (2, 0, 2, true),
+            (1, 1, 2, true),
+            (0, 1, 1, true),
+            (5, 0, 5, true),
+        ];
+        for (deletes, copies, synced, want) in cases {
+            assert_eq!(too_many_deletes(deletes, copies, synced), want, "{deletes}+{copies}/{synced}");
         }
+    }
+
+    #[test]
+    fn deleting_a_conflict_copy_in_a_small_vault_is_sent() {
+        let delete = |p: &str| Action::DeleteRemote { path: p.to_string(), sha: format!("s-{p}") };
+        let copy = "メモ/a.conflicted-20261212-101500.md";
+        let image = "画像/b.conflicted-20261212-101500.png";
+        // 5件・9件の Vault で、食い違いの写しを1件消す
+        for synced in [5, 9] {
+            assert_eq!(settle_deletes(vec![delete(copy)], synced, None, &Decision::Normal), (vec![delete(copy)], None), "{synced}");
+            assert_eq!(settle_deletes(vec![delete(image)], synced, None, &Decision::Normal), (vec![delete(image)], None), "{synced}");
+        }
+        // ふつうのノートを1件消すのも送る
+        assert_eq!(settle_deletes(vec![delete("a.md")], 5, None, &Decision::Normal), (vec![delete("a.md")], None));
+        // ほかの削除を止めている間も、写しの削除は送る（止めるのはほかの削除だけ）
+        let paused: BTreeSet<String> = ["x.md".to_string()].into();
+        let (got, held) = settle_deletes(vec![delete("x.md"), delete(copy)], 9, Some(&paused), &Decision::Normal);
+        assert_eq!(got, vec![Action::HoldLocalDelete { path: "x.md".into() }, delete(copy)]);
+        assert_eq!(held, Some(paused));
+        // 大量の削除は、写しが混ざっていても止める
+        let mut many: Vec<Action> = (0..5).map(|i| delete(&format!("n{i}.md"))).collect();
+        many.push(delete(copy));
+        let (got, held) = settle_deletes(many, 20, None, &Decision::Normal);
+        assert_eq!(held.map(|h| h.len()), Some(5));
+        assert!(got.contains(&delete(copy)), "{got:?}");
+        // 全部消えるときは、写しも含めて1件も送らない
+        let (got, held) = settle_deletes(vec![delete("a.md"), delete(copy)], 2, None, &Decision::Normal);
+        assert!(got.iter().all(|a| matches!(a, Action::HoldLocalDelete { .. })), "{got:?}");
+        assert_eq!(held.map(|h| h.len()), Some(2));
+        let (got, _) = settle_deletes(vec![delete("a.md")], 1, None, &Decision::Normal);
+        assert_eq!(got, vec![Action::HoldLocalDelete { path: "a.md".into() }]);
+        // 「.conflicted-」を含むだけのふつうの名前は写しではない
+        let (got, _) = settle_deletes((0..4).map(|i| delete(&format!("x.conflicted-notes{i}.md"))).collect(), 9, None, &Decision::Normal);
+        assert!(got.iter().all(|a| matches!(a, Action::HoldLocalDelete { .. })), "{got:?}");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // 常駐同期の自動起動。macOS は launchd の LaunchAgent（~/Library/LaunchAgents/app.rootlore.sync.plist）に登録する。
 // ログインのたびに rootlore sync run を起こし（RunAtLoad）、異常終了したときだけ起こし直す（KeepAlive の SuccessfulExit = false）。
-// ログは ~/Library/Logs/Rootlore/sync.log。実行ファイルはリンク先をたどった絶対パスで書く（Homebrew などのリンクが変わっても動く）。
+// ログは ~/Library/Logs/Rootlore/sync.log。5MB を超えたら sync.log.1 に1世代だけ残す（keep_log_small）。
+// 実行ファイルはリンク先をたどった絶対パスで書く（Homebrew などのリンクが変わっても動く）。
 // Windows は HKCU\Software\Microsoft\Windows\CurrentVersion\Run に「rootlore sync run」を窓なしで登録する設計（#18 の配布まで未対応）。
 
 use std::fs;
@@ -9,6 +10,8 @@ use std::path::{Path, PathBuf};
 use crate::Result;
 
 pub const LABEL: &str = "app.rootlore.sync";
+/** sync.log がこれを超えたら、sync.log.1 に移して空にする */
+pub const LOG_LIMIT: u64 = 5 * 1024 * 1024;
 #[cfg(not(target_os = "macos"))]
 const UNSUPPORTED: &str = "この OS では、まだ自動起動に対応していません（Windows は配布の準備ができてから対応します）。rootlore sync run を開いたままにすると同期を続けます";
 
@@ -123,6 +126,35 @@ pub fn write_plist(places: &Places, exe: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// ログが limit を超えていたら、path.1 に写して（前の .1 は上書き）空にする。移したら true。
+/// launchd はログを追記で開いて常駐に渡すので、名前を変えずに空にすれば、常駐はそのまま空のログの先頭から書き続ける
+/// （名前を変えると、常駐は開いたままの古いファイル＝.1 に書き続けてしまう）
+pub fn rotate_log(path: &Path, limit: u64) -> std::io::Result<bool> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.len() > limit => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let mut old = path.as_os_str().to_owned();
+    old.push(".1");
+    fs::copy(path, PathBuf::from(old))?;
+    fs::OpenOptions::new().write(true).open(path)?.set_len(0)?;
+    Ok(true)
+}
+
+/// 常駐のログ（~/Library/Logs/Rootlore/sync.log）が大きくなりすぎないようにする。移したら true
+#[cfg(target_os = "macos")]
+pub fn keep_log_small() -> std::io::Result<bool> {
+    let places = places().map_err(std::io::Error::other)?;
+    rotate_log(&places.log_path(), LOG_LIMIT)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keep_log_small() -> std::io::Result<bool> {
+    Ok(false)
+}
+
 #[cfg(target_os = "macos")]
 pub fn install() -> Result<PathBuf> {
     let places = places()?;
@@ -223,6 +255,38 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(resolve_exe(&root.join("missing")).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_log_keeps_one_older_file_once_it_grows_past_the_limit() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("rootlore-log-test-{}", crate::random_hex(6)));
+        fs::create_dir_all(&root).unwrap();
+        let log = root.join("sync.log");
+        let old = root.join("sync.log.1");
+        // まだないログには何もしない
+        assert!(!rotate_log(&log, 10).unwrap());
+        assert!(!log.exists() && !old.exists());
+        // launchd と同じく追記で開いたまま書き続ける
+        let mut writer = fs::OpenOptions::new().create(true).append(true).open(&log).unwrap();
+        writer.write_all(b"first line\n").unwrap();
+        // 上限以下なら触らない
+        assert!(!rotate_log(&log, 11).unwrap());
+        assert_eq!(fs::read(&log).unwrap(), b"first line\n");
+        // 上限を超えたら .1 に残して空にする
+        writer.write_all(b"second\n").unwrap();
+        assert!(rotate_log(&log, 11).unwrap());
+        assert_eq!(fs::read(&old).unwrap(), b"first line\nsecond\n");
+        assert_eq!(fs::metadata(&log).unwrap().len(), 0);
+        // 開いたままの書き手は、空になったログの先頭から続ける（穴や NUL が入らない）
+        writer.write_all(b"third\n").unwrap();
+        assert_eq!(fs::read(&log).unwrap(), b"third\n");
+        // 次に超えたときは、前の .1 を上書きする（残すのは1世代だけ）
+        writer.write_all(b"fourth line\n").unwrap();
+        assert!(rotate_log(&log, 11).unwrap());
+        assert_eq!(fs::read(&old).unwrap(), b"third\nfourth line\n");
+        assert!(!root.join("sync.log.2").exists());
         let _ = fs::remove_dir_all(root);
     }
 }
