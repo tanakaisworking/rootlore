@@ -11,7 +11,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $Repository -ne $env:GITHUB_REPOSITORY -or $Branch -cnotmatch '^rootlore-ci-note-\d+-\d+-[a-f0-9]{32}$') {
+if ($env:GITHUB_ACTIONS -ne 'true' -or !$env:ROOTLORE_GITHUB_TOKEN -or $Repository -ne $env:GITHUB_REPOSITORY -or $Branch -cnotmatch '^rootlore-ci-note-\d+-\d+-[a-f0-9]{32}$') {
     throw 'This check requires a disposable Actions runner and the temporary branch of this run'
 }
 
