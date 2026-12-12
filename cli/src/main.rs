@@ -102,7 +102,22 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     }
     let tmp = path.with_file_name(format!(".{}.vw-tmp-{}", path.file_name().unwrap().to_string_lossy(), random_hex(6)));
     fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut result = fs::rename(&tmp, path);
+    // Windows: ほかのプログラム（ウイルス対策、検索の索引、ファイルを開いたままのアプリ）が一瞬つかんでいると、置き換えが断られる。少し待ってやり直す
+    #[cfg(windows)]
+    for _ in 0..5 {
+        if !result.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(32)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        result = fs::rename(&tmp, path);
+    }
+    result.map_err(|e| {
+        // 置き換えられなかった書きかけを残さない（同期フォルダに .vw-tmp- が溜まらないように）
+        let _ = fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
 }
 
 /// 同時に動いた CLI（人の操作と AI など）が、取り込みやトークンの更新を重ねないための鍵。
@@ -1565,7 +1580,8 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
                                  .conflicted-日時 の写しに残し、終了コード 3。画像や PDF は両方の版を残す）
   rootlore sync status [--json]  同期の状態（未解消の食い違いがあれば終了コード 3）
   rootlore sync run              同期を動かし続ける（変更を見張って2〜10秒でまとめて送り、60秒ごとに取り込む。5分ごとに全体を読み直す）
-  rootlore sync install          ログインしたら sync run が動くように登録する（macOS。ログは ~/Library/Logs/Rootlore/sync.log）
+  rootlore sync install          ログインしたら sync run が動くように登録し、今すぐ動かす（macOS と Windows。ログは
+                                 macOS ~/Library/Logs/Rootlore/sync.log、Windows %LOCALAPPDATA%\\jp.hibachi.rootlore\\logs\\sync.log）
   rootlore sync uninstall        自動起動から外して止める
   rootlore sync pause / resume   常駐の同期を一時停止する / 再開する
   rootlore sync config --interval 秒  常駐が取り込む間隔（既定 60、最短 30）

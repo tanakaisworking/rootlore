@@ -124,7 +124,7 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
       </p>
       {screen === "loading" && <p className="vw-dialog-note">{t("読み込み中…", "Loading…")}</p>}
       {screen === "error" && <p className="vw-connect-error" role="alert">{t("同期の状態を読み込めませんでした。", "Couldn't load the sync status.")}</p>}
-      {screen === "unsupported" && <p className="vw-dialog-note">{t("今は Mac でだけ使えます。", "Available on Mac only for now.")}</p>}
+      {screen === "unsupported" && <p className="vw-dialog-note">{t("今は Mac と Windows でだけ使えます。", "Available on Mac and Windows only for now.")}</p>}
       {screen === "no-cli" && (
         <p className="vw-dialog-note">
           {t("このアプリには同期のためのコマンドが入っていません。最新版を入れ直してください。", "This copy of the app doesn't include the sync tool. Reinstall the latest version.")}
@@ -261,7 +261,7 @@ function ReadyView({ overview: o, busy, repoPrivate, run, open }: {
       )}
       <div className="vw-sync-actions">
         <Button variant="primary" disabled={!o.folderOk} onClick={() => void open()}>{t("Obsidian で開く", "Open in Obsidian")}</Button>
-        <Button disabled={!o.folderOk} onClick={() => void syncNative.revealFolder().catch(() => false)}>{t("Finder で表示", "Show in Finder")}</Button>
+        <Button disabled={!o.folderOk} onClick={() => void syncNative.revealFolder().catch(() => false)}>{t("フォルダを表示", "Show folder")}</Button>
       </div>
       {conflicts.length > 0 && (
         <div className="vw-sync-conflicts" role="status">

@@ -94,7 +94,7 @@ export function stopReasonText(reason: string | null | undefined): string | null
     case "deletes":
       return t(
         "一度に多くのファイルが消えたため、削除の送信を止めています。ターミナルで rootlore sync confirm-deletes を実行すると送信し、rootlore sync restore を実行すると手元に戻します。",
-        "Many files were deleted at once, so the deletions are on hold. In Terminal, run rootlore sync confirm-deletes to send them, or rootlore sync restore to bring the files back.",
+        "Many files were deleted at once, so the deletions are on hold. In a terminal, run rootlore sync confirm-deletes to send them, or rootlore sync restore to bring the files back.",
       );
     default:
       return t("同期を止めています。", "Sync is on hold.");

@@ -2,7 +2,7 @@
 // ログインのたびに rootlore sync run を起こし（RunAtLoad）、異常終了したときだけ起こし直す（KeepAlive の SuccessfulExit = false）。
 // ログは ~/Library/Logs/Rootlore/sync.log。5MB を超えたら sync.log.1 に1世代だけ残す（keep_log_small）。
 // 実行ファイルはリンク先をたどった絶対パスで書く（Homebrew などのリンクが変わっても動く）。
-// Windows は HKCU\Software\Microsoft\Windows\CurrentVersion\Run に「rootlore sync run」を窓なしで登録する設計（#18 の配布まで未対応）。
+// Windows は HKCU\Software\Microsoft\Windows\CurrentVersion\Run に登録する（windows_run.rs。install などは下で同じ名前に付け替える）。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,8 +12,11 @@ use crate::Result;
 pub const LABEL: &str = "app.rootlore.sync";
 /** sync.log がこれを超えたら、sync.log.1 に移して空にする */
 pub const LOG_LIMIT: u64 = 5 * 1024 * 1024;
-#[cfg(not(target_os = "macos"))]
-const UNSUPPORTED: &str = "この OS では、まだ自動起動に対応していません（Windows は配布の準備ができてから対応します）。rootlore sync run を開いたままにすると同期を続けます";
+#[cfg(not(any(target_os = "macos", windows)))]
+const UNSUPPORTED: &str = "この OS では、まだ自動起動に対応していません（macOS と Windows だけです）。rootlore sync run を開いたままにすると同期を続けます";
+
+#[cfg(windows)]
+pub use super::windows_run::{install, installed, keep_log_small, uninstall};
 
 /// 自動起動に書く実行ファイル。リンクをたどった先の絶対パス
 pub fn resolve_exe(exe: &Path) -> Result<PathBuf> {
@@ -150,9 +153,18 @@ pub fn keep_log_small() -> std::io::Result<bool> {
     rotate_log(&places.log_path(), LOG_LIMIT)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn keep_log_small() -> std::io::Result<bool> {
     Ok(false)
+}
+
+/// 常駐のログの場所（案内用）
+pub fn log_hint() -> String {
+    if cfg!(windows) {
+        super::windows_run::log_path().map(|p| p.display().to_string()).unwrap_or_else(|| r"%LOCALAPPDATA%\jp.hibachi.rootlore\logs\sync.log".into())
+    } else {
+        "~/Library/Logs/Rootlore/sync.log".into()
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -200,17 +212,17 @@ pub fn installed() -> bool {
     places().is_ok_and(|p| p.plist_path().is_file())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn install() -> Result<PathBuf> {
     Err(UNSUPPORTED.into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn uninstall() -> Result<bool> {
     Err(UNSUPPORTED.into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn installed() -> bool {
     false
 }

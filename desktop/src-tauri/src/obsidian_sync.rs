@@ -3,6 +3,7 @@
 //! - CLI の設定（sync.json）と、常駐が書く status.json を読んで、様子を返す（cli/src/sync/status.rs と同じ判定）
 //! - 決まった操作だけを、引数の配列で CLI に渡して動かす（シェルを通さない。フォルダは選んだものか既定の候補だけ）
 //! - obsidian://open?path=… で同期フォルダや食い違ったノートを Obsidian で開く
+//! Windows では、CLI を窓なし（CREATE_NO_WINDOW）で動かし、自動起動の登録は HKCU の Run の値で確かめる（cli/src/sync/windows_run.rs）。
 //! ログには段階と操作の名前と終了コードだけを残し、パスや CLI の出力は残さない。
 use std::fs::{File, TryLockError};
 use std::io::Read;
@@ -16,7 +17,7 @@ use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-/// CLI の自動起動の名前（cli/src/sync/launchd.rs の LABEL）
+/// CLI の自動起動の名前（cli/src/sync/launchd.rs の LABEL。Windows では Run の値の名前）
 const LAUNCH_LABEL: &str = "app.rootlore.sync";
 /// 同期フォルダの目印（cli/src/sync/config.rs の MARKER）
 const MARKER: &str = ".rootlore-sync";
@@ -60,7 +61,7 @@ pub struct Status {
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
-    /// この OS で使えるか（常駐の自動起動は今は macOS だけ）
+    /// この OS で使えるか（常駐の自動起動は macOS と Windows）
     pub supported: bool,
     /// 同梱の CLI が見つかったか
     pub cli: bool,
@@ -137,7 +138,34 @@ pub fn default_folder(home: &Path, repo: Option<&str>) -> PathBuf {
     }
 }
 
-pub fn overview(places: &Places, supported: bool, cli: bool, app_repo: Option<&str>) -> Overview {
+/// ログインしたら常駐が動くよう登録してあるか（macOS は LaunchAgent の plist、Windows は HKCU の Run の値）
+pub fn autostart_registered(places: &Places) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = places;
+        registry_value_exists(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", Some(LAUNCH_LABEL))
+    }
+    #[cfg(not(windows))]
+    places.launch_agents.join(format!("{LAUNCH_LABEL}.plist")).is_file()
+}
+
+/// レジストリに値があるか（value が None なら既定の値）
+#[cfg(windows)]
+fn registry_value_exists(root: windows_sys::Win32::System::Registry::HKEY, key: &str, value: Option<&str>) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_ANY};
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(key);
+    let value = value.map(wide);
+    let mut size: u32 = 0;
+    // SAFETY: 大きさだけを問い合わせる。文字列は NUL で終わる UTF-16
+    let status = unsafe {
+        RegGetValueW(root, key.as_ptr(), value.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()), RRF_RT_ANY, std::ptr::null_mut(), std::ptr::null_mut(), &mut size)
+    };
+    status == ERROR_SUCCESS
+}
+
+pub fn overview(places: &Places, supported: bool, cli: bool, autostart: bool, app_repo: Option<&str>) -> Overview {
     let config = load_config(places);
     let default = default_folder(&places.home, config.as_ref().map(|c| c.repo.as_str()).or(app_repo));
     let Some(config) = config else {
@@ -167,7 +195,7 @@ pub fn overview(places: &Places, supported: bool, cli: bool, app_repo: Option<&s
         repo: Some(format!("{}/{} ({})", config.owner, config.repo, config.branch)),
         obsidian: config.obsidian,
         allow_public: config.allow_public,
-        autostart: places.launch_agents.join(format!("{LAUNCH_LABEL}.plist")).is_file(),
+        autostart,
         daemon: daemon_of(&root),
         status,
         default_folder: default.to_string_lossy().into_owned(),
@@ -226,7 +254,16 @@ fn tail(text: &str, limit: usize) -> String {
 
 /// CLI を動かして待つ。止まったら timeout で終わらせる。出力は別スレッドで読む（溜まって止まらないように）
 pub fn run_cli(cli: &Path, args: &[String], timeout: Duration) -> ActionResult {
-    let mut child = match Command::new(cli).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+    let mut command = Command::new(cli);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Windows: アプリは窓のプログラムなので、そのままコンソールのプログラムを動かすと黒い窓が開く
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => return ActionResult { ok: false, code: None, output: e.to_string(), timed_out: false },
     };
@@ -255,14 +292,35 @@ pub fn run_cli(cli: &Path, args: &[String], timeout: Duration) -> ActionResult {
     ActionResult { ok: code == Some(0), code, output: tail(output.trim(), OUTPUT_LIMIT), timed_out }
 }
 
-/// 同梱の CLI。.app から起動したときは中の rootlore-cli、開発中は ~/.local/bin/rootlore
+/// 同梱の CLI。.app から起動したときは中の rootlore-cli、開発中は ~/.local/bin/rootlore。
+/// Windows はインストール先の bin\rootlore.exe（アプリが起動のたびに写す PATH の rootlore。cli_path.rs）、なければ rootlore-cli.exe
 fn cli_path(home: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     if let Some(cli) = crate::cli_link::bundled_cli() {
         return Some(cli);
     }
+    #[cfg(windows)]
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) {
+        if let Some(cli) = [dir.join(crate::cli_path::BIN_DIR).join("rootlore.exe"), dir.join("rootlore-cli.exe")].into_iter().find(|p| p.is_file()) {
+            return Some(cli);
+        }
+    }
     let dev = home.join(".local/bin/rootlore");
     dev.is_file().then_some(dev)
+}
+
+/// アプリの更新で同梱の CLI が新しくなったとき、自動起動を登録していれば、新しい版で常駐を起こし直す（Windows。
+/// macOS の rootlore update のあとの登録し直しと同じ）。待たずに戻る。結果は終了コードだけをログに残す
+#[cfg(windows)]
+pub fn restart_after_update(app: &tauri::AppHandle, cli: PathBuf) {
+    let Some(places) = Places::of(app) else { return };
+    if !autostart_registered(&places) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let result = run_cli(&cli, &["sync".into(), "install".into()], Duration::from_secs(60));
+        log_stage(if result.ok { "sync-restart-after-update" } else { "sync-restart-after-update-failed" }, "install", result.code);
+    });
 }
 
 /// ノートのパス（同期フォルダの中の相対パス）。外に出るもの、絶対パス、空は受け付けない
@@ -290,6 +348,18 @@ pub fn obsidian_url(path: &Path) -> String {
 
 /// Obsidian が入っているか（いつもの場所と、Spotlight で bundle id を探す）
 fn obsidian_installed(home: &Path) -> bool {
+    // Windows: Obsidian は obsidian:// を開くプログラムとして登録される（HKCU か HKLM の Software\Classes\obsidian）
+    #[cfg(windows)]
+    {
+        let _ = home;
+        registry_value_exists(windows_sys::Win32::System::Registry::HKEY_CLASSES_ROOT, r"obsidian\shell\open\command", None)
+    }
+    #[cfg(not(windows))]
+    obsidian_installed_mac(home)
+}
+
+#[cfg(not(windows))]
+fn obsidian_installed_mac(home: &Path) -> bool {
     if [PathBuf::from("/Applications/Obsidian.app"), home.join("Applications/Obsidian.app")].iter().any(|p| p.is_dir()) {
         return true;
     }
@@ -323,7 +393,8 @@ pub async fn sync_overview(app: tauri::AppHandle) -> Result<Overview, String> {
         crate::guard::run("sync-overview", || {
             let places = Places::of(&app).ok_or("places")?;
             let cli = cli_path(&places.home).is_some();
-            Ok(overview(&places, cfg!(target_os = "macos"), cli, connected_repo(&app).as_deref()))
+            let autostart = autostart_registered(&places);
+            Ok(overview(&places, cfg!(any(target_os = "macos", windows)), cli, autostart, connected_repo(&app).as_deref()))
         })
         .unwrap_or_else(|| Err("panic".into()))
     })
@@ -477,7 +548,7 @@ mod tests {
     #[test]
     fn not_set_up_suggests_a_folder_named_after_the_connected_repository() {
         let root = temp("none");
-        let o = overview(&places(&root), true, true, Some("vault"));
+        let o = overview(&places(&root), true, true, false, Some("vault"));
         assert!(!o.configured);
         assert_eq!(o.daemon, "stopped");
         assert_eq!(o.default_folder, root.join("home").join("Documents").join("Rootlore").join("vault").to_string_lossy());
@@ -496,7 +567,7 @@ mod tests {
                "conflicts":[{"note":"a.md","copy":"a.conflicted-20261212-101010.md"}],"stopReason":"deletes","lastError":null}"#,
         )
         .unwrap();
-        let o = overview(&p, true, true, None);
+        let o = overview(&p, true, true, false, None);
         assert!(o.configured && o.folder_ok && o.obsidian && !o.allow_public && !o.autostart);
         assert_eq!(o.folder.as_deref(), Some(folder.to_string_lossy().as_ref()));
         assert_eq!(o.repo.as_deref(), Some("me/notes (main)"));
@@ -514,7 +585,7 @@ mod tests {
         let (p, folder, state) = set_up(&root);
         fs::write(state.join("status.json"), "{not json").unwrap();
         fs::remove_file(folder.join(MARKER)).unwrap();
-        let o = overview(&p, true, true, None);
+        let o = overview(&p, true, true, false, None);
         assert!(o.configured && !o.folder_ok);
         assert_eq!(o.status, None);
     }
@@ -525,14 +596,24 @@ mod tests {
         let (p, _, state) = set_up(&root);
         let lock = File::create(state.join("daemon.lock")).unwrap();
         lock.lock().unwrap();
-        assert_eq!(overview(&p, true, true, None).daemon, "running");
+        assert_eq!(overview(&p, true, true, false, None).daemon, "running");
         fs::write(state.join("paused"), "").unwrap();
-        assert_eq!(overview(&p, true, true, None).daemon, "paused");
+        assert_eq!(overview(&p, true, true, false, None).daemon, "paused");
+        assert!(overview(&p, true, true, true, None).autostart);
+        drop(lock);
+        assert_eq!(overview(&p, true, true, false, None).daemon, "stopped");
+    }
+
+    /// macOS は LaunchAgent の plist で確かめる（Windows はレジストリなので、この形では確かめない）
+    #[cfg(not(windows))]
+    #[test]
+    fn autostart_is_the_launch_agent_plist() {
+        let root = temp("autostart");
+        let p = places(&root);
+        assert!(!autostart_registered(&p));
         fs::create_dir_all(&p.launch_agents).unwrap();
         fs::write(p.launch_agents.join("app.rootlore.sync.plist"), "").unwrap();
-        assert!(overview(&p, true, true, None).autostart);
-        drop(lock);
-        assert_eq!(overview(&p, true, true, None).daemon, "stopped");
+        assert!(autostart_registered(&p));
     }
 
     #[test]
@@ -541,7 +622,7 @@ mod tests {
         let p = places(&root);
         fs::create_dir_all(&p.config).unwrap();
         fs::write(p.config.join("sync.json"), r#"{"id":"../x","path":"/v","owner":"a","repo":"b","branch":"main"}"#).unwrap();
-        assert!(!overview(&p, true, true, None).configured);
+        assert!(!overview(&p, true, true, false, None).configured);
     }
 
     #[test]

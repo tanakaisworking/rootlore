@@ -4,7 +4,7 @@
 // 手元を書き換えるのは書く直前の SHA が base と同じときだけで、違えば手元に残した base の本文で3方向にまとめる
 // （GitHub に base を聞かないので、オフラインから戻ったあとも動く）。添付は3方向でまとめず、両方の版を残す。
 // 同期するファイルの決まりは rules.rs（Worker の file_rules.ts と同じ）。.obsidian/ は設定したときだけ、許可リストのものだけ。
-// 常駐（rootlore sync run）は daemon.rs、自動起動は launchd.rs、OS 通知は alert.rs、status.json は status.rs。
+// 常駐（rootlore sync run）は daemon.rs、自動起動は launchd.rs（macOS）と windows_run.rs（Windows）、OS 通知は alert.rs、status.json は status.rs。
 
 mod alert;
 mod apply;
@@ -19,6 +19,7 @@ mod state;
 mod status;
 #[cfg(test)]
 mod tests;
+mod windows_run;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -413,7 +414,7 @@ fn install() -> Result<()> {
     config::load()?.ok_or(NOT_STARTED)?;
     let plist = launchd::install()?;
     println!("自動起動に登録しました。ログインすると同期が動き続けます（{}）。", plist.display());
-    println!("ログ: ~/Library/Logs/Rootlore/sync.log ／ 止める: rootlore sync pause ／ 外す: rootlore sync uninstall");
+    println!("ログ: {} ／ 止める: rootlore sync pause ／ 外す: rootlore sync uninstall", launchd::log_hint());
     Ok(())
 }
 

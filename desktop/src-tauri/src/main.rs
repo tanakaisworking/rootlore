@@ -215,9 +215,10 @@ fn link_cli() {
 }
 
 /// 同梱した CLI を PATH の rootlore にする（cli_path.rs）。インストールした場所（uninstall.exe がある）から
-/// 起動したときだけ。cargo run では PATH を変えない。失敗してもアプリは止めない
+/// 起動したときだけ。cargo run では PATH を変えない。失敗してもアプリは止めない。
+/// 写し直した（アプリが更新された）ときは、自動起動の常駐を新しい版で起こし直す（obsidian_sync::restart_after_update）
 #[cfg(windows)]
-fn put_cli_on_path() {
+fn put_cli_on_path(app: &tauri::AppHandle) {
     let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)) else {
         return;
     };
@@ -228,7 +229,10 @@ fn put_cli_on_path() {
     let bin = dir.join(cli_path::BIN_DIR);
     match cli_path::refresh_copy(&cli, &bin) {
         Ok(cli_path::Copied::Kept) => {}
-        Ok(cli_path::Copied::Copied) => log(&format!("cli-path copied {}", bin.join("rootlore.exe").display())),
+        Ok(cli_path::Copied::Copied) => {
+            log(&format!("cli-path copied {}", bin.join("rootlore.exe").display()));
+            obsidian_sync::restart_after_update(app, bin.join("rootlore.exe"));
+        }
         Err(e) => return log(&format!("cli-path-copy-failed {e}")),
     }
     match cli_path::add_to_user_path(&bin) {
@@ -634,7 +638,10 @@ fn main() {
             guard::run("cli-link", link_cli);
             // PATH の変更を知らせる処理は、応答しないウインドウを最大5秒待つので、起動を止めないよう別のスレッドで
             #[cfg(windows)]
-            std::thread::spawn(|| guard::run("cli-path", put_cli_on_path));
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || guard::run("cli-path", || put_cli_on_path(&handle)));
+            }
             menu::apply(app.handle(), "en", false).map_err(std::io::Error::other)?;
             // 同梱した画面を、手元のサーバー（127.0.0.1）で配る。
             // 画面は同梱なので、うちのサーバーが止まっても開ける（GitHub には直接つなぐ）
