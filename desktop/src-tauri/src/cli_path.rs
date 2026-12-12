@@ -21,6 +21,8 @@ pub enum Copied {
 /// bin_dir\rootlore.exe を source と同じ中身にする。大きさと更新時刻が同じなら触らない
 pub fn refresh_copy(source: &Path, bin_dir: &Path) -> io::Result<Copied> {
     fs::create_dir_all(bin_dir)?;
+    // 前に脇へ寄せたもの（そのとき動いていて消せなかった）を、毎回の起動で片付ける
+    remove_old_copies(bin_dir);
     let target = bin_dir.join(NAME);
     let src = fs::metadata(source)?;
     let modified = src.modified()?;
@@ -58,15 +60,34 @@ fn remove_old_copies(bin_dir: &Path) {
     }
 }
 
-/// PATH（; 区切り）に dir がなければ、末尾に足した値。あれば None（大文字小文字と末尾の \ は区別しない）
-pub fn path_with(current: &str, dir: &str) -> Option<String> {
-    let normal = |entry: &str| entry.trim().trim_end_matches('\\').to_lowercase();
+/// PATH（; 区切り）に dir がなければ、末尾に足した値。あれば None。
+/// 大文字小文字・末尾の \・引用符は区別せず、%LOCALAPPDATA% などは var で展開してから比べる
+pub fn path_with(current: &str, dir: &str, var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let normal = |entry: &str| expand(entry.trim().trim_matches('"'), &var).trim_end_matches('\\').to_lowercase();
     let wanted = normal(dir);
     if current.split(';').any(|entry| normal(entry) == wanted) {
         return None;
     }
     let base = current.trim_end_matches(';');
     Some(if base.is_empty() { dir.to_string() } else { format!("{base};{dir}") })
+}
+
+/// %NAME% を環境変数の値にする（無い名前と、閉じていない % はそのまま）
+fn expand(text: &str, var: &impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else { break };
+        out.push_str(&rest[..start]);
+        match var(&after[..end]) {
+            Some(value) => out.push_str(&value),
+            None => out.push_str(&rest[start..start + end + 2]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// ユーザーの PATH（HKCU\Environment の Path）に dir を足す。足したら true。
@@ -123,7 +144,7 @@ fn update_path_value(key: windows_sys::Win32::System::Registry::HKEY, dir: &str)
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         String::from_utf16(&buf[..len]).map_err(|_| "PATH が読めない文字を含みます".to_string())?
     };
-    let Some(next) = path_with(&current, dir) else { return Ok(false) };
+    let Some(next) = path_with(&current, dir, |name| std::env::var(name).ok()) else { return Ok(false) };
     let wide: Vec<u16> = next.encode_utf16().chain(Some(0)).collect();
     // SAFETY: wide は NUL で終わる UTF-16
     let status = unsafe { RegSetValueExW(key, name, 0, kind, wide.as_ptr().cast(), (wide.len() * 2) as u32) };
@@ -141,11 +162,15 @@ mod tests {
     #[test]
     fn adds_the_folder_only_once() {
         let dir = r"C:\Users\a\AppData\Local\Rootlore\bin";
-        assert_eq!(path_with("", dir).as_deref(), Some(dir));
-        assert_eq!(path_with(r"C:\x;%USERPROFILE%\y;", dir), Some(format!(r"C:\x;%USERPROFILE%\y;{dir}")));
-        assert_eq!(path_with(r"C:\x;c:\users\a\appdata\local\rootlore\bin\", dir), None);
-        assert_eq!(path_with(&format!(" {dir} ;C:\\x"), dir), None);
-        assert_eq!(path_with(r"C:\Users\a\AppData\Local\Rootlore", dir), Some(format!(r"C:\Users\a\AppData\Local\Rootlore;{dir}")));
+        let var = |name: &str| (name.eq_ignore_ascii_case("LOCALAPPDATA")).then(|| r"C:\Users\a\AppData\Local".to_string());
+        assert_eq!(path_with("", dir, var).as_deref(), Some(dir));
+        assert_eq!(path_with(r"C:\x;%USERPROFILE%\y;", dir, var), Some(format!(r"C:\x;%USERPROFILE%\y;{dir}")));
+        assert_eq!(path_with(r"C:\x;c:\users\a\appdata\local\rootlore\bin\", dir, var), None);
+        assert_eq!(path_with(&format!(" {dir} ;C:\\x"), dir, var), None);
+        assert_eq!(path_with(&format!("\"{dir}\""), dir, var), None);
+        assert_eq!(path_with(r"%LOCALAPPDATA%\Rootlore\bin", dir, var), None);
+        assert_eq!(path_with(r"%NOPE%\Rootlore\bin;50%", dir, var), Some(format!(r"%NOPE%\Rootlore\bin;50%;{dir}")));
+        assert_eq!(path_with(r"C:\Users\a\AppData\Local\Rootlore", dir, var), Some(format!(r"C:\Users\a\AppData\Local\Rootlore;{dir}")));
     }
 
     fn temp(name: &str) -> PathBuf {
@@ -164,6 +189,10 @@ mod tests {
         assert_eq!(refresh_copy(&cli, &bin).unwrap(), Copied::Copied);
         assert_eq!(fs::read_to_string(bin.join(NAME)).unwrap(), "v1");
         assert_eq!(refresh_copy(&cli, &bin).unwrap(), Copied::Kept);
+        // 前の起動で消せなかった古い写しは、写し直さない起動でも片付く
+        fs::write(bin.join(format!("{NAME}.old-1")), "stale").unwrap();
+        assert_eq!(refresh_copy(&cli, &bin).unwrap(), Copied::Kept);
+        assert!(!bin.join(format!("{NAME}.old-1")).exists());
         // アプリの更新で新しくなった
         fs::write(&cli, "v2-new").unwrap();
         assert_eq!(refresh_copy(&cli, &bin).unwrap(), Copied::Copied);
