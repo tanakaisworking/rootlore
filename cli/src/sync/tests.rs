@@ -611,6 +611,27 @@ fn mass_deletes_pause_until_confirmed_or_restored() {
 }
 
 #[test]
+fn in_a_small_vault_deleting_the_conflict_copy_or_a_note_is_sent() {
+    let mut w = World::new(&[("a.md", "A\n"), ("b.md", "B\n"), ("c.md", "C\n"), ("diff.md", "GitHub の版\n")], &[("diff.md", "手元の版\n")]);
+    let r = w.sync();
+    let copy = r.conflicts[0].1.clone();
+    assert!(w.remote(&copy).is_some());
+    assert_eq!(w.ctx.dir.load().unwrap().files.len(), 5);
+    // 5件の Vault で写しを消す（同期中の 10% を超えるが、食い違いの片付けなので止めない）
+    w.remove(&copy);
+    let r = w.sync();
+    assert_eq!(r.deleted, [copy.clone()], "{r:?}");
+    assert!(w.remote(&copy).is_none());
+    assert_eq!(w.ctx.dir.load().unwrap().paused_deletes, None);
+    // ふつうのノートを1件消すのも送る
+    w.remove("b.md");
+    let r = w.sync();
+    assert_eq!(r.deleted, ["b.md"], "{r:?}");
+    assert_eq!(w.remote_paths(), ["a.md", "c.md", "diff.md"]);
+    assert_eq!(w.ctx.dir.load().unwrap().paused_deletes, None);
+}
+
+#[test]
 fn a_missing_folder_or_marker_or_unreadable_subfolder_stops_without_deleting() {
     let mut files = many(20);
     files.push(("中/x.md".into(), "X\n".into()));
@@ -975,6 +996,29 @@ mod daemon_runs {
         // ログインし直すと止まっていた理由が消える
         assert_eq!(runner.run(Job::Pull, t0 + Duration::from_secs(200), &c, &d, ctx(&w)), Outcome::Done);
         assert!(status_json(&w)["stopReason"].is_null());
+    }
+
+    #[test]
+    fn a_temporary_server_error_while_refreshing_the_login_is_not_announced_as_an_expired_login() {
+        let w = World::new(&[("a.md", "A\n")], &[]);
+        let alerts: Arc<Mutex<Vec<Alert>>> = Arc::default();
+        let got = alerts.clone();
+        let mut runner = Runner::new(Instant::now(), Duration::from_secs(60), Notifier::new(Box::new(move |a: &Alert| got.lock().unwrap().push(a.clone()))));
+        let (c, d) = (config(&w), dir(&w));
+        let t0 = Instant::now();
+        // Worker の 503 と、Worker が GitHub に届かなかったとき（401 {"error":"refresh"}）
+        for (i, (code, body)) in [(503, ""), (401, r#"{"error":"refresh"}"#), (502, "")].into_iter().enumerate() {
+            let e = crate::refresh_failure(code, body);
+            let outcome = runner.run(Job::Pull, t0 + Duration::from_secs(i as u64 * 61), &c, &d, Err(e.clone()));
+            assert_eq!(outcome, Outcome::Failed);
+            let s = status_json(&w);
+            assert!(s["stopReason"].is_null(), "{s}");
+            assert_eq!(s["lastError"], e.as_str());
+        }
+        assert!(alerts.lock().unwrap().iter().all(|a| a.kind != AlertKind::Login), "{:?}", alerts.lock().unwrap());
+        // 次の周回で戻る
+        assert_eq!(runner.run(Job::Pull, t0 + Duration::from_secs(300), &c, &d, ctx(&w)), Outcome::Done);
+        assert!(status_json(&w)["lastError"].is_null());
     }
 
     #[test]

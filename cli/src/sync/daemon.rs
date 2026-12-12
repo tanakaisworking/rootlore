@@ -5,6 +5,7 @@
 // - daemon.lock で1つだけ動く。rootlore sync pause の目印があるあいだは周回しない。
 // - 周回のたびに status.json を書き、新しく起きた問題を OS 通知で知らせる（alert.rs）。
 // ログ（launchd では ~/Library/Logs/Rootlore/sync.log）には件数と種類だけを書き、ファイル名と本文は書かない。パスはハッシュにする。
+// ログは起動時と周回の前に大きさを確かめ、5MB を超えたら sync.log.1 に1世代だけ残す（launchd::keep_log_small）。
 
 use std::path::Path;
 use std::sync::mpsc;
@@ -15,6 +16,7 @@ use sha2::{Digest, Sha256};
 use super::alert::{self, Notifier};
 use super::apply::{local_shas, Ctx, Report};
 use super::config::{self, SyncConfig};
+use super::launchd;
 use super::scan;
 use super::state::StateDir;
 use super::status::{self, Daemon, DAEMON_LOCK};
@@ -291,6 +293,7 @@ pub fn run() -> Result<()> {
             return Err("同期はもう動いています（rootlore sync status）".into());
         }
     };
+    keep_log_small();
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
     // 送り口を1つ手元に残す（監視を始められなくても、受け口が待たずに戻り続けないように）
     let mut watcher = watch(&config.path, tx.clone());
@@ -341,6 +344,7 @@ pub fn run() -> Result<()> {
             }
         }
         let ctx = StateDir::open(dir.root.clone()).and_then(|d| context(&config, d));
+        keep_log_small();
         runner.run(job, now, &config, &dir, ctx);
         // 監視を始められなかった（フォルダがまだない、など）ときは、全体の読み直しのたびに張り直す
         if watcher.is_none() && job == Job::Full {
@@ -349,6 +353,15 @@ pub fn run() -> Result<()> {
                 log("watch-started");
             }
         }
+    }
+}
+
+/// ログを小さく保つ。移せなくても同期は続ける（失敗はログに残す）
+fn keep_log_small() {
+    match launchd::keep_log_small() {
+        Ok(true) => log("log-rotated"),
+        Ok(false) => {}
+        Err(e) => log(&format!("log-rotate-failed ref=#{}", path_hash(&e.to_string()))),
     }
 }
 

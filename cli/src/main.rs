@@ -220,7 +220,7 @@ impl Api {
         }
         let resp = match self.once("POST", "/.auth/refresh", &[], Some("")) {
             Ok(resp) => resp,
-            Err(ureq::Error::Status(_, _)) => return Err(LOGIN_NEEDED.into()),
+            Err(ureq::Error::Status(code, resp)) => return Err(refresh_failure(code, &resp.into_string().unwrap_or_default())),
             Err(e) => return Err(format!("Rootlore に届きませんでした（{e}）")),
         };
         let cookie = session_cookie(&resp).ok_or(LOGIN_NEEDED)?;
@@ -232,6 +232,20 @@ impl Api {
     fn json(&mut self, method: &str, path: &str, body: Option<&str>) -> Result<Value> {
         let resp = self.call(method, path, &[], body)?;
         resp.into_json::<Value>().map_err(|e| format!("{path}: {e}"))
+    }
+}
+
+/// トークンの更新が断られたときのエラー。ログインし直すしかない（Worker が {"error":"login"} を返した、
+/// 400 番台で断られた）ときだけ LOGIN_NEEDED にする。Worker の 5xx・混雑（429）・待ち切れ（408）と、
+/// Worker が GitHub に届かなかった（401 {"error":"refresh"}。Cookie は残っている）は一時的な失敗なので、
+/// ログイン切れとして同期を止めたり通知したりせず、次の周回でやり直す
+fn refresh_failure(code: u16, body: &str) -> String {
+    let error = serde_json::from_str::<Value>(body).ok().and_then(|v| v["error"].as_str().map(str::to_string));
+    let temporary = code >= 500 || code == 408 || code == 429 || (code == 401 && error.as_deref() == Some("refresh"));
+    if temporary {
+        format!("Rootlore のサーバーが一時的に応答できませんでした（ログインの更新、HTTP {code}）。しばらくしてから、もう一度試してください（常駐の同期は自動でやり直します）")
+    } else {
+        LOGIN_NEEDED.into()
     }
 }
 
@@ -1489,7 +1503,7 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   rootlore sync config --interval 秒  常駐が取り込む間隔（既定 60、最短 30）
   rootlore sync config --obsidian on|off [--allow-public]  .obsidian/ の設定（許可したものだけ）も同期する。既定は off。
                                  Public のリポジトリでは断る（--allow-public でも plugins/*/data.json は送らない）
-  rootlore sync confirm-deletes  一度に多く消えたので止めた削除（20 件超か 10% 超）を、GitHub からも消す
+  rootlore sync confirm-deletes  一度に多く消えたので止めた削除（20 件超、4 件以上で 10% 超、または全部）を、GitHub からも消す
   rootlore sync restore          止めた削除を取り消し、GitHub の版を手元に戻す
 
 書く（本文は標準入力で渡す）:
@@ -1607,6 +1621,38 @@ mod tests {
         assert!(is_note("日記/2026 11#3?.md"));
         for bad in ["C:\\Users\\Alice\\report.md", "C:report.md", "a\\..\\..\\b.md", "a/../b.md", "/etc/x.md", ".obsidian/x.md", "a//b.md", "Library/Std/x.md", "a/b.txt"] {
             assert!(!is_note(bad), "{bad}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::{refresh_failure, LOGIN_NEEDED};
+
+    #[test]
+    fn only_a_rejected_login_asks_to_log_in_again() {
+        // (HTTP の状態, 本文, ログインし直しか)
+        let cases = [
+            (401, r#"{"error":"login"}"#, true),
+            (401, "", true),
+            (400, r#"{"error":"invalid_grant"}"#, true),
+            (403, "", true),
+            // Worker が GitHub に届かなかった（Cookie は残っている）
+            (401, r#"{"error":"refresh"}"#, false),
+            // Worker や Cloudflare の一時的な障害
+            (500, "", false),
+            (502, "<html>Bad Gateway</html>", false),
+            (503, r#"{"error":"login"}"#, false),
+            (504, "", false),
+            (429, "", false),
+            (408, "", false),
+        ];
+        for (code, body, login) in cases {
+            let got = refresh_failure(code, body);
+            assert_eq!(got == LOGIN_NEEDED, login, "{code} {body}: {got}");
+            if !login {
+                assert!(got.contains(&format!("HTTP {code}")), "{got}");
+            }
         }
     }
 }
