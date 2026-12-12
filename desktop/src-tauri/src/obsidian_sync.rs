@@ -340,7 +340,10 @@ pub async fn sync_pick_folder(app: tauri::AppHandle, title: String) -> Result<Op
             let start = places.home.join("Documents");
             let picked = app.dialog().file().set_title(title).set_directory(start).blocking_pick_folder();
             let path = picked.and_then(|p| p.into_path().ok());
-            *crate::guard::lock(&app.state::<SyncUi>().picked) = path.clone();
+            // キャンセルしたときは、前に選んだフォルダを残す（画面も前の選択を出したまま）
+            if let Some(path) = &path {
+                *crate::guard::lock(&app.state::<SyncUi>().picked) = Some(path.clone());
+            }
             Ok(path.map(|p| p.to_string_lossy().into_owned()))
         })
         .unwrap_or_else(|| Err("panic".into()))

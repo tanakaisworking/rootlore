@@ -53,6 +53,8 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
   const [overview, setOverview] = useState<SyncOverview | null | "error">(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [busy, setBusy] = useState<SyncAction | null>(null);
+  /** 「同期を始める」の途中。CLI は取り込みの前に設定を書くので、終わるまで始める前の画面を出したままにする */
+  const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
   const loaded = overview && overview !== "error" ? overview : null;
   const repoPrivate = useRepoPrivate(client, loaded?.repo ?? null);
@@ -77,6 +79,10 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
         const result = await syncNative.action(step.action, step.folder);
         if (result === "busy" || !result.ok) {
           const kind = failureKind(result);
+          // 見分けられない失敗と時間切れは、種類と終了コードだけを送る（CLI の出力はパスを含むので送らない）
+          if (result !== "busy" && (kind === "other" || kind === "timeout")) {
+            client.reportError(new Error(`obsidian sync ${step.action} failed: ${kind}, exit ${result.code}`), "obsidian sync action");
+          }
           setMessage({
             text: failureText(kind),
             detail: result !== "busy" && kind === "other" ? result.output : undefined,
@@ -105,7 +111,8 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
     }
   };
 
-  const screen = syncScreen(overview);
+  const current = syncScreen(overview);
+  const screen = starting && current === "ready" ? "setup" : current;
   return (
     <section className="vw-dialog-section vw-sync" aria-busy={busy !== null}>
       <h3>{t("Obsidian と同期", "Obsidian sync")}</h3>
@@ -135,7 +142,10 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
               client.reportError(e, "pick sync folder");
             }
           }}
-          onStart={() => void run([{ action: "init", folder: picked ?? loaded.defaultFolder }, { action: "install" }])}
+          onStart={() => {
+            setStarting(true);
+            void run([{ action: "init", folder: picked ?? loaded.defaultFolder }, { action: "install" }]).finally(() => setStarting(false));
+          }}
         />
       )}
       {screen === "ready" && loaded && (
@@ -251,7 +261,7 @@ function ReadyView({ overview: o, busy, repoPrivate, run, open }: {
       )}
       <div className="vw-sync-actions">
         <Button variant="primary" disabled={!o.folderOk} onClick={() => void open()}>{t("Obsidian で開く", "Open in Obsidian")}</Button>
-        <Button disabled={!o.folderOk} onClick={() => void syncNative.revealFolder()}>{t("Finder で表示", "Show in Finder")}</Button>
+        <Button disabled={!o.folderOk} onClick={() => void syncNative.revealFolder().catch(() => false)}>{t("Finder で表示", "Show in Finder")}</Button>
       </div>
       {conflicts.length > 0 && (
         <div className="vw-sync-conflicts" role="status">
