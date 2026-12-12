@@ -94,6 +94,14 @@ impl Notifier {
         Notifier { sink, sent: HashMap::new(), waiting: BTreeMap::new(), before: Snapshot::default() }
     }
 
+    /// 起動直後の様子を、知らせずに基準にする（起こし直すたびに同じ問題を知らせない）。
+    /// 未解消の食い違いだけは、起動したときにも1回知らせる（直す操作が要るため）
+    pub fn prime(&mut self, now: Instant, mut start: Snapshot) {
+        let conflicts = std::mem::take(&mut start.conflicts);
+        self.before = start.clone();
+        self.observe(now, Snapshot { conflicts, ..start });
+    }
+
     /// 周回のあとの様子を受け取り、新しく起きたことを知らせる
     pub fn observe(&mut self, now: Instant, after: Snapshot) {
         for alert in changes(&self.before, &after) {
@@ -232,6 +240,18 @@ mod tests {
         n.observe(t0 + Duration::from_secs(10), Snapshot { conflicts: set(&["b"]), ..Default::default() });
         n.observe(t0 + Duration::from_secs(30), Snapshot::default());
         n.flush(t0 + Duration::from_secs(90));
+        assert_eq!(got.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn starting_again_announces_only_open_conflicts() {
+        let (mut n, got) = recorder();
+        let t0 = Instant::now();
+        let start = Snapshot { conflicts: set(&["a"]), login_needed: true, over_limit: set(&["big.png"]), paused_deletes: set(&["x.md"]), public_stop: false };
+        n.prime(t0, start.clone());
+        let kinds: Vec<AlertKind> = got.lock().unwrap().iter().map(|a| a.kind).collect();
+        assert_eq!(kinds, [AlertKind::Conflict]);
+        n.observe(t0 + Duration::from_secs(90), start);
         assert_eq!(got.lock().unwrap().len(), 1);
     }
 }

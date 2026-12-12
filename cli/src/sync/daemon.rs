@@ -250,6 +250,10 @@ impl Runner {
 
     /// status.json を書き、新しく起きたことを知らせる
     pub fn publish(&mut self, now: Instant, config: &SyncConfig, dir: &StateDir) {
+        self.publish_with(now, config, dir, false);
+    }
+
+    fn publish_with(&mut self, now: Instant, config: &SyncConfig, dir: &StateDir, starting: bool) {
         let Ok(state) = dir.load() else { return };
         let daemon = if self.paused { Daemon::Paused } else { Daemon::Running };
         let file = status::build(config, dir, &state, daemon);
@@ -260,7 +264,12 @@ impl Runner {
         if let Err(e) = status::publish(dir, &file) {
             log(&format!("status-failed ref=#{}", path_hash(&e)));
         }
-        self.notifier.observe(now, status::snapshot(&state, &file));
+        let snapshot = status::snapshot(&state, &file);
+        if starting {
+            self.notifier.prime(now, snapshot);
+        } else {
+            self.notifier.observe(now, snapshot);
+        }
     }
 }
 
@@ -288,7 +297,7 @@ pub fn run() -> Result<()> {
     log(&format!("start version={} watch={} pull={}s", env!("CARGO_PKG_VERSION"), watcher.is_some(), pull_every(&config).as_secs()));
     let mut runner = Runner::new(Instant::now(), pull_every(&config), Notifier::new(alert::os_sink()));
     runner.paused = status::paused_by_user(&dir);
-    runner.publish(Instant::now(), &config, &dir);
+    runner.publish_with(Instant::now(), &config, &dir, true);
     loop {
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(Ok(event)) => {

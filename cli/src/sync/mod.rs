@@ -418,7 +418,14 @@ fn install() -> Result<()> {
 }
 
 fn uninstall() -> Result<()> {
-    if launchd::uninstall()? {
+    let removed = launchd::uninstall()?;
+    // 止めた常駐は status.json を書かずに終わるので、ここで「止まっている」にする（デスクトップアプリが読む）
+    if let Some(config) = config::load()? {
+        let dir = open_dir(&config)?;
+        let state = dir.load()?;
+        let _ = status::publish(&dir, &status::build(&config, &dir, &state, status::Daemon::Stopped));
+    }
+    if removed {
         println!("自動起動から外し、常駐を止めました。");
     } else {
         println!("自動起動には登録されていません。");
