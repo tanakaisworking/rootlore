@@ -126,6 +126,19 @@ When the browser is on another computer (a server, a VM, or a container reached 
 The CLI sends its requests through the proxy in `HTTPS_PROXY` (or `https_proxy`), except for hosts listed in `NO_PROXY` (or `no_proxy`). It trusts the certificates installed on the system as well as its built-in ones, so a proxy that re-signs HTTPS traffic works when its certificate is installed on the system (on Linux, also through `SSL_CERT_FILE`).
 If your shell says `command not found`, add `~/.local/bin` to your PATH: `export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`.
 
+### Writing notes
+
+`rootlore write <note>` replaces a note and `rootlore append <note>` adds to its end. Pass the text on standard input, or read it from a file with `--file`:
+
+```sh
+echo "- bought milk" | rootlore append Journal/today.md
+rootlore append Journal/today.md --file entry.md
+```
+
+On macOS and Linux, when `--file` is given and standard input is also a pipe or a file, the CLI stops with an error and writes nothing, because it cannot tell which text you meant. Run it with `< /dev/null` if your tool connects standard input on its own. On Windows the CLI does not check standard input and uses the file.
+
+`--help` and `-h` print the usage on every command and write nothing. Any other argument that starts with `-` and is not a known option is an error, and nothing is written; it is never taken as a note name. To use a note whose name starts with `-`, put it after `--`: `rootlore read -- -memo.md`.
+
 ### Links to a note
 
 `rootlore link <note>` prints two links to a note: the first opens it in the Mac app, the second opens it on the web.
