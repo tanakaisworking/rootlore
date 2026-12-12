@@ -104,9 +104,11 @@ Settings → Obsidian sync sets up a folder that Obsidian can open. The sync its
 `src-tauri/src/obsidian_sync.rs` gives the screen (`silverbullet/client/components/vault_web_obsidian_sync_section.tsx`) five commands. They are allowed only for the bundled screen at `127.0.0.1:37420` (`capabilities/sync.json`), not for rootlore.app.
 
 - `sync_overview` reads the CLI's `sync.json` and the `status.json` its background process writes (`cli/src/sync/status.rs`). Whether the process runs is decided the same way as the CLI: it holds `daemon.lock`.
-- `sync_action` runs one fixed CLI command (`login`, `sync init`, `install`, `uninstall`, `pause`, `resume`, `config --obsidian on|off`) with an argument array and no shell, one at a time, with a time limit. `sync init` accepts only the folder picked in the native dialog (`sync_pick_folder`) or the default `~/Documents/Rootlore/<repository>`.
+- `sync_action` runs one fixed CLI command (`login`, `sync init`, `sync init --dry-run --json`, `install`, `uninstall`, `pause`, `resume`, `config --obsidian on|off`) with an argument array and no shell, one at a time, with a time limit. `sync init` and its dry run accept only the folder picked in the native dialog (`sync_pick_folder`) or the default `~/Documents/Rootlore/<repository>`.
 - `sync_open_in_obsidian` opens `obsidian://open?path=<encoded absolute path>` for the folder or a note inside it. If Obsidian is not installed, the screen says so.
 - `sync_reveal_folder` shows the folder in Finder.
+
+Before sync is set up, the screen walks through four steps from top to bottom: choose the folder, compare it with GitHub (the dry run, which changes nothing and shows how many files are the same, only in the folder, only on GitHub, or different), confirm that Obsidian Sync is off, and start (`sync init`, then `install`). Start stays disabled until the current folder has been compared and the box is checked. Once sync is set up, the screen shows its status instead.
 
 On Windows, the commands run the CLI from `bin\rootlore.exe` (falling back to `rootlore-cli.exe`) with no console window. "Starts at login" means the CLI's `app.rootlore.sync` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and Obsidian counts as installed when the `obsidian://` link is registered. When an app update changes `bin\rootlore.exe` and that value exists, the app runs `sync install` again so the background process uses the new version.
 

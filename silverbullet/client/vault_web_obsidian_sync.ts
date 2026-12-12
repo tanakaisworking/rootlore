@@ -33,6 +33,7 @@ export type SyncOverview = {
 
 export type SyncAction =
   | "login"
+  | "preview"
   | "init"
   | "install"
   | "uninstall"
@@ -42,6 +43,96 @@ export type SyncAction =
   | "obsidian-off";
 
 export type SyncActionResult = { ok: boolean; code: number | null; output: string; timedOut: boolean };
+
+/** rootlore sync init <フォルダ> --dry-run --json の結果（cli/src/sync/mod.rs の Preview::json） */
+export type SyncPreview = {
+  folder: string;
+  repo: string;
+  branch: string;
+  same: number;
+  localOnly: number;
+  remoteOnly: number;
+  differ: number;
+  held: number;
+  paused: number;
+  other: number;
+  differPaths: string[];
+};
+
+const PREVIEW_COUNTS = ["same", "localOnly", "remoteOnly", "differ", "held", "paused", "other"] as const;
+
+/** CLI の出力から、JSON の1行を読む。形が違えば null */
+export function parsePreview(output: string): SyncPreview | null {
+  for (const line of output.split("\n")) {
+    if (!line.trimStart().startsWith("{")) continue;
+    try {
+      const v = JSON.parse(line);
+      if (typeof v?.folder !== "string" || typeof v.repo !== "string" || typeof v.branch !== "string") return null;
+      if (!PREVIEW_COUNTS.every((k) => Number.isInteger(v[k]) && v[k] >= 0)) return null;
+      const paths = Array.isArray(v.differPaths) ? v.differPaths.filter((p: unknown) => typeof p === "string") : [];
+      return { ...v, differPaths: paths };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export type PreviewRow = { key: string; label: string; count: number; effect: string };
+
+/** 確認結果の行。4区分はいつも、そのほかは1件以上あるときだけ */
+export function previewRows(p: SyncPreview): PreviewRow[] {
+  const rows: PreviewRow[] = [
+    { key: "same", label: t("一致", "Same in both"), count: p.same, effect: t("そのまま", "Left as is") },
+    { key: "localOnly", label: t("手元のみ", "Only in this folder"), count: p.localOnly, effect: t("GitHub に送ります", "Sent to GitHub") },
+    { key: "remoteOnly", label: t("GitHub のみ", "Only on GitHub"), count: p.remoteOnly, effect: t("このフォルダに取り込みます", "Downloaded to this folder") },
+    {
+      key: "differ",
+      label: t("食い違い", "Different"),
+      count: p.differ,
+      effect: t(
+        "GitHub の版にそろえ、このフォルダの版は「.conflicted-日時」の写しに残します",
+        "The GitHub version is kept, and this folder's version is saved as a .conflicted-<date> copy",
+      ),
+    },
+  ];
+  if (p.held > 0) {
+    rows.push({
+      key: "held",
+      label: t("触らない", "Skipped"),
+      count: p.held,
+      effect: t("大文字と小文字だけが違う名前や、このパソコンでは作れない名前です", "Names that differ only in case, or that this computer can't store"),
+    });
+  }
+  if (p.paused > 0) {
+    rows.push({
+      key: "paused",
+      label: t("消すのを止めている", "Deletions on hold"),
+      count: p.paused,
+      effect: t(
+        "このフォルダから一度に多く消えたため、GitHub からは消さずに止めます",
+        "Many files disappeared from this folder at once, so they won't be deleted on GitHub for now",
+      ),
+    });
+  }
+  if (p.other > 0) {
+    rows.push({
+      key: "other",
+      label: t("前回の同期からの変更", "Changes since the last sync"),
+      count: p.other,
+      effect: t("このフォルダを前に同期していたときの記録から引き継ぎます", "Picked up from when this folder was synced before"),
+    });
+  }
+  return rows;
+}
+
+/** 画面で確かめた結果と、そのとき選んでいたフォルダ（CLI が返すパスは OS が書き直すことがあるので、画面の値で比べる） */
+export type CheckedPreview = { folder: string; preview: SyncPreview };
+
+/** 「同期を始める」を押せるか。今のフォルダで確かめ終えて、Obsidian Sync をオフにしたと確かめたときだけ */
+export function canStart(checked: CheckedPreview | null, folder: string, obsidianSyncOff: boolean): boolean {
+  return checked !== null && checked.folder === folder && obsidianSyncOff;
+}
 
 export type OpenResult = "opened" | "not-installed" | "failed" | "missing" | "not-set-up";
 
@@ -102,7 +193,7 @@ export function stopReasonText(reason: string | null | undefined): string | null
 }
 
 /** CLI の出力から、失敗の種類を見分ける（CLI の文言は cli/src/main.rs と cli/src/sync/mod.rs・config.rs） */
-export type FailureKind = "login" | "public" | "already" | "folder" | "timeout" | "busy" | "other";
+export type FailureKind = "login" | "public" | "already" | "folder" | "empty" | "timeout" | "busy" | "other";
 
 export function failureKind(result: SyncActionResult | "busy"): FailureKind {
   if (result === "busy") return "busy";
@@ -111,6 +202,7 @@ export function failureKind(result: SyncActionResult | "busy"): FailureKind {
   if (out.includes("rootlore login")) return "login";
   if (out.includes("--allow-public")) return "public";
   if (out.includes("もう同期しています")) return "already";
+  if (out.includes("リポジトリが空です")) return "empty";
   if (/キャッシュ領域|クラウド同期フォルダ|状態の置き場所|フォルダではありません/.test(out)) return "folder";
   return "other";
 }
@@ -129,6 +221,11 @@ export function failureText(kind: FailureKind): string {
       );
     case "already":
       return t("このパソコンでは、もう別のフォルダを同期しています。", "This computer is already syncing another folder.");
+    case "empty":
+      return t(
+        "GitHub のリポジトリが空です。GitHub でリポジトリに README などのファイルを1つ作ってから、もう一度お試しください。",
+        "The GitHub repository is empty. Add one file, such as a README, to it on GitHub, then try again.",
+      );
     case "folder":
       return t(
         "このフォルダは同期に使えません。iCloud Drive・Dropbox などのクラウドのフォルダや、アプリのキャッシュは選べません。",

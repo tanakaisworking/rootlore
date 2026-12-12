@@ -507,6 +507,21 @@ fn plan_preview_names_every_initial_case() {
         })
         .collect();
     assert_eq!(kinds, [("diff.md", "食い違い"), ("local.md", "手元のみ"), ("remote.md", "GitHub のみ"), ("same.md", "一致")]);
+    // --dry-run --json（デスクトップアプリの初回の画面）も同じ分類の件数
+    let json = super::Preview::of(&actions).json(&w.folder, "me", "notes", "main");
+    assert_eq!(json["repo"], "me/notes");
+    assert_eq!(json["branch"], "main");
+    for (key, count) in [("same", 1), ("localOnly", 1), ("remoteOnly", 1), ("differ", 1), ("held", 0), ("paused", 0), ("other", 0)] {
+        assert_eq!(json[key], count, "{key}");
+    }
+    assert_eq!(json["differPaths"], serde_json::json!(["diff.md"]));
+    // 食い違いが多く、パスが長くても、JSON の1行はデスクトップアプリが読む 4000 文字に収まる
+    let long: Vec<Action> = (0..200)
+        .map(|i| Action::Merge { path: format!("{}/{i}.md", "長いフォルダ名".repeat(40)), base: None, local: String::new(), remote: String::new() })
+        .collect();
+    let line = super::Preview::of(&long).json(&w.folder, "me", "notes", "main").to_string();
+    assert!(line.chars().count() < 4000, "{}", line.chars().count());
+    assert_eq!(super::Preview::of(&long).json(&w.folder, "me", "notes", "main")["differ"], 200);
     // dry-run の段階では、何も送らず何も書いていない
     assert_eq!(w.commits(), 0);
     assert_eq!(w.local_files(), ["diff.md", "local.md", "same.md"]);

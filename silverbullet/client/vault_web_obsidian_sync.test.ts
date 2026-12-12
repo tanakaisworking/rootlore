@@ -1,10 +1,13 @@
 import { expect, test } from "vitest";
 import {
+  canStart,
   daemonLabel,
   failureKind,
   failureText,
   obsidianToggle,
   openResultText,
+  parsePreview,
+  previewRows,
   stopReasonText,
   type SyncOverview,
   syncScreen,
@@ -52,6 +55,7 @@ test("CLI の失敗を見分ける", () => {
   expect(failureKind(r("ログインが必要です。rootlore login を実行してください。"))).toBe("login");
   expect(failureKind(r("Public のリポジトリなので… --allow-public を付けてください"))).toBe("public");
   expect(failureKind(r("もう同期しています: /x（同期フォルダは今は1つだけです）"))).toBe("already");
+  expect(failureKind(r("rootlore: GitHub のリポジトリが空です（コミットがまだありません）。…"))).toBe("empty");
   expect(failureKind(r("クラウド同期フォルダ（iCloud Drive…）は…同期先にできません"))).toBe("folder");
   expect(failureKind(r("", true))).toBe("timeout");
   expect(failureKind("busy")).toBe("busy");
@@ -75,3 +79,49 @@ test("Obsidian で開けなかったときの案内", () => {
   expect(openResultText("not-installed")).toContain("obsidian.md");
   for (const r of ["failed", "missing", "not-set-up"] as const) expect(openResultText(r)).toBeTruthy();
 });
+
+const previewLine = JSON.stringify({
+  folder: "/Users/me/Vault",
+  repo: "me/notes",
+  branch: "main",
+  same: 3,
+  localOnly: 120,
+  remoteOnly: 1,
+  differ: 2,
+  held: 0,
+  paused: 0,
+  other: 0,
+  differPaths: ["日記/a.md", "b.md"],
+});
+
+test("初回の確認（--dry-run --json）を読む", () => {
+  const p = parsePreview(`注意: 何か\n${previewLine}\n`)!;
+  expect(p.repo).toBe("me/notes");
+  expect(p.differPaths).toEqual(["日記/a.md", "b.md"]);
+  // 4区分はいつも出し、そのほかは1件以上のときだけ
+  expect(previewRows(p).map((r) => [r.key, r.count])).toEqual([["same", 3], ["localOnly", 120], ["remoteOnly", 1], ["differ", 2]]);
+  expect(previewRows({ ...p, held: 1, paused: 25, other: 2 }).map((r) => [r.key, r.count])).toEqual([
+    ["same", 3],
+    ["localOnly", 120],
+    ["remoteOnly", 1],
+    ["differ", 2],
+    ["held", 1],
+    ["paused", 25],
+    ["other", 2],
+  ]);
+  // 形が違う・読めないものは null（画面は「完了できませんでした」と出す）
+  expect(parsePreview("")).toBeNull();
+  expect(parsePreview("{broken")).toBeNull();
+  expect(parsePreview(JSON.stringify({ ...JSON.parse(previewLine), differ: -1 }))).toBeNull();
+  expect(parsePreview(JSON.stringify({ ...JSON.parse(previewLine), repo: 1 }))).toBeNull();
+});
+
+test("比べ終えて Obsidian Sync をオフにしたときだけ始められる", () => {
+  const checked = { folder: "/Users/me/Vault", preview: parsePreview(previewLine)! };
+  expect(canStart(null, "/Users/me/Vault", true)).toBe(false);
+  expect(canStart(checked, "/Users/me/Vault", false)).toBe(false);
+  expect(canStart(checked, "/Users/me/Vault", true)).toBe(true);
+  // 比べたあとでフォルダを選び直したら、比べ直す
+  expect(canStart(checked, "/Users/me/Other", true)).toBe(false);
+});
+

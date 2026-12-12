@@ -216,15 +216,20 @@ pub fn cli_args(action: &str, folder: Option<&Path>) -> Result<Vec<String>, Stri
             let folder = folder.filter(|f| f.is_absolute()).ok_or("folder")?;
             return Ok(vec!["sync".into(), "init".into(), folder.to_string_lossy().into_owned()]);
         }
+        // 初回の画面で、始める前に何がどうなるかを見せる（何も変えない）
+        "preview" => {
+            let folder = folder.filter(|f| f.is_absolute()).ok_or("folder")?;
+            return Ok(vec!["sync".into(), "init".into(), folder.to_string_lossy().into_owned(), "--dry-run".into(), "--json".into()]);
+        }
         _ => return Err("action".into()),
     };
     Ok(words.iter().map(|w| w.to_string()).collect())
 }
 
-/// 待つ長さ。初回の init は全ノートを取り込む。login はブラウザでのログインを待つ（CLI は 5 分で諦める）
+/// 待つ長さ。初回の init は全ノートを取り込む（preview も全ノートを読んで比べる）。login はブラウザでのログインを待つ（CLI は 5 分で諦める）
 fn timeout_for(action: &str) -> Duration {
     match action {
-        "init" => Duration::from_secs(20 * 60),
+        "init" | "preview" => Duration::from_secs(20 * 60),
         "login" => Duration::from_secs(6 * 60),
         _ => Duration::from_secs(2 * 60),
     }
@@ -636,6 +641,12 @@ mod tests {
         assert_eq!(cli_args("init", Some(&odd)).unwrap(), ["sync".to_string(), "init".to_string(), odd.to_string_lossy().into_owned()]);
         assert!(cli_args("init", Some(Path::new("--force"))).is_err());
         assert!(cli_args("init", None).is_err());
+        assert_eq!(
+            cli_args("preview", Some(&odd)).unwrap(),
+            ["sync".to_string(), "init".to_string(), odd.to_string_lossy().into_owned(), "--dry-run".to_string(), "--json".to_string()]
+        );
+        assert!(cli_args("preview", Some(Path::new("relative"))).is_err());
+        assert!(cli_args("preview", None).is_err());
         assert!(cli_args("confirm-deletes", None).is_err());
         assert!(cli_args("sync uninstall", None).is_err());
     }

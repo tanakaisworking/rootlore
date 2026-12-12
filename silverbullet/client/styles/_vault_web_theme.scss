@@ -1791,6 +1791,127 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   gap: 6px;
 }
 
+// 初回の流れ（フォルダ → 比べる → Obsidian Sync をオフ → 始める）。上から下へ番号付きで並べる
+.vw-sync-steps {
+  counter-reset: vw-sync-step;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+
+  > li {
+    position: relative;
+    counter-increment: vw-sync-step;
+    padding: 0 0 18px 34px;
+
+    &::before {
+      content: counter(vw-sync-step);
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 22px;
+      height: 22px;
+      border: 1px solid var(--panel-border-color);
+      border-radius: 50%;
+      color: var(--subtle-color);
+      font-size: 12px;
+      line-height: 22px;
+      text-align: center;
+    }
+
+    &:last-child {
+      padding-bottom: 0;
+    }
+  }
+
+  h4 {
+    margin: 1px 0 8px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .vw-sync-actions {
+    margin-top: 8px;
+  }
+}
+
+.vw-sync-preview-repo {
+  margin: 12px 0 0;
+  color: var(--subtle-color);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.vw-sync-preview {
+  display: grid;
+  margin: 8px 0 0;
+  border: 1px solid var(--panel-border-color);
+  border-radius: 8px;
+
+  > div {
+    display: grid;
+    // 行ごとに別の grid なので、列の幅は決め打ちにしてそろえる（.vw-sync-facts の 9em と同じ）
+    grid-template-columns: 9em 4.5em 1fr;
+    gap: 12px;
+    align-items: baseline;
+    padding: 8px 12px;
+
+    + div {
+      border-top: 1px solid var(--panel-border-color);
+    }
+  }
+
+  dt {
+    font-size: 14px;
+  }
+
+  dd {
+    margin: 0;
+    min-width: 0;
+    color: var(--subtle-color);
+    font-size: 13px;
+  }
+
+  .vw-sync-preview-count {
+    color: var(--root-color);
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  // 食い違いが1件以上あるときは件数を橙に（写しが残るので、見落とさないように。常駐の印の warn と同じ色）
+  > div[data-attention] .vw-sync-preview-count {
+    color: #d97706;
+    font-weight: 600;
+  }
+
+  @media (max-width: 560px) {
+    > div {
+      grid-template-columns: 1fr auto;
+      gap: 2px 12px;
+
+      > dd:last-child {
+        grid-column: 1 / -1;
+      }
+    }
+  }
+}
+
+.vw-sync-check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+  font-size: 14px;
+  cursor: pointer;
+
+  input {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--ui-accent-color);
+  }
+}
+
 .vw-sync-message,
 .vw-sync-error {
   margin-top: 12px;

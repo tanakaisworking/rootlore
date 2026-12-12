@@ -40,7 +40,7 @@ use crate::{now_secs, random_hex, Api, Lock, Result, EXIT_CONFLICT, HELP};
 /** 送る間に GitHub が先に変わったとき、一覧を取り直して計画し直す回数 */
 const MAX_ROUNDS: usize = 3;
 const NOT_STARTED: &str = "まだ同期フォルダがありません。rootlore sync init <フォルダ> で始めてください";
-const USAGE: &str = "使い方: rootlore sync init <フォルダ> [--dry-run] [--force] / once / run / install / uninstall / pause / resume / status [--json] / config [--obsidian on|off] [--allow-public] [--interval 秒] / confirm-deletes / restore";
+const USAGE: &str = "使い方: rootlore sync init <フォルダ> [--dry-run [--json]] [--force] / once / run / install / uninstall / pause / resume / status [--json] / config [--obsidian on|off] [--allow-public] [--interval 秒] / confirm-deletes / restore";
 const PUBLIC_REFUSED: &str = "Public のリポジトリなので、.obsidian/ の同期を有効にしませんでした。プラグインの設定（plugins/*/data.json）には API キーなどが入っていることがあり、Public では誰でも読めるためです。それでも有効にするときは --allow-public を付けてください（そのときも plugins/*/data.json は送りません）";
 const PUBLIC_STOP: &str = "リポジトリが Public になっていたので、同期を止めました（.obsidian/ のプラグインの設定には API キーなどが入っていることがあります）。非公開に戻すか、rootlore sync config --obsidian off で .obsidian/ の同期をやめてください（Public のまま続けるときは rootlore sync config --obsidian on --allow-public。plugins/*/data.json は送りません）";
 
@@ -53,17 +53,21 @@ pub fn run(args: &[String]) -> Result<()> {
     match words.as_slice() {
         ["init", rest @ ..] => {
             let mut folder = None;
-            let (mut dry_run, mut force) = (false, false);
+            let (mut dry_run, mut force, mut json_out) = (false, false, false);
             for w in rest {
                 match *w {
                     "--dry-run" => dry_run = true,
                     "--force" => force = true,
+                    "--json" => json_out = true,
                     other if other.starts_with('-') => return Err(format!("知らないオプションです: {other}（rootlore help）")),
                     other if folder.is_none() => folder = Some(other),
                     other => return Err(format!("フォルダは1つだけ付けてください: {other}")),
                 }
             }
-            init(Path::new(folder.ok_or("同期するフォルダを付けてください: rootlore sync init ~/Documents/Vault")?), dry_run, force)
+            if json_out && !dry_run {
+                return Err("--json は --dry-run と一緒に使ってください".into());
+            }
+            init(Path::new(folder.ok_or("同期するフォルダを付けてください: rootlore sync init ~/Documents/Vault")?), dry_run, force, json_out)
         }
         ["once"] => once(),
         ["run"] => daemon::run(),
@@ -207,7 +211,7 @@ fn context(config: &SyncConfig, dir: StateDir) -> Result<Ctx> {
     })
 }
 
-fn init(folder: &Path, dry_run: bool, force: bool) -> Result<()> {
+fn init(folder: &Path, dry_run: bool, force: bool, json_out: bool) -> Result<()> {
     let folder = std::path::absolute(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     if folder.exists() && !folder.is_dir() {
         return Err(format!("フォルダではありません: {}", folder.display()));
@@ -255,8 +259,14 @@ fn init(folder: &Path, dry_run: bool, force: bool) -> Result<()> {
     };
     let base: Shas = base_state.base().into_iter().filter(|(p, _)| sync_rule(p, scope).is_some()).collect();
     let actions = plan(&base, &local_shas(&local), &remote);
+    if json_out {
+        // デスクトップアプリの初回の画面が読む（desktop/src-tauri/src/obsidian_sync.rs の preview）。dry-run のときだけ
+        let preview = Preview::of(&actions);
+        println!("{}", preview.json(&folder, &repo.owner, &repo.repo, &repo.branch));
+        return Ok(());
+    }
     println!("同期フォルダ: {}\nリポジトリ: {}/{}（{}）", folder.display(), repo.owner, repo.repo, repo.branch);
-    print_preview(&actions);
+    Preview::of(&actions).print();
     if dry_run {
         println!("--dry-run なので、何も変えていません。");
         return Ok(());
@@ -299,52 +309,99 @@ fn only_the_same_repository_takes_over_the_previous_state() {
     assert_eq!(reusable_id(None, "me/a", |_| true), None);
 }
 
-/// 初回に、何がどうなるかを見せる
-fn print_preview(actions: &[Action]) {
-    let mut same = vec![];
-    let mut local_only = vec![];
-    let mut remote_only = vec![];
-    let mut differ = vec![];
-    let mut held = vec![];
-    let mut paused = vec![];
-    let mut other = vec![];
-    for action in actions {
-        match action {
-            Action::Record { path, .. } => same.push(path),
-            Action::Upload { path, remote: None, .. } => local_only.push(path),
-            Action::Download { path, local: None, .. } => remote_only.push(path),
-            Action::Merge { path, .. } => differ.push(path),
-            Action::HoldCaseClash { path } | Action::HoldUnstorable { path } => held.push(path),
-            Action::HoldLocalDelete { path } => paused.push(path),
-            Action::Move { to: path, .. }
-            | Action::DeleteRemote { path, .. }
-            | Action::Upload { path, .. }
-            | Action::Download { path, .. }
-            | Action::TrashLocal { path, .. }
-            | Action::Forget { path } => other.push(path),
+/// JSON に載せる食い違いのノートの数と、パスの合計の文字数の上限。
+/// デスクトップアプリは CLI の出力の後ろ 4000 文字だけを読む（obsidian_sync.rs の OUTPUT_LIMIT）ので、行の先頭が切れないようにする
+const PREVIEW_JSON_PATHS: usize = 20;
+const PREVIEW_JSON_PATH_CHARS: usize = 2000;
+
+/// 初回に、何がどうなるかの分類（init の文章と --dry-run --json の両方が使う）
+#[derive(Default)]
+struct Preview<'a> {
+    same: Vec<&'a String>,
+    local_only: Vec<&'a String>,
+    remote_only: Vec<&'a String>,
+    differ: Vec<&'a String>,
+    held: Vec<&'a String>,
+    paused: Vec<&'a String>,
+    other: Vec<&'a String>,
+}
+
+impl<'a> Preview<'a> {
+    fn of(actions: &'a [Action]) -> Self {
+        let mut p = Preview::default();
+        for action in actions {
+            match action {
+                Action::Record { path, .. } => p.same.push(path),
+                Action::Upload { path, remote: None, .. } => p.local_only.push(path),
+                Action::Download { path, local: None, .. } => p.remote_only.push(path),
+                Action::Merge { path, .. } => p.differ.push(path),
+                Action::HoldCaseClash { path } | Action::HoldUnstorable { path } => p.held.push(path),
+                Action::HoldLocalDelete { path } => p.paused.push(path),
+                Action::Move { to: path, .. }
+                | Action::DeleteRemote { path, .. }
+                | Action::Upload { path, .. }
+                | Action::Download { path, .. }
+                | Action::TrashLocal { path, .. }
+                | Action::Forget { path } => p.other.push(path),
+            }
+        }
+        p
+    }
+
+    fn print(&self) {
+        let show = |title: &str, paths: &[&String], limit: usize| {
+            println!("{title}: {} 件", paths.len());
+            for p in paths.iter().take(limit) {
+                println!("  {p}");
+            }
+            if paths.len() > limit {
+                println!("  …ほか {} 件", paths.len() - limit);
+            }
+        };
+        show("一致（そのまま）", &self.same, 5);
+        show("手元のみ（GitHub に送る）", &self.local_only, 50);
+        show("GitHub のみ（手元に取り込む）", &self.remote_only, 10);
+        show("食い違い（GitHub の版にして、手元の版は .conflicted-日時 の写しに残す）", &self.differ, 50);
+        if !self.held.is_empty() {
+            show("触らない（大文字小文字だけが違う名前、この OS では作れない名前など）", &self.held, 50);
+        }
+        if !self.paused.is_empty() {
+            show("消すのを止めている（一度に多く消えた）", &self.paused, 50);
+        }
+        if !self.other.is_empty() {
+            show("前回の同期からの変更", &self.other, 20);
         }
     }
-    let show = |title: &str, paths: &[&String], limit: usize| {
-        println!("{title}: {} 件", paths.len());
-        for p in paths.iter().take(limit) {
-            println!("  {p}");
-        }
-        if paths.len() > limit {
-            println!("  …ほか {} 件", paths.len() - limit);
-        }
-    };
-    show("一致（そのまま）", &same, 5);
-    show("手元のみ（GitHub に送る）", &local_only, 50);
-    show("GitHub のみ（手元に取り込む）", &remote_only, 10);
-    show("食い違い（GitHub の版にして、手元の版は .conflicted-日時 の写しに残す）", &differ, 50);
-    if !held.is_empty() {
-        show("触らない（大文字小文字だけが違う名前、この OS では作れない名前など）", &held, 50);
+
+    /// 1行の JSON。件数と、食い違うノートの最初の数件
+    fn json(&self, folder: &Path, owner: &str, repo: &str, branch: &str) -> serde_json::Value {
+        json!({
+            "folder": folder.to_string_lossy(),
+            "repo": format!("{owner}/{repo}"),
+            "branch": branch,
+            "same": self.same.len(),
+            "localOnly": self.local_only.len(),
+            "remoteOnly": self.remote_only.len(),
+            "differ": self.differ.len(),
+            "held": self.held.len(),
+            "paused": self.paused.len(),
+            "other": self.other.len(),
+            "differPaths": self.differ_sample(),
+        })
     }
-    if !paused.is_empty() {
-        show("消すのを止めている（一度に多く消えた）", &paused, 50);
-    }
-    if !other.is_empty() {
-        show("前回の同期からの変更", &other, 20);
+
+    /// 食い違うノートの最初の数件。数と合計の文字数で打ち切る（長いパスは載せない）
+    fn differ_sample(&self) -> Vec<&String> {
+        let mut used = 0;
+        let mut sample = vec![];
+        for path in self.differ.iter().take(PREVIEW_JSON_PATHS) {
+            used += path.chars().count() + 3;
+            if used > PREVIEW_JSON_PATH_CHARS {
+                break;
+            }
+            sample.push(*path);
+        }
+        sample
     }
 }
 

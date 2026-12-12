@@ -1575,7 +1575,7 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   rootlore update                配布中の新しい版に入れ替える（アプリに入っている rootlore はアプリの更新で新しくなる）
 
 同期フォルダ（Obsidian などで開くフォルダを GitHub とそろえる。写しとは別のフォルダ。ノート・.canvas・画像と PDF を扱う）:
-  rootlore sync init <フォルダ> [--dry-run] [--force]  同期を始める。--dry-run は一致・手元のみ・GitHub のみ・食い違いを見せるだけ
+  rootlore sync init <フォルダ> [--dry-run [--json]] [--force]  同期を始める。--dry-run は一致・手元のみ・GitHub のみ・食い違いを見せるだけ（--json で件数を JSON に）
   rootlore sync once             1回そろえる（手元の変更・削除・名前の変更を送り、GitHub の変更を取り込む。同じ所の食い違いは
                                  .conflicted-日時 の写しに残し、終了コード 3。画像や PDF は両方の版を残す）
   rootlore sync status [--json]  同期の状態（未解消の食い違いがあれば終了コード 3）
