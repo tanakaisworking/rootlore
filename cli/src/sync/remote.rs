@@ -10,6 +10,9 @@ use super::plan::Shas;
 use super::rules::{sync_rule, Scope};
 use crate::{api_base, fetch_blobs, path_segment, send_raw, Api, Repo, Result, Sent, TreeEntry, LOGIN_NEEDED};
 
+/// 空のリポジトリのとき（デスクトップアプリは「リポジトリが空です」で見分ける。vault_web_obsidian_sync.ts の failureKind）
+pub const EMPTY_REPO: &str = "GitHub のリポジトリが空です（コミットがまだありません）。GitHub でリポジトリに README などのファイルを1つ作ってから、もう一度お試しください";
+
 /// Worker で今つながっているリポジトリ
 pub fn current_repo(api: &mut Api) -> Result<Repo> {
     let config = api.json("GET", "/.config", None)?;
@@ -36,7 +39,12 @@ pub fn tree(api: &mut Api, repo: &Repo, etag: Option<&str>) -> Result<Tree> {
         headers.push(("If-None-Match", etag));
     }
     let path = format!("{}/git/trees/{}?recursive=1", api_base(repo), path_segment(&repo.branch));
-    let resp = api.call("GET", &path, &headers, None)?;
+    // GitHub は、コミットが1つもない空のリポジトリの一覧に 409 "Git Repository is empty." を返す（空のリポジトリには Git の API で書けない）
+    let resp = api.call_allowing("GET", &path, &headers, None, Some(409))?;
+    if resp.status() == 409 {
+        let body = resp.into_string().unwrap_or_default();
+        return Err(if body.to_lowercase().contains("empty") { EMPTY_REPO.into() } else { format!("{path}: HTTP 409") });
+    }
     if resp.status() == 304 {
         return Ok(Tree::Same);
     }

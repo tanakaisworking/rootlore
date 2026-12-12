@@ -2,19 +2,25 @@
 // 同期フォルダを選んで同梱の CLI で同期を始め、常駐の様子・食い違い（衝突）を出し、Obsidian で開く。
 // 文言と状態の分かれ目は vault_web_obsidian_sync.ts、本体（Rust）の命令は desktop/src-tauri/src/obsidian_sync.rs。
 // アプリは常駐しない。同期は CLI の常駐（ログイン時に自動起動）が続ける。
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Button } from "@silverbulletmd/silverbullet/ui";
 import type { Client } from "../client.ts";
 import { githubApiFetch } from "../vault_web_fetch.ts";
 import { t } from "../vault_web_i18n.ts";
 import {
+  canStart,
+  type CheckedPreview,
   daemonLabel,
   failureKind,
   failureText,
   formatSyncTime,
   obsidianToggle,
   openResultText,
+  parsePreview,
+  previewRows,
   type SyncAction,
+  type SyncActionResult,
   type SyncOverview,
   stopReasonText,
   syncNative,
@@ -25,7 +31,8 @@ import { Choices } from "./vault_web_dialogs.tsx";
 /** 開いている間、status.json を読み直す間隔 */
 const REFRESH_MS = 5000;
 
-type Message = { text: string; detail?: string; login?: boolean };
+/** preview は初回の「比べる」の失敗（初回の画面では、その手順の中に出す） */
+type Message = { text: string; detail?: string; login?: boolean; preview?: boolean };
 
 /** 同期しているリポジトリが、画面でつないでいるリポジトリと同じなら、非公開かを調べる（違えば分からない） */
 function useRepoPrivate(client: Client, repo: string | null): boolean | undefined {
@@ -56,6 +63,10 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
   /** 「同期を始める」の途中。CLI は取り込みの前に設定を書くので、終わるまで始める前の画面を出したままにする */
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
+  /** 初回の確認（dry-run）の結果と、そのときのフォルダ */
+  const [checked, setChecked] = useState<CheckedPreview | null>(null);
+  /** 「Obsidian Sync をオフにした」の確認 */
+  const [syncOff, setSyncOff] = useState(false);
   const loaded = overview && overview !== "error" ? overview : null;
   const repoPrivate = useRepoPrivate(client, loaded?.repo ?? null);
 
@@ -70,26 +81,33 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
     return () => clearInterval(timer);
   }, []);
 
-  /** CLI の操作を1つ動かす。成功したら次の操作（init のあとの install など）に続ける */
+  /** CLI の操作を1つ動かす。失敗したら知らせて null */
+  const runOne = async (step: { action: SyncAction; folder?: string }): Promise<SyncActionResult | null> => {
+    setBusy(step.action);
+    const result = await syncNative.action(step.action, step.folder);
+    if (result === "busy" || !result.ok) {
+      const kind = failureKind(result);
+      // 見分けられない失敗と時間切れは、種類と終了コードだけを送る（CLI の出力はパスを含むので送らない）
+      if (result !== "busy" && (kind === "other" || kind === "timeout")) {
+        client.reportError(new Error(`obsidian sync ${step.action} failed: ${kind}, exit ${result.code}`), "obsidian sync action");
+      }
+      setMessage({
+        text: failureText(kind),
+        detail: result !== "busy" && kind === "other" ? result.output : undefined,
+        login: kind === "login",
+        preview: step.action === "preview",
+      });
+      return null;
+    }
+    return result;
+  };
+
+  /** CLI の操作を順に動かす。成功したら次の操作（init のあとの install など）に続ける */
   const run = async (steps: { action: SyncAction; folder?: string }[]) => {
     setMessage(null);
     try {
       for (const step of steps) {
-        setBusy(step.action);
-        const result = await syncNative.action(step.action, step.folder);
-        if (result === "busy" || !result.ok) {
-          const kind = failureKind(result);
-          // 見分けられない失敗と時間切れは、種類と終了コードだけを送る（CLI の出力はパスを含むので送らない）
-          if (result !== "busy" && (kind === "other" || kind === "timeout")) {
-            client.reportError(new Error(`obsidian sync ${step.action} failed: ${kind}, exit ${result.code}`), "obsidian sync action");
-          }
-          setMessage({
-            text: failureText(kind),
-            detail: result !== "busy" && kind === "other" ? result.output : undefined,
-            login: kind === "login",
-          });
-          return;
-        }
+        if (!(await runOne(step))) return;
       }
     } catch (e) {
       client.reportError(e, "obsidian sync action");
@@ -97,6 +115,28 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
     } finally {
       setBusy(null);
       await refresh();
+    }
+  };
+
+  /** 始める前に、何も変えずにフォルダと GitHub を比べる（rootlore sync init --dry-run --json） */
+  const check = async (folder: string) => {
+    setMessage(null);
+    setChecked(null);
+    try {
+      const result = await runOne({ action: "preview", folder });
+      if (!result) return;
+      const preview = parsePreview(result.output);
+      if (!preview) {
+        client.reportError(new Error("obsidian sync preview: unreadable output"), "obsidian sync action");
+        setMessage({ text: failureText("other"), preview: true });
+        return;
+      }
+      setChecked({ folder, preview });
+    } catch (e) {
+      client.reportError(e, "obsidian sync action");
+      setMessage({ text: failureText("other"), preview: true });
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -113,6 +153,23 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
 
   const current = syncScreen(overview);
   const screen = starting && current === "ready" ? "setup" : current;
+  const messageView = message && (
+    <div className="vw-sync-message" role="alert">
+      <p className="vw-connect-error">{message.text}</p>
+      {message.login && (
+        <Button disabled={busy !== null} onClick={() => void run([{ action: "login" }])}>
+          {busy === "login" ? t("ブラウザでログインしてください…", "Finish signing in in your browser…") : t("ログイン", "Sign in")}
+        </Button>
+      )}
+      {message.detail && (
+        <details>
+          <summary>{t("詳細", "Details")}</summary>
+          <pre>{message.detail}</pre>
+        </details>
+      )}
+    </div>
+  );
+  const inSetupStep = screen === "setup" && !!message?.preview;
   return (
     <section className="vw-dialog-section vw-sync" aria-busy={busy !== null}>
       <h3>{t("Obsidian と同期", "Obsidian sync")}</h3>
@@ -134,6 +191,11 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
         <SetupView
           folder={picked ?? loaded.defaultFolder}
           busy={busy}
+          checked={checked}
+          checkMessage={inSetupStep ? messageView : null}
+          syncOff={syncOff}
+          onSyncOff={setSyncOff}
+          onCheck={() => void check(picked ?? loaded.defaultFolder)}
           onPick={async () => {
             try {
               const folder = await syncNative.pickFolder();
@@ -151,53 +213,92 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
       {screen === "ready" && loaded && (
         <ReadyView overview={loaded} busy={busy} repoPrivate={repoPrivate} run={run} open={open} />
       )}
-      {message && (
-        <div className="vw-sync-message" role="alert">
-          <p className="vw-connect-error">{message.text}</p>
-          {message.login && (
-            <Button disabled={busy !== null} onClick={() => void run([{ action: "login" }])}>
-              {busy === "login" ? t("ブラウザでログインしてください…", "Finish signing in in your browser…") : t("ログイン", "Sign in")}
-            </Button>
-          )}
-          {message.detail && (
-            <details>
-              <summary>{t("詳細", "Details")}</summary>
-              <pre>{message.detail}</pre>
-            </details>
-          )}
-        </div>
-      )}
+      {!inSetupStep && messageView}
     </section>
   );
 }
 
-function SetupView({ folder, busy, onPick, onStart }: {
+function SetupView({ folder, busy, checked, checkMessage, syncOff, onSyncOff, onCheck, onPick, onStart }: {
   folder: string;
   busy: SyncAction | null;
+  checked: CheckedPreview | null;
+  /** 「比べる」が失敗したときの知らせ（ログインのボタンを含む） */
+  checkMessage: ComponentChildren;
+  syncOff: boolean;
+  onSyncOff: (value: boolean) => void;
+  onCheck: () => void;
   onPick: () => void;
   onStart: () => void;
 }) {
+  const preview = checked?.folder === folder ? checked.preview : null;
   return (
-    <>
-      <div className="vw-mcp-row">
-        <span className="vw-mcp-label">{t("同期するフォルダ", "Folder to sync")}</span>
+    <ol className="vw-sync-steps">
+      <li>
+        <h4>{t("同期するフォルダ", "Folder to sync")}</h4>
         <div className="vw-mcp-value">
           <input type="text" readOnly value={folder} aria-label={t("同期するフォルダ", "Folder to sync")} spellcheck={false} />
           <Button disabled={busy !== null} onClick={onPick}>{t("選ぶ…", "Choose…")}</Button>
         </div>
-      </div>
-      <p className="vw-dialog-note">
-        {t(
-          "iCloud Drive や Dropbox などのクラウドのフォルダは選べません。空のフォルダか、新しいフォルダがおすすめです。",
-          "Cloud folders such as iCloud Drive and Dropbox can't be used. An empty or new folder works best.",
+        <p className="vw-dialog-note">
+          {t(
+            "今の Obsidian の保管庫（Vault）のフォルダも、新しいフォルダも選べます。iCloud Drive や Dropbox などのクラウドのフォルダは選べません。",
+            "Choose the folder of your current Obsidian vault, or a new folder. Cloud folders such as iCloud Drive and Dropbox can't be used.",
+          )}
+        </p>
+      </li>
+      <li>
+        <h4>{t("始める前に比べる", "Compare before you start")}</h4>
+        <p className="vw-dialog-note">
+          {t("何も変えずに、このフォルダと GitHub のノートを比べます。", "Compares this folder with your notes on GitHub without changing anything.")}
+        </p>
+        <div className="vw-sync-actions">
+          <Button disabled={busy !== null} onClick={onCheck}>
+            {busy === "preview" ? t("比べています…", "Comparing…") : preview ? t("もう一度比べる", "Compare again") : t("比べる", "Compare")}
+          </Button>
+        </div>
+        {checkMessage}
+        {preview && (
+          <>
+            <p className="vw-sync-preview-repo">
+              {t("リポジトリ", "Repository")}: {preview.repo} ({preview.branch})
+            </p>
+            <dl className="vw-sync-preview">
+              {previewRows(preview).map((row) => (
+                <div key={row.key} data-attention={row.key === "differ" && row.count > 0 ? "" : undefined}>
+                  <dt>{row.label}</dt>
+                  <dd className="vw-sync-preview-count">{t(`${row.count} 件`, `${row.count}`)}</dd>
+                  <dd>{row.effect}</dd>
+                </div>
+              ))}
+            </dl>
+            {preview.differPaths.length > 0 && (
+              <details className="vw-sync-error">
+                <summary>{t("食い違うファイル", "Files that differ")}</summary>
+                <pre>{preview.differPaths.join("\n")}{preview.differ > preview.differPaths.length ? `\n…` : ""}</pre>
+              </details>
+            )}
+          </>
         )}
-      </p>
-      <div className="vw-sync-actions">
-        <Button variant="primary" disabled={busy !== null} onClick={onStart}>
+      </li>
+      <li>
+        <h4>{t("Obsidian Sync をオフにする", "Turn off Obsidian Sync")}</h4>
+        <p className="vw-dialog-note">
+          {t(
+            "Obsidian Sync と Rootlore の両方が同じフォルダに書き込むと、変更がぶつかります。Obsidian の 設定 → Sync で、リモート保管庫を切断（Disconnect）してください。",
+            "If Obsidian Sync and Rootlore both write to the same folder, their changes collide. In Obsidian, go to Settings → Sync and disconnect the remote vault.",
+          )}
+        </p>
+        <label className="vw-sync-check">
+          <input type="checkbox" checked={syncOff} onChange={(e) => onSyncOff((e.currentTarget as HTMLInputElement).checked)} />
+          {t("オフにした（または使っていない）", "It's off, or I don't use it")}
+        </label>
+      </li>
+      <li>
+        <Button variant="primary" disabled={busy !== null || !canStart(checked, folder, syncOff)} onClick={onStart}>
           {busy === "init" ? t("ノートを取り込み中…", "Downloading notes…") : busy === "install" ? t("自動起動を登録中…", "Turning on background sync…") : t("同期を始める", "Start syncing")}
         </Button>
-      </div>
-    </>
+      </li>
+    </ol>
   );
 }
 
