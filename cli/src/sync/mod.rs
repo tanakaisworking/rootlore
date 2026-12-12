@@ -313,7 +313,7 @@ fn print_preview(actions: &[Action]) {
             Action::Upload { path, remote: None, .. } => local_only.push(path),
             Action::Download { path, local: None, .. } => remote_only.push(path),
             Action::Merge { path, .. } => differ.push(path),
-            Action::HoldCaseClash { path } => held.push(path),
+            Action::HoldCaseClash { path } | Action::HoldUnstorable { path } => held.push(path),
             Action::HoldLocalDelete { path } => paused.push(path),
             Action::Move { to: path, .. }
             | Action::DeleteRemote { path, .. }
@@ -337,7 +337,7 @@ fn print_preview(actions: &[Action]) {
     show("GitHub のみ（手元に取り込む）", &remote_only, 10);
     show("食い違い（GitHub の版にして、手元の版は .conflicted-日時 の写しに残す）", &differ, 50);
     if !held.is_empty() {
-        show("触らない（大文字小文字だけが違う名前など）", &held, 50);
+        show("触らない（大文字小文字だけが違う名前、この OS では作れない名前など）", &held, 50);
     }
     if !paused.is_empty() {
         show("消すのを止めている（一度に多く消えた）", &paused, 50);

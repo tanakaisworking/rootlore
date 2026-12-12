@@ -36,6 +36,8 @@ pub enum Action {
     HoldLocalDelete { path: String },
     /// 大文字小文字だけが違うパスが重なる。Mac や Windows では同じファイルになるので、触らない
     HoldCaseClash { path: String },
+    /// この OS では作れない名前（Windows の末尾の空白など）。手元に書けないので、触らない
+    HoldUnstorable { path: String },
 }
 
 /// 止めている手元の削除をどうするか（rootlore sync confirm-deletes / restore）
@@ -51,10 +53,20 @@ pub enum Decision {
 
 /// base・手元・GitHub から、パスごとのやることを決める。パスの順に並ぶ（名前の変更は、元のパスの位置）
 pub fn plan(base: &Shas, local: &Shas, remote: &Shas) -> Vec<Action> {
+    plan_for(base, local, remote, crate::local_name::storable_here)
+}
+
+/// plan の本体。storable はこの OS で手元に置けるパスか（テストで Windows の決まりを渡せるように）
+fn plan_for(base: &Shas, local: &Shas, remote: &Shas, storable: fn(&str) -> bool) -> Vec<Action> {
     let paths: BTreeSet<&String> = base.keys().chain(local.keys()).chain(remote.keys()).collect();
-    let clashes = case_clashes(paths.iter().copied());
+    // 置けないパスは、大文字小文字の重なりを数える前に外す（置けないものと重なって、置けるものまで止めない）
+    let clashes = case_clashes(paths.iter().copied().filter(|p| storable(p)));
     let mut actions = vec![];
     for path in paths {
+        if !storable(path) {
+            actions.push(Action::HoldUnstorable { path: path.clone() });
+            continue;
+        }
         if clashes.contains(path.as_str()) {
             actions.push(Action::HoldCaseClash { path: path.clone() });
             continue;
@@ -423,5 +435,25 @@ mod tests {
         let got = plan(&Shas::new(), &shas(&[("A.md", "1")]), &shas(&[("a.md/x.md", "2")]));
         assert_eq!(got.len(), 2);
         assert!(got.iter().all(|a| matches!(a, Action::HoldCaseClash { .. })), "{got:?}");
+    }
+
+    /// Windows で作れない名前は、そのパスだけ触らない。ほかのパスと、それと大文字小文字だけ違うパスはそろえる
+    #[test]
+    fn names_windows_cannot_store_are_held() {
+        let windows = crate::local_name::windows_path_ok;
+        let remote = shas(&[("Folder /a.md", "1"), ("folder/b.md", "2"), ("CON.md", "3"), ("ok.md", "4")]);
+        let got = plan_for(&Shas::new(), &Shas::new(), &remote, windows);
+        assert_eq!(
+            got,
+            vec![
+                Action::HoldUnstorable { path: "CON.md".into() },
+                Action::HoldUnstorable { path: "Folder /a.md".into() },
+                Action::Download { path: "folder/b.md".into(), remote: "2".into(), local: None },
+                Action::Download { path: "ok.md".into(), remote: "4".into(), local: None },
+            ]
+        );
+        // Mac と Linux の決まり（すべて置ける）では、これまでどおりそろえる
+        let got = plan_for(&Shas::new(), &Shas::new(), &remote, |_| true);
+        assert!(got.iter().all(|a| matches!(a, Action::Download { .. })), "{got:?}");
     }
 }

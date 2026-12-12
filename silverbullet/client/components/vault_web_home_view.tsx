@@ -4,9 +4,10 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Client } from "../client.ts";
-import type { Path } from "@silverbulletmd/silverbullet/lib/ref";
+import { encodePageURI, type Path } from "@silverbulletmd/silverbullet/lib/ref";
 import { t } from "../vault_web_i18n.ts";
 import { PageFrame } from "./vault_web_page_frame.tsx";
+import { ConnectButton } from "./vault_web_connect_card.tsx";
 import {
   type CommitDetail,
   dateFormat,
@@ -96,9 +97,7 @@ function DisconnectedHome({ client }: { client: Client }) {
             "Connect a GitHub repository to read your notes.",
           )}
         </p>
-        <a className="vw-home-connect" href="/Library/Std/Rootlore/アカウント">
-          {t("GitHubに接続", "Connect to GitHub")}
-        </a>
+        <ConnectButton client={client} className="vw-home-connect" />
       </section>
 
       <Section title={t("更新の記録", "Contributions")}>
@@ -261,7 +260,7 @@ function CommitItem({ client, commit }: { client: Client; commit: CommitDetail }
             return (
               <a
                 key={f.filename}
-                href={`/${encodeURI(name)}`}
+                href={encodePageURI(name)}
                 title={f.filename}
                 onClick={(e) => {
                   if (e.metaKey || e.ctrlKey || e.shiftKey) return;

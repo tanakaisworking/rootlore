@@ -294,6 +294,9 @@ pub fn apply(ctx: &mut Ctx, state: &mut SyncState, actions: &[Action], local: &B
             Action::HoldCaseClash { path } => {
                 report.hold(path, "大文字小文字だけが違うファイルやフォルダと重なるので、そろえていません");
             }
+            Action::HoldUnstorable { path } => {
+                report.hold(path, format!("{}ので、そろえていません", crate::local_name::NOT_STORABLE));
+            }
             _ => {}
         }
     }

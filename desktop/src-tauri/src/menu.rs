@@ -2,8 +2,14 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Wry};
 use tauri::menu::{AboutMetadata, Menu, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
 
+/// いまの言語と、メニューの「保存」（メニューを出さない Windows では None）
 #[derive(Default)]
-pub struct MenuState(Mutex<Option<(String, MenuItem<Wry>)>>);
+pub struct MenuState(Mutex<Option<(String, Option<MenuItem<Wry>>)>>);
+
+/// ウインドウ上部のメニューバーを出すか。Windows では出さない（オーナーの指示。操作は画面の中のボタンと、
+/// 画面側のショートカット vault_web_shortcuts.ts・WebView2 の標準のキーで足りる）。Tauri 2 が既定のメニューを
+/// 付けるのは macOS だけなので、Windows では set_menu を呼ばなければメニューバーは出ない
+const NATIVE_MENU: bool = !cfg!(windows);
 
 fn text<'a>(language: &str, ja: &'a str, en: &'a str) -> &'a str {
     if language == "ja" { ja } else { en }
@@ -55,12 +61,20 @@ pub fn apply(app: &AppHandle, language: &str, can_save: bool) -> Result<(), Stri
     let state = app.state::<MenuState>();
     let mut current = state.0.lock().map_err(|e| e.to_string())?;
     if let Some((locale, save)) = current.as_ref() {
-        if locale == language { return save.set_enabled(can_save).map_err(|e| e.to_string()); }
+        if locale == language {
+            return save.as_ref().map_or(Ok(()), |save| save.set_enabled(can_save).map_err(|e| e.to_string()));
+        }
+    }
+    // 言語は、メニューを出さなくても覚える（状態の画面やダイアログの言葉に使う。language()）
+    if !NATIVE_MENU {
+        crate::log(&format!(r#"{{"stage":"native-menu-skipped","language":{}}}"#, serde_json::to_string(language).unwrap()));
+        *current = Some((language.into(), None));
+        return Ok(());
     }
     let (menu, save) = build(app, language, can_save).map_err(|e| e.to_string())?;
     app.set_menu(menu).map_err(|e| e.to_string())?;
     crate::log(&format!(r#"{{"stage":"native-menu","language":{}}}"#, serde_json::to_string(language).unwrap()));
-    *current = Some((language.into(), save));
+    *current = Some((language.into(), Some(save)));
     Ok(())
 }
 

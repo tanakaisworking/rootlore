@@ -2,7 +2,7 @@
 
 Rootlore uses Tauri 2 on macOS and Windows x64. It bundles the same interface as the web app, serves it from a local server, and exposes "search" and "read" to AI tools over MCP. The diagnostic log is `~/Library/Logs/rootlore-desktop.log` on macOS and `%LOCALAPPDATA%\jp.hibachi.rootlore\logs\rootlore-desktop.log` on Windows.
 
-The macOS menu lives in `src-tauri/src/menu.rs`. The client reports the UI language and save-button state from `client/vault_web_desktop_menu.ts` through `set_menu_state`. Menu actions pass only allowlisted IDs to existing client commands; cut, copy, and paste use the operating system.
+The macOS menu lives in `src-tauri/src/menu.rs`. The client reports the UI language and save-button state from `client/vault_web_desktop_menu.ts` through `set_menu_state`. Menu actions pass only allowlisted IDs to existing client commands; cut, copy, and paste use the operating system. Windows shows no menu bar: `set_menu_state` still records the UI language for the app's own status pages and dialogs, the client's shortcuts (`client/vault_web_shortcuts.ts`, and Ctrl+S in the note editor) cover New, Search, Edit, and Settings, WebView2 handles copy, paste, undo, and reload, and updates are checked at startup.
 
 The title bar uses the macOS transparent style and applies the sidebar background color to the NSWindow. It preserves the standard title-bar height and traffic-light position and follows light/dark mode changes.
 

@@ -42,6 +42,7 @@ import { PageWidgetFrame } from "./page_widget_frame.tsx";
 import { LoadingIndicator } from "./loading_indicator.tsx";
 import { MarkdownText, type RenderedRow, renderRows } from "./row_markdown.tsx";
 import { t } from "../../../vault_web_i18n.ts";
+import { ConnectButton } from "../../../components/vault_web_connect_card.tsx";
 
 export type DocumentDispatch = (
   hook: "rows" | "content" | "select" | "rowState" | "action",
@@ -659,9 +660,7 @@ function DocumentRows({
           <p>
             {t("GitHubにつなぐと、ここに並びます。", "Connect GitHub to see them here.")}
           </p>
-          <a className="vw-nav-connect" href="/Library/Std/Rootlore/アカウント">
-            {t("GitHubに接続", "Connect to GitHub")}
-          </a>
+          <ConnectButton client={client} className="vw-nav-connect" />
         </div>
       );
     }
