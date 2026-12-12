@@ -324,7 +324,8 @@ mod tests {
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("rootlore-winrun-{name}-{}", crate::random_hex(6)));
         fs::create_dir_all(&dir).unwrap();
-        fs::canonicalize(dir).unwrap()
+        // Windows の canonicalize は \\?\ 付きを返す。autostart_exe と同じ形にそろえる
+        plain_path(&fs::canonicalize(dir).unwrap())
     }
 
     #[test]
