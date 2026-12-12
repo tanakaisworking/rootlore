@@ -19,14 +19,22 @@ use crate::Result;
 use super::launchd::LABEL;
 
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/** タスクマネージャーの「スタートアップ アプリ」で無効にすると、ここに同じ名前の値で印が残る（Run の値があっても起こされない） */
+pub const APPROVED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+/** Run の値のコマンドラインの長さの上限（Microsoft の「Run and RunOnce Registry Keys」の 260 文字） */
+pub const MAX_COMMAND: usize = 260;
 /** 常駐が書く自分のプロセス番号（rootlore sync install / uninstall が、動いている常駐を止めるのに使う） */
 pub const PID_FILE: &str = "daemon.pid";
 /** アプリのインストール先にある同梱の CLI */
 const APP_CLI: &str = "rootlore-cli.exe";
 
 /// Run に書く文字列。conhost.exe --headless で、窓を出さずに sync run を動かす
-pub fn command_line(conhost: &Path, exe: &Path) -> String {
-    format!("\"{}\" --headless \"{}\" sync run", conhost.display(), exe.display())
+pub fn command_line(conhost: &Path, exe: &Path) -> Result<String> {
+    let line = format!("\"{}\" --headless \"{}\" sync run", conhost.display(), exe.display());
+    if line.encode_utf16().count() > MAX_COMMAND {
+        return Err(format!("rootlore の場所が深すぎて、自動起動に登録できません（{MAX_COMMAND} 文字まで）。短い場所に置いてから、もう一度試してください: {}", exe.display()));
+    }
+    Ok(line)
 }
 
 /// \\?\C:\… を C:\… に、\\?\UNC\server\… を \\server\… にする（canonicalize の結果を、Run と表示に使える形にする）
@@ -52,6 +60,13 @@ pub fn in_app_install(exe: &Path) -> bool {
         return true;
     }
     name_is(dir, "bin") && dir.parent().is_some_and(|app| app.join("uninstall.exe").is_file())
+}
+
+/// 止めてよい常駐の実行ファイルの名前か。rootlore.exe・rootlore-cli.exe・単体の rootlore-windows-*.exe と、
+/// アプリの更新で脇へ寄せた rootlore.exe.old-*。デスクトップアプリ（rootlore-desktop.exe）は含めない
+pub fn daemon_image(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("rootlore") && !name.starts_with("rootlore-desktop")
 }
 
 /// 自動起動に書く実行ファイル。リンクをたどった絶対パス。アプリのインストール先の rootlore-cli.exe なら bin\rootlore.exe に替える
@@ -104,22 +119,29 @@ pub fn install() -> Result<PathBuf> {
     let exe = autostart_exe(&std::env::current_exe().map_err(|e| format!("rootlore の場所が分かりません: {e}"))?)?;
     let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let conhost = system.join("System32").join("conhost.exe");
+    let line = command_line(&conhost, &exe)?;
     let before = registry::read()?;
-    registry::write(&command_line(&conhost, &exe))?;
-    // 動いている常駐は止めてから、新しい実行ファイルで起こす（実行ファイルの場所が変わっていても、新しい内容で動く）
-    if let Err(e) = stop_daemon().and_then(|_| start(&exe)) {
+    registry::write(&line)?;
+    // タスクマネージャーで無効にされていたら、有効に戻す（install は「ログインで動かす」の指示なので）
+    registry::delete_approval()?;
+    // 動いている常駐は止めてから、新しい実行ファイルで起こす（実行ファイルの場所が変わっていても、新しい内容で動く）。
+    // 止められなくても起こしてみる（古い常駐が動いていれば、新しいほうは already-running で何もせずに終わる）
+    let stopped = stop_daemon();
+    if let Err(e) = start(&exe) {
         // 新しく書いた登録だけ消す。前からあったもの（登録し直し）は残し、次のログインで動くようにする
         if before.is_none() {
             let _ = registry::delete();
         }
         return Err(e);
     }
+    stopped?;
     Ok(place())
 }
 
 #[cfg(windows)]
 pub fn uninstall() -> Result<bool> {
     let removed = registry::delete()?;
+    registry::delete_approval()?;
     stop_daemon()?;
     Ok(removed)
 }
@@ -206,7 +228,7 @@ fn terminate(pid: u32) -> Result<()> {
     // SAFETY: buf は len 文字ある
     let named = unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } != 0;
     let image = named.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])));
-    let ours = image.as_deref().and_then(Path::file_name).is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("rootlore"));
+    let ours = image.as_deref().and_then(Path::file_name).is_some_and(|n| daemon_image(&n.to_string_lossy()));
     let result = if !ours {
         Err("動いている同期を見分けられません。タスクマネージャーで rootlore を終了してから、もう一度試してください".to_string())
     } else if unsafe { TerminateProcess(handle, 1) } != 0 {
@@ -222,10 +244,15 @@ fn terminate(pid: u32) -> Result<()> {
 /// HKCU の Run の値 app.rootlore.sync を読む・書く・消す
 #[cfg(windows)]
 mod registry {
-    use super::{LABEL, RUN_KEY};
+    use super::{APPROVED_KEY, LABEL, RUN_KEY};
     use crate::Result;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
-    use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ};
+    use windows_sys::Win32::System::Registry::{
+        RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
+
+    /// 文字列の値として読む（ほかのツールが REG_EXPAND_SZ で書いていても読める）
+    const STRING: u32 = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
@@ -235,7 +262,7 @@ mod registry {
         let (key, name) = (wide(RUN_KEY), wide(LABEL));
         let mut size: u32 = 0;
         // SAFETY: 大きさだけを問い合わせる
-        let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) };
+        let status = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), STRING, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) };
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
@@ -246,7 +273,7 @@ mod registry {
         let mut bytes = (buf.len() * 2) as u32;
         // SAFETY: buf は bytes バイトある
         let status = unsafe {
-            RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut bytes)
+            RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), STRING, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut bytes)
         };
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(None);
@@ -270,7 +297,16 @@ mod registry {
 
     /// 消したら true（もともとなければ false）
     pub fn delete() -> Result<bool> {
-        let (key, name) = (wide(RUN_KEY), wide(LABEL));
+        delete_in(RUN_KEY)
+    }
+
+    /// タスクマネージャーの無効の印を消す
+    pub fn delete_approval() -> Result<()> {
+        delete_in(APPROVED_KEY).map(drop)
+    }
+
+    fn delete_in(key: &str) -> Result<bool> {
+        let (key, name) = (wide(key), wide(LABEL));
         // SAFETY: 文字列は NUL で終わる UTF-16
         let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
         match status {
@@ -293,8 +329,21 @@ mod tests {
 
     #[test]
     fn the_run_entry_starts_sync_run_through_a_headless_console() {
-        let line = command_line(Path::new(r"C:\Windows\System32\conhost.exe"), Path::new(r"C:\Users\山田 太郎\AppData\Local\Rootlore\bin\rootlore.exe"));
+        let line = command_line(Path::new(r"C:\Windows\System32\conhost.exe"), Path::new(r"C:\Users\山田 太郎\AppData\Local\Rootlore\bin\rootlore.exe")).unwrap();
         assert_eq!(line, r#""C:\Windows\System32\conhost.exe" --headless "C:\Users\山田 太郎\AppData\Local\Rootlore\bin\rootlore.exe" sync run"#);
+        // Run の値は 260 文字まで（超えるものは登録しない）
+        let deep = format!(r"C:\{}\rootlore.exe", "a".repeat(230));
+        assert!(command_line(Path::new(r"C:\Windows\System32\conhost.exe"), Path::new(&deep)).unwrap_err().contains("260"));
+    }
+
+    #[test]
+    fn only_the_cli_is_stopped_never_the_desktop_app() {
+        for name in ["rootlore.exe", "ROOTLORE.EXE", "rootlore-cli.exe", "rootlore.exe.old-1234", "rootlore-windows-x86_64.exe"] {
+            assert!(daemon_image(name), "{name}");
+        }
+        for name in ["rootlore-desktop.exe", "Rootlore-Desktop.exe", "explorer.exe", "notepad.exe"] {
+            assert!(!daemon_image(name), "{name}");
+        }
     }
 
     #[test]

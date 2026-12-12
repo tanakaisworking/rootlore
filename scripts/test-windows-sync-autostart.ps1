@@ -24,6 +24,7 @@ $session = Join-Path $env:APPDATA 'rootlore\session'
 $syncLog = Join-Path $env:LOCALAPPDATA 'jp.hibachi.rootlore\logs\sync.log'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runName = 'app.rootlore.sync'
+$approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $appId = 'jp.hibachi.rootlore'
 $local = 'http://127.0.0.1:37420'
 $repoApi = "$local/v/api/gh/repos/$Repository/git"
@@ -149,6 +150,15 @@ try {
     $windows = Get-NewWindows $before
     if ($windows) { throw "sync install opened a window: $($windows -join ', ')" }
     Write-Output "sync install wrote the Run entry and started one daemon without a window: $value"
+
+    # もう一度 install すると、動いている常駐を止めて起こし直す。タスクマネージャーで無効にされた印も消す
+    $firstPid = (Get-Daemons)[0].ProcessId
+    New-Item -Path $approvedKey -Force | Out-Null
+    New-ItemProperty -Path $approvedKey -Name $runName -PropertyType Binary -Value ([byte[]](3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -Force | Out-Null
+    $null = Invoke-Cli @('sync', 'install')
+    $null = Wait-Until { $d = Get-Daemons; $d.Count -eq 1 -and $d[0].ProcessId -ne $firstPid -and (Get-SyncStatus).daemon -eq 'running' } 30 'A second sync install did not replace the running daemon'
+    if ((Get-ItemProperty -LiteralPath $approvedKey).PSObject.Properties.Name -contains $runName) { throw 'sync install left the Task Manager disabled mark' }
+    Write-Output 'A second sync install replaced the running daemon and turned the entry back on in Task Manager'
 
     # 2. 手元の編集が GitHub に届き、GitHub の変更が手元に来る
     $lf = [string][char]10
