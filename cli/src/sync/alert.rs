@@ -144,7 +144,30 @@ impl Notifier {
     }
 }
 
-/// OS の通知（macOS は通知センター。音は鳴らさない）。ほかの OS は、ログに残すだけ
+/// Windows のトースト通知を出す PowerShell。文は環境変数で渡す（スクリプトに埋め込まないので、どんな文字でもスクリプトとして読まれない）。
+/// XML は DOM で組む（文の < や & がそのまま文字になる）。音は鳴らさない
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const TOAST_SCRIPT: &str = "$ErrorActionPreference='Stop'; \
+[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]; \
+$x=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+$t=$x.GetElementsByTagName('text'); \
+[void]$t.Item(0).AppendChild($x.CreateTextNode($env:ROOTLORE_TOAST_TITLE)); \
+[void]$t.Item(1).AppendChild($x.CreateTextNode($env:ROOTLORE_TOAST_BODY)); \
+$a=$x.CreateElement('audio'); $a.SetAttribute('silent','true'); [void]$x.DocumentElement.AppendChild($a); \
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:ROOTLORE_TOAST_APP).Show([Windows.UI.Notifications.ToastNotification]::new($x))";
+
+/// トーストの送り主。アプリに同梱した CLI なら Rootlore アプリ（スタートメニューのショートカットが持つ ID）、
+/// 単体で入れた CLI なら PowerShell（登録のないアプリ ID のトーストは表示されないため）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn toast_app_id(in_app: bool) -> &'static str {
+    if in_app {
+        "jp.hibachi.rootlore"
+    } else {
+        r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+    }
+}
+
+/// OS の通知（macOS は通知センター、Windows はトースト。音は鳴らさない）。ほかの OS は、ログに残すだけ
 pub fn os_sink() -> Sink {
     Box::new(|alert: &Alert| {
         super::daemon::log(&format!("notify kind={}", alert.kind.code()));
@@ -166,7 +189,32 @@ pub fn os_sink() -> Sink {
                 Err(e) => super::daemon::log(&format!("notify-failed kind={} error={e}", alert.kind.code())),
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let in_app = std::env::current_exe().is_ok_and(|exe| super::windows_run::in_app_install(&exe));
+            let system = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+            let result = std::process::Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", TOAST_SCRIPT])
+                .env("ROOTLORE_TOAST_TITLE", "Rootlore")
+                .env("ROOTLORE_TOAST_BODY", &alert.body)
+                .env("ROOTLORE_TOAST_APP", toast_app_id(in_app))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+            match result {
+                Ok(mut child) => {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                Err(e) => super::daemon::log(&format!("notify-failed kind={} error={e}", alert.kind.code())),
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = alert;
     })
 }

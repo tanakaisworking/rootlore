@@ -167,7 +167,7 @@ jobs:
         github.ref_name == github.event.repository.default_branch))
     needs: build
     runs-on: windows-11-arm
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: write
     steps:
@@ -187,6 +187,11 @@ jobs:
         env:
           ROOTLORE_GITHUB_TOKEN: ${{ github.token }}
         run: ./scripts/test-windows-github-sync.ps1 -Repository $env:GITHUB_REPOSITORY -Ref $env:GITHUB_SHA -WriteNote
+      # sync install → Run の登録 → 窓なしの常駐 → 編集が GitHub に届く → uninstall（アプリのアンインストールも含む）
+      - name: Keep a folder in step with GitHub from login with the installed CLI
+        env:
+          ROOTLORE_GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/test-windows-sync-autostart.ps1 -Repository $env:GITHUB_REPOSITORY -Branch $env:ROOTLORE_SYNC_REF
       - name: Remove the temporary GitHub branch
         if: always() && env.ROOTLORE_SYNC_REF != ''
         env:

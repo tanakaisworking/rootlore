@@ -4,8 +4,10 @@
 // - 自分の書き込み（取り込み）でも監視は反応する。周回の前に手元と base を比べ、差がなければ通信しない（自分の書き込みは base と同じになる）。
 // - daemon.lock で1つだけ動く。rootlore sync pause の目印があるあいだは周回しない。
 // - 周回のたびに status.json を書き、新しく起きた問題を OS 通知で知らせる（alert.rs）。
-// ログ（launchd では ~/Library/Logs/Rootlore/sync.log）には件数と種類だけを書き、ファイル名と本文は書かない。パスはハッシュにする。
+// ログ（launchd では ~/Library/Logs/Rootlore/sync.log、Windows では %LOCALAPPDATA%\jp.hibachi.rootlore\logs\sync.log に自分で追記）には
+// 件数と種類だけを書き、ファイル名と本文は書かない。パスはハッシュにする。
 // ログは起動時と周回の前に大きさを確かめ、5MB を超えたら sync.log.1 に1世代だけ残す（launchd::keep_log_small）。
+// Windows では、自動起動（Run）に起こし直す仕組みがないので、同期フォルダが変わったときは終わらずに、この中で始め直す。
 
 use std::path::Path;
 use std::sync::mpsc;
@@ -31,10 +33,14 @@ pub const MAX_WAIT: Duration = Duration::from_secs(10);
 pub const FULL_EVERY: Duration = Duration::from_secs(300);
 pub const DEFAULT_PULL_SECS: u64 = 60;
 pub const MIN_PULL_SECS: u64 = 30;
+const FOLDER_CHANGED: &str = "同期フォルダが変わったので、起動し直します";
 
 /// ログの1行（時刻は UTC）
 pub fn log(message: &str) {
-    eprintln!("{} {message}", stamp(now_secs()));
+    let line = format!("{} {message}", stamp(now_secs()));
+    eprintln!("{line}");
+    #[cfg(windows)]
+    super::windows_run::append_log(&line);
 }
 
 /// ログに書くパスの代わり（同じパスは同じ値になるので、続けて起きたことは追える）
@@ -277,6 +283,16 @@ impl Runner {
 
 /// rootlore sync run
 pub fn run() -> Result<()> {
+    loop {
+        match run_folder() {
+            // Windows: 新しいフォルダで始め直す（ロックと監視は run_folder を抜けたときに外れている）
+            Err(e) if cfg!(windows) && e == FOLDER_CHANGED => log("restart"),
+            other => return other,
+        }
+    }
+}
+
+fn run_folder() -> Result<()> {
     let Some(mut config) = config::load()? else {
         // 自動起動から呼ばれても、起こし直させない（正常終了）
         log("not-configured");
@@ -293,6 +309,10 @@ pub fn run() -> Result<()> {
             return Err("同期はもう動いています（rootlore sync status）".into());
         }
     };
+    // rootlore sync install / uninstall が、動いている常駐を止めるのに使う（Windows。macOS は launchd が止める）
+    #[cfg(windows)]
+    let _ = crate::write_private(&dir.root.join(super::windows_run::PID_FILE), std::process::id().to_string().as_bytes())
+        .map_err(|e| log(&format!("pid-failed ref=#{}", path_hash(&e))));
     keep_log_small();
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
     // 送り口を1つ手元に残す（監視を始められなくても、受け口が待たずに戻り続けないように）
@@ -334,9 +354,9 @@ pub fn run() -> Result<()> {
                 return Ok(());
             }
             Some(fresh) if fresh.id != config.id || fresh.path != config.path => {
-                // 見張るフォルダが変わった。異常終了として終わり、launchd に起こし直してもらう
+                // 見張るフォルダが変わった。異常終了として終わり、launchd に起こし直してもらう（Windows は run が始め直す）
                 log("folder-changed");
-                return Err("同期フォルダが変わったので、起動し直します".into());
+                return Err(FOLDER_CHANGED.into());
             }
             Some(fresh) => {
                 runner.schedule.pull_every = pull_every(&fresh);

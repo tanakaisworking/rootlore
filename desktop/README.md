@@ -108,6 +108,8 @@ Settings → Obsidian sync sets up a folder that Obsidian can open. The sync its
 - `sync_open_in_obsidian` opens `obsidian://open?path=<encoded absolute path>` for the folder or a note inside it. If Obsidian is not installed, the screen says so.
 - `sync_reveal_folder` shows the folder in Finder.
 
+On Windows, the commands run the CLI from `bin\rootlore.exe` (falling back to `rootlore-cli.exe`) with no console window. "Starts at login" means the CLI's `app.rootlore.sync` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and Obsidian counts as installed when the `obsidian://` link is registered. When an app update changes `bin\rootlore.exe` and that value exists, the app runs `sync install` again so the background process uses the new version.
+
 The log records only the step, the command name and the exit code, never paths or CLI output.
 
 ## Standalone CLI releases

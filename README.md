@@ -157,6 +157,20 @@ The replies of read, search, write, append, and resolve carry the same web link:
 
 Opening the first link (a click, or `open '<link>'` in the terminal) brings the Mac app to the front and shows the note, starting the app if needed. The link names the repository, so an app connected to a different repository tells you instead of opening another note with the same name. The link only opens a note; it cannot change anything. The app must include this feature (versions after 0.0.15).
 
+### Keeping a folder in step for Obsidian
+
+`rootlore sync init <folder>` downloads your notes into a plain folder that Obsidian can open, and `rootlore sync install` keeps that folder in step with GitHub from then on: it starts `rootlore sync run` now and every time you sign in to your computer. Edits in the folder reach GitHub a few seconds after you stop typing, and changes on GitHub arrive within a minute. The app's Settings → Obsidian sync does the same with buttons.
+
+- **Check it:** `rootlore sync status` shows whether it is running, what is waiting to be sent, and any conflicts.
+- **Pause it:** `rootlore sync pause`, then `rootlore sync resume`.
+- **Stop it for good:** `rootlore sync uninstall` stops it and no longer starts it at sign-in. The folder and your notes stay as they are.
+
+On macOS it is a login item (`~/Library/LaunchAgents/app.rootlore.sync.plist`), and the log is `~/Library/Logs/Rootlore/sync.log`.
+
+On Windows it is an entry named `app.rootlore.sync` under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. It needs no administrator rights and runs without a window. The log is `%LOCALAPPDATA%\jp.hibachi.rootlore\logs\sync.log` (paste it into the File Explorer address bar to find it). Problems such as conflicts or an expired sign-in appear as Windows notifications. If it stops (for example, after Task Manager ends it), it starts again at your next sign-in, or right away with `rootlore sync install`. Updating the app restarts it with the new version, and uninstalling the app removes the entry. Settings such as `HTTPS_PROXY` must be user environment variables, because the entry does not carry the variables of the terminal where you ran `sync install`.
+
+The log records only counts and kinds of events, never file names or note text.
+
 ## Data and permissions
 
 - Rootlore does not store note bodies on its servers. Notes travel only between GitHub and your browser.
