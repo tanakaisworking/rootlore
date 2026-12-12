@@ -160,6 +160,8 @@ pub struct Runner {
     pub schedule: Schedule,
     pub notifier: Notifier,
     pub paused: bool,
+    /// 前にログへ書いた停止理由（同じ理由を周回ごとに書き足さない）
+    last_stop: Option<&'static str>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -172,7 +174,7 @@ pub enum Outcome {
 
 impl Runner {
     pub fn new(now: Instant, pull_every: Duration, notifier: Notifier) -> Runner {
-        Runner { debounce: Debouncer::default(), schedule: Schedule::new(now, pull_every), notifier, paused: false }
+        Runner { debounce: Debouncer::default(), schedule: Schedule::new(now, pull_every), notifier, paused: false, last_stop: None }
     }
 
     pub fn next_job(&mut self, now: Instant) -> Option<Job> {
@@ -210,18 +212,28 @@ impl Runner {
         self.schedule.ran(now, job);
         let outcome = match &result {
             Ok(report) => {
-                log(&format!(
-                    "cycle job={} up={} down={} merged={} conflicts={} moved={} deleted={} trashed={} held={}",
-                    job.code(),
-                    report.uploaded.len(),
-                    report.downloaded.len(),
-                    report.merged.len(),
-                    report.conflicts.len(),
-                    report.moved.len(),
-                    report.deleted.len(),
-                    report.trashed.len(),
-                    report.held.len()
-                ));
+                let quiet = report.uploaded.is_empty()
+                    && report.downloaded.is_empty()
+                    && report.merged.is_empty()
+                    && report.conflicts.is_empty()
+                    && report.moved.is_empty()
+                    && report.deleted.is_empty()
+                    && report.trashed.is_empty();
+                // 何も起きなかった定期の取り込みは書かない（ログが増え続けないように。全体の読み直しは5分に1回なので書く）
+                if !(quiet && job == Job::Pull) {
+                    log(&format!(
+                        "cycle job={} up={} down={} merged={} conflicts={} moved={} deleted={} trashed={} held={}",
+                        job.code(),
+                        report.uploaded.len(),
+                        report.downloaded.len(),
+                        report.merged.len(),
+                        report.conflicts.len(),
+                        report.moved.len(),
+                        report.deleted.len(),
+                        report.trashed.len(),
+                        report.held.len()
+                    ));
+                }
                 for (note, _, _) in &report.conflicts {
                     log(&format!("conflict path=#{}", path_hash(note)));
                 }
@@ -241,8 +253,9 @@ impl Runner {
         let Ok(state) = dir.load() else { return };
         let daemon = if self.paused { Daemon::Paused } else { Daemon::Running };
         let file = status::build(config, dir, &state, daemon);
-        if let Some(reason) = file.stop_reason {
-            log(&format!("stopped reason={reason}"));
+        if file.stop_reason != self.last_stop {
+            log(&format!("stopped reason={}", file.stop_reason.unwrap_or("none")));
+            self.last_stop = file.stop_reason;
         }
         if let Err(e) = status::publish(dir, &file) {
             log(&format!("status-failed ref=#{}", path_hash(&e)));
@@ -265,8 +278,8 @@ pub fn run() -> Result<()> {
         Ok(lock) => lock,
         Err(_) => {
             log("already-running");
-            eprintln!("同期はもう動いています（rootlore sync status）。");
-            return Ok(());
+            // 異常終了にする。launchd から起こされたときは、手で動かしている常駐が終わったあとに引き継げる（KeepAlive は異常終了で起こし直す）
+            return Err("同期はもう動いています（rootlore sync status）".into());
         }
     };
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();

@@ -976,4 +976,24 @@ mod daemon_runs {
         assert_eq!(runner.run(Job::Pull, t0 + Duration::from_secs(200), &c, &d, ctx(&w)), Outcome::Done);
         assert!(status_json(&w)["stopReason"].is_null());
     }
+
+    #[test]
+    fn the_five_minute_reread_finds_an_edit_that_kept_the_size_and_time() {
+        let w = World::new(&[("a.md", "AAAA\n")], &[]);
+        let mut runner = Runner::new(Instant::now(), Duration::from_secs(60), Notifier::new(Box::new(|_| {})));
+        let (c, d) = (config(&w), dir(&w));
+        let file = w.folder.join("a.md");
+        let old = std::time::SystemTime::now() - Duration::from_secs(600);
+        assert_eq!(runner.run(Job::Full, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        // 時刻を古くしてから記録させる（新しすぎる時刻は近道に使わない）
+        fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        assert_eq!(runner.run(Job::Full, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        // 大きさも時刻も同じまま、中身だけ変える
+        fs::write(&file, "BBBB\n").unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        assert_eq!(runner.run(Job::Pull, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        assert_eq!(w.remote("a.md").as_deref(), Some("AAAA\n"));
+        assert_eq!(runner.run(Job::Full, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        assert_eq!(w.remote("a.md").as_deref(), Some("BBBB\n"));
+    }
 }
