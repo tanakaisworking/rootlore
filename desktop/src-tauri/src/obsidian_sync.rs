@@ -445,6 +445,15 @@ mod tests {
         dir
     }
 
+    /// その OS の絶対パス（Windows は "/..." が絶対パスにならないので、ドライブを付ける）
+    fn abs(path: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{path}"))
+        } else {
+            PathBuf::from(path)
+        }
+    }
+
     fn places(root: &Path) -> Places {
         Places { config: root.join("config"), data: root.join("data"), launch_agents: root.join("agents"), home: root.join("home") }
     }
@@ -471,7 +480,7 @@ mod tests {
         let o = overview(&places(&root), true, true, Some("vault"));
         assert!(!o.configured);
         assert_eq!(o.daemon, "stopped");
-        assert_eq!(o.default_folder, root.join("home/Documents/Rootlore/vault").to_string_lossy());
+        assert_eq!(o.default_folder, root.join("home").join("Documents").join("Rootlore").join("vault").to_string_lossy());
         assert_eq!(default_folder(Path::new("/h"), Some("..")), Path::new("/h/Documents/Rootlore"));
         assert_eq!(default_folder(Path::new("/h"), Some("a/b")), Path::new("/h/Documents/Rootlore"));
     }
@@ -542,7 +551,8 @@ mod tests {
         assert_eq!(cli_args("obsidian-off", None).unwrap(), ["sync", "config", "--obsidian", "off"]);
         assert_eq!(cli_args("login", None).unwrap(), ["login"]);
         // フォルダは1つの引数のまま渡る（空白や ; があってもシェルに読まれない）
-        assert_eq!(cli_args("init", Some(Path::new("/Users/me/My Notes; rm -rf ~"))).unwrap(), ["sync", "init", "/Users/me/My Notes; rm -rf ~"]);
+        let odd = abs("/Users/me/My Notes; rm -rf ~");
+        assert_eq!(cli_args("init", Some(&odd)).unwrap(), ["sync".to_string(), "init".to_string(), odd.to_string_lossy().into_owned()]);
         assert!(cli_args("init", Some(Path::new("--force"))).is_err());
         assert!(cli_args("init", None).is_err());
         assert!(cli_args("confirm-deletes", None).is_err());
@@ -551,11 +561,11 @@ mod tests {
 
     #[test]
     fn init_accepts_only_the_picked_folder_or_the_default() {
-        let default = Path::new("/Users/me/Documents/Rootlore/notes");
-        let picked = Path::new("/Users/me/Vault");
+        let default = &abs("/Users/me/Documents/Rootlore/notes");
+        let picked = &abs("/Users/me/Vault");
         assert!(allowed_folder(default, None, default));
         assert!(allowed_folder(picked, Some(picked), default));
-        assert!(!allowed_folder(Path::new("/etc"), Some(picked), default));
+        assert!(!allowed_folder(&abs("/etc"), Some(picked), default));
         assert!(!allowed_folder(Path::new("relative"), Some(Path::new("relative")), default));
     }
 
@@ -580,11 +590,11 @@ mod tests {
 
     #[test]
     fn note_paths_stay_inside_the_sync_folder() {
-        let folder = Path::new("/Users/me/Vault");
-        assert_eq!(note_path(folder, None).unwrap(), folder);
-        assert_eq!(note_path(folder, Some("日記/a.md")).unwrap(), folder.join("日記/a.md"));
+        let folder = abs("/Users/me/Vault");
+        assert_eq!(note_path(&folder, None).unwrap(), folder);
+        assert_eq!(note_path(&folder, Some("日記/a.md")).unwrap(), folder.join("日記/a.md"));
         for bad in ["", "../x.md", "/etc/passwd", "a/../../x.md", "./a.md"] {
-            assert_eq!(note_path(folder, Some(bad)), None, "{bad}");
+            assert_eq!(note_path(&folder, Some(bad)), None, "{bad}");
         }
     }
 
