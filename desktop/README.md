@@ -95,6 +95,8 @@ On launch, the app links `~/.local/bin/rootlore` to the bundled CLI (`src-tauri/
 
 Deleting the app leaves the link broken. The standalone CLI still installs and works without the app.
 
+On Windows, the installer puts the CLI next to the app as `rootlore-cli.exe` (`%LOCALAPPDATA%\Rootlore`). On launch, the installed app copies it to `bin\rootlore.exe` there whenever the bundled one changes, and appends that `bin` folder to the user's `Path` if it is missing (`src-tauri/src/cli_path.rs`). It keeps the registry value's type, so entries like `%USERPROFILE%\…` still expand, and tells running apps about the change, so new terminals find `rootlore`. Because the folder goes last, a `rootlore` installed on its own earlier in `Path` wins. A running `rootlore.exe` (such as `sync run`) is moved aside instead of overwritten. `cargo run` never changes `Path`: the app does this only when `uninstall.exe` sits next to it. Uninstalling removes `bin` (`src-tauri/windows/hooks.nsh`); the `Path` entry stays, and Windows skips a folder that no longer exists.
+
 ## Obsidian sync
 
 Settings → Obsidian sync sets up a folder that Obsidian can open. The sync itself is the bundled CLI's background process (`rootlore sync run`, started at login by `rootlore sync install`), so it keeps running after the app quits. The app never runs in the background for it.
