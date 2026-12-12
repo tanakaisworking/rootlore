@@ -25,6 +25,9 @@ pub struct SyncConfig {
     /// Public のリポジトリでも .obsidian/ を同期する（plugins/*/data.json は送らない）
     #[serde(default)]
     pub allow_public: bool,
+    /// 常駐（rootlore sync run）が GitHub から取り込む間隔の秒数。なければ 60 秒、最短 30 秒
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<u64>,
 }
 
 impl SyncConfig {

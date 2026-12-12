@@ -25,6 +25,8 @@ base64 = "0.22"
 diffy = "0.4"
 # rootlore update の署名の確認（アプリの更新と同じ minisign の鍵）
 minisign-verify = "0.2"
+# rootlore sync run のファイル監視（macOS は FSEvents、Windows は ReadDirectoryChangesW、Linux は inotify）
+notify = "8"
 
 [profile.release]
 strip = true

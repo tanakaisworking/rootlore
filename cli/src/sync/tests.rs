@@ -35,6 +35,8 @@ struct Mock {
     old_worker: bool,
     /// 書き込みの要求に付いていた obsidianConfig
     obsidian_flags: Vec<bool>,
+    /// 受けた要求の数（通信しなかったことを確かめる）
+    requests: usize,
 }
 
 impl Mock {
@@ -58,6 +60,7 @@ fn handle(mock: &Mutex<Mock>, mut req: tiny_http::Request) {
     let mut body = String::new();
     let _ = req.as_reader().read_to_string(&mut body);
     let mut m = mock.lock().unwrap();
+    m.requests += 1;
     let json_headers = [("Content-Type", "application/json")];
     if url == "/.config" {
         let v = json!({ "githubRepo": { "owner": "o", "repo": "r", "branch": "main" } });
@@ -874,3 +877,123 @@ fn recovered_names_keep_the_extension_only_for_the_sync_folder() {
 }
 
 
+
+
+// --- 常駐（daemon.rs の Runner）を、本物の周回とまねた Worker で回す ---
+
+mod daemon_runs {
+    use super::*;
+    use crate::sync::alert::{Alert, AlertKind, Notifier};
+    use crate::sync::config::SyncConfig;
+    use crate::sync::daemon::{Job, Outcome, Runner};
+    use crate::sync::status;
+    use std::time::Instant;
+
+    fn config(w: &World) -> SyncConfig {
+        SyncConfig { id: ID.into(), path: w.folder.clone(), owner: "o".into(), repo: "r".into(), branch: "main".into(), obsidian: false, allow_public: false, interval: None }
+    }
+    fn dir(w: &World) -> StateDir {
+        StateDir::open(w.root.join("state")).unwrap()
+    }
+    fn ctx(w: &World) -> crate::Result<Ctx> {
+        Ok(Ctx { api: api_for(&w.url), repo: w.ctx.repo.clone(), folder: w.folder.clone(), dir: dir(w), id: ID.into(), obsidian: false, allow_public: false })
+    }
+    fn requests(w: &World) -> usize {
+        w.mock.lock().unwrap().requests
+    }
+    fn status_json(w: &World) -> Value {
+        serde_json::from_str(&fs::read_to_string(w.root.join("state").join(status::STATUS_FILE)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn own_writes_do_not_send_conflicts_are_announced_and_clear_when_the_copy_is_deleted() {
+        // 1件の削除が一括削除の守り（同期中の 10% 超）に掛からない数のノートを置く
+        let mut remote: Vec<(String, String)> = many(20);
+        remote.push(("a.md".into(), "one\ntwo\nthree\n".into()));
+        let refs: Vec<(&str, &str)> = remote.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        let w = World::new(&refs, &[]);
+        let alerts: Arc<Mutex<Vec<Alert>>> = Arc::default();
+        let got = alerts.clone();
+        let mut runner = Runner::new(Instant::now(), Duration::from_secs(60), Notifier::new(Box::new(move |a: &Alert| got.lock().unwrap().push(a.clone()))));
+        let (c, d) = (config(&w), dir(&w));
+
+        // 起動直後の全体の読み直しで取り込む
+        assert_eq!(runner.run(Job::Full, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        assert_eq!(w.read("a.md").as_deref(), Some("one\ntwo\nthree\n"));
+        let s = status_json(&w);
+        assert_eq!(s["daemon"], "running");
+        assert_eq!(s["pending"], 0);
+        assert!(s["lastPullAt"].is_u64() && s["conflicts"].as_array().unwrap().is_empty(), "{s}");
+
+        // 取り込みで書いたことへの監視の知らせでは、通信しない
+        let before = requests(&w);
+        assert_eq!(runner.run(Job::Changes, Instant::now(), &c, &d, ctx(&w)), Outcome::Skipped);
+        assert_eq!(requests(&w), before);
+
+        // 手元の編集は送る
+        w.write("a.md", "one\ntwo\nthree\nfour\n");
+        assert_eq!(runner.run(Job::Changes, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        assert_eq!(w.remote("a.md").as_deref(), Some("one\ntwo\nthree\nfour\n"));
+        assert!(status_json(&w)["lastPushAt"].is_u64());
+
+        // 同じ所を両方で変えると、食い違いの写しができて通知が出る
+        w.set_remote("a.md", "ONE\ntwo\nthree\nfour\n");
+        w.write("a.md", "uno\ntwo\nthree\nfour\n");
+        assert_eq!(runner.run(Job::Changes, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        let copy = w.local_files().into_iter().find(|p| conflict_original(p).is_some() || p.contains(".conflicted-")).expect("conflict copy");
+        let s = status_json(&w);
+        assert_eq!(s["conflicts"].as_array().unwrap().len(), 1, "{s}");
+        assert_eq!(s["conflicts"][0]["note"], "a.md");
+        let kinds: Vec<AlertKind> = alerts.lock().unwrap().iter().map(|a| a.kind).collect();
+        assert_eq!(kinds, [AlertKind::Conflict]);
+
+        // 元のノートを直して写しを消すと、一覧から消える（GitHub からも消える）
+        w.write("a.md", "uno\ntwo\nthree\nfour\n");
+        w.remove(&copy);
+        assert_eq!(runner.run(Job::Changes, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        assert!(status_json(&w)["conflicts"].as_array().unwrap().is_empty());
+        assert!(!w.remote_paths().contains(&copy));
+        assert_eq!(w.remote("a.md").as_deref(), Some("uno\ntwo\nthree\nfour\n"));
+    }
+
+    #[test]
+    fn an_expired_login_is_recorded_as_the_stop_reason_and_announced_once() {
+        let w = World::new(&[("a.md", "A\n")], &[]);
+        let alerts: Arc<Mutex<Vec<Alert>>> = Arc::default();
+        let got = alerts.clone();
+        let mut runner = Runner::new(Instant::now(), Duration::from_secs(60), Notifier::new(Box::new(move |a: &Alert| got.lock().unwrap().push(a.clone()))));
+        let (c, d) = (config(&w), dir(&w));
+        let t0 = Instant::now();
+        for i in 0..3 {
+            let outcome = runner.run(Job::Pull, t0 + Duration::from_secs(i * 61), &c, &d, Err(crate::LOGIN_NEEDED.to_string()));
+            assert_eq!(outcome, Outcome::Failed);
+        }
+        let s = status_json(&w);
+        assert_eq!(s["stopReason"], "login");
+        assert_eq!(s["lastError"], crate::LOGIN_NEEDED);
+        assert_eq!(alerts.lock().unwrap().iter().filter(|a| a.kind == AlertKind::Login).count(), 1);
+        // ログインし直すと止まっていた理由が消える
+        assert_eq!(runner.run(Job::Pull, t0 + Duration::from_secs(200), &c, &d, ctx(&w)), Outcome::Done);
+        assert!(status_json(&w)["stopReason"].is_null());
+    }
+
+    #[test]
+    fn the_five_minute_reread_finds_an_edit_that_kept_the_size_and_time() {
+        let w = World::new(&[("a.md", "AAAA\n")], &[]);
+        let mut runner = Runner::new(Instant::now(), Duration::from_secs(60), Notifier::new(Box::new(|_| {})));
+        let (c, d) = (config(&w), dir(&w));
+        let file = w.folder.join("a.md");
+        let old = std::time::SystemTime::now() - Duration::from_secs(600);
+        assert_eq!(runner.run(Job::Full, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        // 時刻を古くしてから記録させる（新しすぎる時刻は近道に使わない）
+        fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        assert_eq!(runner.run(Job::Full, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        // 大きさも時刻も同じまま、中身だけ変える
+        fs::write(&file, "BBBB\n").unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        assert_eq!(runner.run(Job::Pull, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        assert_eq!(w.remote("a.md").as_deref(), Some("AAAA\n"));
+        assert_eq!(runner.run(Job::Full, Instant::now(), &c, &d, ctx(&w)), Outcome::Done);
+        assert_eq!(w.remote("a.md").as_deref(), Some("BBBB\n"));
+    }
+}

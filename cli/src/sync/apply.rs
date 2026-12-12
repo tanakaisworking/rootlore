@@ -209,7 +209,15 @@ struct ConflictJob {
 }
 
 fn too_large(rule: Rule) -> String {
-    format!("{}MB を超えるので送りません（手元はそのままです）", rule.max / MB)
+    format!("{}{OVER_LIMIT}ので送りません（手元はそのままです）", rule.max / MB)
+}
+
+/** 上限超えで送らなかった理由に入る言葉（通知で上限超えを見分ける） */
+const OVER_LIMIT: &str = "MB を超える";
+
+/// 上限を超えて送らなかった保留か
+pub fn over_limit(reason: &str) -> bool {
+    reason.contains(OVER_LIMIT)
 }
 
 /// 手元のファイルを読む。送れないもの（上限を超える、テキストなのに UTF-8 でない）は理由を返す。大きさは読む前に確かめる
