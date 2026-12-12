@@ -55,8 +55,14 @@ pub struct SyncState {
     pub last_run_at: Option<u64>,
     #[serde(default)]
     pub last_ok_at: Option<u64>,
+    /// 最後に GitHub へ送った（送信・削除・名前の変更・まとめ）時刻
+    #[serde(default)]
+    pub last_push_at: Option<u64>,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// 最後の周回で plugins/*/data.json を範囲に入れたか（Public のまま続けるときは外す）。常駐が周回と同じ範囲で手元を調べるため
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_data: Option<bool>,
 }
 
 impl SyncState {

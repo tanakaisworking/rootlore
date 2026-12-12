@@ -167,7 +167,7 @@ Opening the first link (a click, or `open '<link>'` in the terminal) brings the 
 - The interface and editor are built on a fork of SilverBullet (MIT).
 - The server runs on Cloudflare Workers. Its only jobs are GitHub sign-in and relaying GitHub API requests.
 - Notes are read and written through a GitHub App. The browser keeps note bodies in IndexedDB for search and the knowledge map.
-- Rootlore talks to GitHub only when you open it, refresh, or save. There is no background sync daemon.
+- Rootlore talks to GitHub only when you open it, refresh, or save. If you prefer a plain folder for Obsidian, the CLI can keep one in step with GitHub in the background (`rootlore sync init`, then `rootlore sync install`); it is off unless you set it up.
 
 See [docs/architecture.md](docs/architecture.md) for the design.
 

@@ -1364,21 +1364,43 @@ fn conflict_entries(store: &Store) -> Vec<ConflictEntry> {
 }
 
 fn conflicts(o: &Options) -> Result<()> {
-    let store = fresh_store(o.no_pull)?;
-    let entries = conflict_entries(&store);
+    // 同期フォルダ（rootlore sync）の食い違いも添える。写しを取り込めなくても、こちらは出す
+    // 写しを取り込めなかったときも同期フォルダの分は出し、最後に失敗として終える（写しに食い違いがないと読み違えないように）
+    let folder = sync::folder_conflicts();
+    let (store, cache_error) = match fresh_store(o.no_pull) {
+        Ok(store) => (Some(store), None),
+        Err(e) if !folder.is_empty() => (None, Some(e)),
+        Err(e) => return Err(e),
+    };
+    let entries = store.as_ref().map(conflict_entries).unwrap_or_default();
     if o.json {
         let items: Vec<Value> = entries
             .iter()
             .map(|e| json!({ "note": e.note, "noteSha": e.note_sha, "copy": e.copy, "copySha": e.copy_sha }))
             .collect();
-        println!("{}", json!({ "total": items.len(), "conflicts": items }));
+        let synced: Vec<Value> = folder.iter().map(|(note, copy, file)| json!({ "note": note, "copy": copy, "file": file })).collect();
+        let mut out = json!({ "total": items.len(), "conflicts": items, "syncFolder": synced });
+        if cache_error.is_some() {
+            out["cacheError"] = json!(true);
+        }
+        println!("{out}");
     } else {
         for e in &entries {
             println!("{}（版 {}）\n  まとめ: {}@{}", e.note, e.note_sha.as_deref().unwrap_or("new"), e.copy, e.copy_sha);
         }
         eprintln!("{} 件", entries.len());
+        if !folder.is_empty() {
+            println!("同期フォルダの食い違い（元のファイルを直して、写しを消すと解消）:");
+            for (note, _, file) in &folder {
+                println!("{note}\n  写し: {}", file.display());
+            }
+            eprintln!("同期フォルダ: {} 件", folder.len());
+        }
     }
-    Ok(())
+    match cache_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 fn resolve(o: &Options) -> Result<Done> {
@@ -1517,6 +1539,11 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   rootlore sync once             1回そろえる（手元の変更・削除・名前の変更を送り、GitHub の変更を取り込む。同じ所の食い違いは
                                  .conflicted-日時 の写しに残し、終了コード 3。画像や PDF は両方の版を残す）
   rootlore sync status [--json]  同期の状態（未解消の食い違いがあれば終了コード 3）
+  rootlore sync run              同期を動かし続ける（変更を見張って2〜10秒でまとめて送り、60秒ごとに取り込む。5分ごとに全体を読み直す）
+  rootlore sync install          ログインしたら sync run が動くように登録する（macOS。ログは ~/Library/Logs/Rootlore/sync.log）
+  rootlore sync uninstall        自動起動から外して止める
+  rootlore sync pause / resume   常駐の同期を一時停止する / 再開する
+  rootlore sync config --interval 秒  常駐が取り込む間隔（既定 60、最短 30）
   rootlore sync config --obsidian on|off [--allow-public]  .obsidian/ の設定（許可したものだけ）も同期する。既定は off。
                                  Public のリポジトリでは断る（--allow-public でも plugins/*/data.json は送らない）
   rootlore sync confirm-deletes  一度に多く消えたので止めた削除（20 件超か 10% 超）を、GitHub からも消す
@@ -1526,7 +1553,7 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   rootlore write <場所> --base <版>  ノートを丸ごと書く。版は read --json の sha（まだないノートは --base new か省く）
   rootlore append <場所>         ノートの末尾に足す（GitHub で先に変わっていても、最新の末尾に足す）
   rootlore append <場所> --file <ファイル>  本文をファイルから読む（write も同じ）
-  rootlore conflicts             食い違いの一覧（ノートと、印付きのまとめを残した写し）
+  rootlore conflicts             食い違いの一覧（ノートと、印付きのまとめを残した写し。同期フォルダの食い違いも添える）
   rootlore resolve <場所> --base <版> --copy <写し@版>  直した本文を送り、読んだ食い違いの写しを消す
 
   write で GitHub が先に変わっていたら、3方向でまとめて送る。同じ所がぶつかったときは、GitHub のノートは
@@ -1587,7 +1614,12 @@ fn run(args: Vec<String>) -> Result<()> {
                     return Ok(());
                 }
                 "status" => return status(),
-                "update" => return update::run(),
+                "update" => {
+                    if update::run()? {
+                        sync::after_update();
+                    }
+                    return Ok(());
+                }
                 "path" => {
                     println!("{}", open_store()?.notes_dir().display());
                     return Ok(());
