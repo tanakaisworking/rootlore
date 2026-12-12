@@ -6,6 +6,7 @@ import type {
 import type { DocumentMeta } from "@silverbulletmd/silverbullet/type/index";
 import { languageNameForExtension } from "./languages.ts";
 import { isInlineSafeContentType } from "./lib/inline_safe.ts";
+import { isSvgContentType } from "./vault_web_svg.ts";
 import {
   type MediaCapabilities,
   type MediaKind,
@@ -111,6 +112,10 @@ export function resolveDocumentEditor(
   }
 
   // Remote spaces may still label TypeScript .ts files as MPEG transport streams.
+  // vault-web: SVG は本文（XML）ではなく、<img> の画像として出す（vault_web_svg.ts）
+  if (isSvgContentType(mimeType)) {
+    return { kind: "media", extension, mediaType: "image", contentType, needsBytes: false };
+  }
   if (isInlineSafeContentType(mimeType) && extension !== "ts") {
     const mediaType = mediaKindFor(contentType, mediaCapabilities);
     return mediaType

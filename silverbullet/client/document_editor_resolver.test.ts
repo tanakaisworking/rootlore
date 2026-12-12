@@ -53,7 +53,6 @@ test.each([
   ["notes.xyz", "TEXT/X-EXAMPLE; charset=UTF-8", null, false],
   ["notes.xyz", "application/problem+json", null, false],
   ["notes.xyz", "application/xml", null, false],
-  ["sample.svg", "image/svg+xml", null, false],
   ["sample.html", "text/html", "html", false],
   ["notes.xyz", "application/x-unknown", null, true],
   ["notes.bin", "application/octet-stream", null, true],
@@ -162,7 +161,6 @@ test("known binary content is external even when small", () => {
 
 test("active text formats never reach the media capability hook", () => {
   for (const contentType of [
-    "image/svg+xml",
     "text/html",
     "application/xhtml+xml",
     "application/xml",

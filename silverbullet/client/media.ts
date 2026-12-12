@@ -1,5 +1,6 @@
 import type { ContentDimensions } from "@silverbulletmd/silverbullet/lib/transclusion";
 import { isInlineSafeContentType } from "./lib/inline_safe.ts";
+import { isSvgContentType } from "./vault_web_svg.ts";
 
 export type MediaKind = "image" | "audio" | "video" | "pdf";
 
@@ -26,6 +27,8 @@ export function mediaKindFor(
   capabilities: MediaCapabilities,
 ): MediaKind | null {
   const normalized = contentType.trim().toLowerCase();
+  // vault-web: SVG は <img> でだけ出す（vault_web_svg.ts）。createMediaElement は image/* を <img> にする
+  if (isSvgContentType(normalized)) return "image";
   if (!isInlineSafeContentType(normalized)) return null;
   const mime = normalized.split(";")[0].trim();
   const kind =

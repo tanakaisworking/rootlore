@@ -95,6 +95,19 @@ On launch, the app links `~/.local/bin/rootlore` to the bundled CLI (`src-tauri/
 
 Deleting the app leaves the link broken. The standalone CLI still installs and works without the app.
 
+## Obsidian sync
+
+Settings → Obsidian sync sets up a folder that Obsidian can open. The sync itself is the bundled CLI's background process (`rootlore sync run`, started at login by `rootlore sync install`), so it keeps running after the app quits. The app never runs in the background for it.
+
+`src-tauri/src/obsidian_sync.rs` gives the screen (`silverbullet/client/components/vault_web_obsidian_sync_section.tsx`) five commands. They are allowed only for the bundled screen at `127.0.0.1:37420` (`capabilities/sync.json`), not for rootlore.app.
+
+- `sync_overview` reads the CLI's `sync.json` and the `status.json` its background process writes (`cli/src/sync/status.rs`). Whether the process runs is decided the same way as the CLI: it holds `daemon.lock`.
+- `sync_action` runs one fixed CLI command (`login`, `sync init`, `install`, `uninstall`, `pause`, `resume`, `config --obsidian on|off`) with an argument array and no shell, one at a time, with a time limit. `sync init` accepts only the folder picked in the native dialog (`sync_pick_folder`) or the default `~/Documents/Rootlore/<repository>`.
+- `sync_open_in_obsidian` opens `obsidian://open?path=<encoded absolute path>` for the folder or a note inside it. If Obsidian is not installed, the screen says so.
+- `sync_reveal_folder` shows the folder in Finder.
+
+The log records only the step, the command name and the exit code, never paths or CLI output.
+
 ## Standalone CLI releases
 
 `rootlore update` (`cli/src/update.rs`) reads `cli-latest.json` attached to the latest app release, downloads the file for the platform, and checks it with the app's updater public key before replacing itself. A CLI inside the app refuses and points to the app update. CLI 0.2.0 still reads it from `rootlore-releases`.

@@ -121,7 +121,8 @@ test("PDF always has external fallback and focuses it", () => {
   expect(doc.parent.find("button")?.focus).toHaveBeenCalledOnce();
 });
 
-test.each(["image/svg+xml", "text/html", "application/xhtml+xml"])(
+// vault-web: SVG は <img> で出す（vault_web_svg.test.ts）
+test.each(["text/html", "application/xhtml+xml"])(
   "host viewer rejects active content %s even with permissive capabilities",
   (contentType) => {
     const { viewer } = setup();

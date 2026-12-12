@@ -13,6 +13,7 @@ mod local;
 mod mcp;
 mod mcp_config;
 mod menu;
+mod obsidian_sync;
 mod page_link;
 mod store;
 mod update;
@@ -586,7 +587,18 @@ fn main() {
         .manage(mcp::McpState::default())
         .manage(menu::MenuState::default())
         .manage(update::Pending::default())
-        .invoke_handler(tauri::generate_handler![report, mcp::mcp_result, menu::set_menu_state, error_report::set_error_reports])
+        .manage(obsidian_sync::SyncUi::default())
+        .invoke_handler(tauri::generate_handler![
+            report,
+            mcp::mcp_result,
+            menu::set_menu_state,
+            error_report::set_error_reports,
+            obsidian_sync::sync_overview,
+            obsidian_sync::sync_pick_folder,
+            obsidian_sync::sync_action,
+            obsidian_sync::sync_open_in_obsidian,
+            obsidian_sync::sync_reveal_folder
+        ])
         .on_menu_event(|app, event| {
             guard::run("menu", || menu::handle(app, event.id().as_ref()));
         })
