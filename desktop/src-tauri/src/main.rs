@@ -6,6 +6,7 @@
 // 番号だけ漏れても使えないよう、PKCE（verifier と challenge）を添える
 #[cfg(target_os = "macos")]
 mod cli_link;
+mod cli_path;
 mod direct_write;
 mod error_report;
 mod guard;
@@ -210,6 +211,30 @@ fn link_cli() {
         Ok(cli_link::Outcome::Kept) => {}
         Ok(outcome) => log(&format!("cli-link {outcome:?} {}", bin.join("rootlore").display())),
         Err(e) => log(&format!("cli-link-failed {e}")),
+    }
+}
+
+/// 同梱した CLI を PATH の rootlore にする（cli_path.rs）。インストールした場所（uninstall.exe がある）から
+/// 起動したときだけ。cargo run では PATH を変えない。失敗してもアプリは止めない
+#[cfg(windows)]
+fn put_cli_on_path() {
+    let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)) else {
+        return;
+    };
+    let cli = dir.join("rootlore-cli.exe");
+    if !cli.is_file() || !dir.join("uninstall.exe").is_file() {
+        return;
+    }
+    let bin = dir.join(cli_path::BIN_DIR);
+    match cli_path::refresh_copy(&cli, &bin) {
+        Ok(cli_path::Copied::Kept) => {}
+        Ok(cli_path::Copied::Copied) => log(&format!("cli-path copied {}", bin.join("rootlore.exe").display())),
+        Err(e) => return log(&format!("cli-path-copy-failed {e}")),
+    }
+    match cli_path::add_to_user_path(&bin) {
+        Ok(true) => log(&format!("cli-path added {}", bin.display())),
+        Ok(false) => {}
+        Err(e) => log(&format!("cli-path-failed {e}")),
     }
 }
 
@@ -607,6 +632,9 @@ fn main() {
             init_log(app.handle());
             #[cfg(target_os = "macos")]
             guard::run("cli-link", link_cli);
+            // PATH の変更を知らせる処理は、応答しないウインドウを最大5秒待つので、起動を止めないよう別のスレッドで
+            #[cfg(windows)]
+            std::thread::spawn(|| guard::run("cli-path", put_cli_on_path));
             menu::apply(app.handle(), "en", false).map_err(std::io::Error::other)?;
             // 同梱した画面を、手元のサーバー（127.0.0.1）で配る。
             // 画面は同梱なので、うちのサーバーが止まっても開ける（GitHub には直接つなぐ）
