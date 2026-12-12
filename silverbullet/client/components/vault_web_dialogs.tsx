@@ -33,6 +33,7 @@ import { ShareView } from "./vault_web_share_view.tsx";
 import { SkillsView } from "./vault_web_skills_view.tsx";
 import { FeedbackView, isDesktopApp } from "./vault_web_feedback_view.tsx";
 import { McpSection } from "./vault_web_mcp_section.tsx";
+import { ObsidianSyncSection } from "./vault_web_obsidian_sync_section.tsx";
 import { ReleaseNotesView } from "./vault_web_release_notes_view.tsx";
 import { PageFrame as CommonPageFrame } from "./vault_web_page_frame.tsx";
 import { githubApiFetch, loginUrl } from "../vault_web_fetch.ts";
@@ -269,16 +270,18 @@ export async function wipeThisDevice(client: Client, waitMs = 3000): Promise<voi
 
 // --- 部品 ---
 
-function Choices<T extends string>({
+export function Choices<T extends string>({
   label,
   options,
   value,
   onChange,
+  disabled = false,
 }: {
   label: string;
   options: [T, string][];
   value: T;
   onChange: (value: T) => void;
+  disabled?: boolean;
 }) {
   return (
     <div className="vw-choices" role="radiogroup" aria-label={label}>
@@ -288,6 +291,7 @@ function Choices<T extends string>({
           key={key}
           role="radio"
           aria-checked={value === key}
+          disabled={disabled}
           onClick={() => onChange(key)}
         >
           {text}
@@ -456,6 +460,8 @@ function SettingsPage({ client }: { client: Client }) {
       </Section>
       {/* AI アプリからノートを読む（MCP）。URL・足し方・内蔵サーバーとの使い分けはここだけに書く */}
       <McpSection client={client} />
+      {/* Obsidian で編集する同期フォルダ（デスクトップ版だけ。同期は CLI の常駐が続ける） */}
+      {isDesktopApp() && <ObsidianSyncSection client={client} />}
       <Section title={t("エラーの報告", "Error reports")}>
         <Choices
           label={t("エラーの報告", "Error reports")}

@@ -1,8 +1,17 @@
 fn main() {
-    // アプリの命令 report を、外のサイト（Rootlore）から呼べる許可の対象にする（capabilities/remote.json）
+    // アプリの命令を、画面から呼べる許可の対象にする（capabilities/remote.json と sync.json）
     tauri_build::try_build(
-        tauri_build::Attributes::new()
-            .app_manifest(tauri_build::AppManifest::new().commands(&["report", "mcp_result", "set_menu_state", "set_error_reports"])),
+        tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
+            "report",
+            "mcp_result",
+            "set_menu_state",
+            "set_error_reports",
+            "sync_overview",
+            "sync_pick_folder",
+            "sync_action",
+            "sync_open_in_obsidian",
+            "sync_reveal_folder",
+        ])),
     )
     .expect("failed to run tauri-build");
 }

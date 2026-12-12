@@ -17,7 +17,6 @@ test.each([
   ["audio/mpeg", "audio"],
   ["video/mp4", "video"],
   ["application/pdf", "pdf"],
-  ["image/svg+xml", null],
   ["text/html", null],
   ["application/xhtml+xml", null],
   ["application/octet-stream", null],

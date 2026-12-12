@@ -1685,6 +1685,137 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   }
 }
 
+// 設定のページの「Obsidian と同期」（components/vault_web_obsidian_sync_section.tsx）。デスクトップ版だけ
+.vw-sync-facts {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0 0;
+
+  > div {
+    display: grid;
+    grid-template-columns: 9em 1fr;
+    gap: 12px;
+    align-items: baseline;
+  }
+
+  dt {
+    color: var(--subtle-color);
+    font-size: 13px;
+  }
+
+  dd {
+    margin: 0;
+    min-width: 0;
+    font-size: 14px;
+  }
+}
+
+.vw-sync-path {
+  font-family: #{$vw-mono};
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.vw-sync-sub {
+  margin-left: 8px;
+  color: var(--subtle-color);
+  font-size: 12px;
+}
+
+// 常駐の様子の印。動作中はテーマカラー、止めている・一時停止は橙、停止は薄い色
+.vw-sync-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--subtle-color);
+
+  &[data-tone="ok"] {
+    background: var(--ui-accent-color);
+  }
+
+  &[data-tone="warn"] {
+    background: #d97706;
+  }
+}
+
+.vw-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.vw-sync-row {
+  margin-top: 18px;
+}
+
+.vw-sync-conflicts {
+  margin-top: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--panel-border-color);
+  border-radius: 8px;
+
+  h4 {
+    margin: 0 0 6px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  ul {
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 0;
+    border-top: 1px solid var(--panel-border-color);
+  }
+}
+
+.vw-sync-conflict-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+.vw-sync-message,
+.vw-sync-error {
+  margin-top: 12px;
+
+  > button {
+    margin-top: 8px;
+  }
+
+  pre {
+    max-height: 200px;
+    overflow: auto;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--root-background-color);
+    font-family: #{$vw-mono};
+    font-size: 12px;
+    white-space: pre-wrap;
+  }
+
+  summary {
+    cursor: pointer;
+    color: var(--subtle-color);
+    font-size: 13px;
+  }
+}
+
+.vw-choices button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .vw-profile {
   align-items: center;
   gap: 14px;

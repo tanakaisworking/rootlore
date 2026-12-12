@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "local-sync",
+  "description": "同梱した画面（手元のサーバー）からだけ、Obsidian との同期の様子を読み、同梱の CLI の決まった操作を動かし、Obsidian で開く。公開中のサイトからは呼べない",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:37420/*"]
+  },
+  "permissions": ["allow-sync-overview", "allow-sync-pick-folder", "allow-sync-action", "allow-sync-open-in-obsidian", "allow-sync-reveal-folder"]
+}

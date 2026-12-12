@@ -1,6 +1,7 @@
 import type { FileMeta } from "@silverbulletmd/silverbullet/type/index";
 import { isInlineFileContentType } from "../lib/inline_safe.ts";
 import { fileMetaToHeaders, utcDateString } from "../lib/util.ts";
+import { isSvgContentType, svgResponseCsp } from "../vault_web_svg.ts";
 
 export type ByteRangeResult =
   | { type: "full" }
@@ -93,6 +94,10 @@ function localFileHeaders(meta: FileMeta): Headers {
       "Content-Security-Policy",
       "sandbox; default-src 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'unsafe-inline'",
     );
+  }
+  // vault-web: SVG はダウンロード扱いのうえ、開かれてもスクリプトを動かさない（vault_web_svg.ts）
+  if (isSvgContentType(meta.contentType)) {
+    headers.set("Content-Security-Policy", svgResponseCsp);
   }
   return headers;
 }
