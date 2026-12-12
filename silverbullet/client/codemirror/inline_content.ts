@@ -134,6 +134,7 @@ export function inlineContentPlugin(client: Client) {
                           ),
                           translateUrls: buildTranslateUrls(client),
                           resolveTransclusion,
+                          knownFiles: client.clientSystem.allKnownFiles,
                         },
                         client.ui.viewState.allPages,
                       ),

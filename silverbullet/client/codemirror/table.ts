@@ -81,6 +81,7 @@ class TableViewWidget extends WidgetType {
         shortWikiLinks: this.client.config.get("shortWikiLinks", true),
         translateUrls: buildTranslateUrls(this.client),
         resolveTransclusion,
+        knownFiles: this.client.clientSystem.allKnownFiles,
       });
       dom.style.minHeight = "";
       setTimeout(() => {

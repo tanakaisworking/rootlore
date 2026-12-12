@@ -9,6 +9,10 @@ import {
 } from "@silverbulletmd/silverbullet/lib/transclusion";
 import { identityId } from "../../plugs/index/identity_id.ts";
 import type { Client } from "../client.ts";
+import {
+  followablePath,
+  notePathAttribute,
+} from "../markdown_renderer/vault_web_link_target.ts";
 import { bindWidgetEvents, type EventPayLoad } from "./widget_body.ts";
 
 /**
@@ -118,6 +122,24 @@ export function attachWidgetEventHandlers(
         false,
         e.ctrlKey || e.metaKey,
       );
+    });
+  });
+
+  // Inline code naming a file in the space (vault_web_link_target.ts).
+  div.querySelectorAll(`a[${notePathAttribute}]`).forEach((el_) => {
+    const el = el_ as HTMLElement;
+    el.addEventListener("click", (e) => {
+      // Alt-click edits the widget's source (mousedown above), as in the editor.
+      if (e.altKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const path = followablePath(
+        el.getAttribute(notePathAttribute),
+        client.clientSystem.allKnownFiles,
+      );
+      if (path) {
+        void client.navigate({ path }, false, e.ctrlKey || e.metaKey);
+      }
     });
   });
 

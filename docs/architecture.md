@@ -63,6 +63,25 @@ All note bodies live in the browser because backlinks, the graph, tags, and full
 - GitHub's editor, github.dev, and vscode.dev all return `frame-ancestors 'none'`, so they cannot be embedded (verified 2026-11-03).
 - After returning, reload the latest version. For 30 minutes after opening the editor, call `Sync: Space` whenever the tab becomes visible.
 - New notes are created through the same `/api/gh/commit` endpoint with no base version, so an existing file is never overwritten. Uploading images is not implemented yet.
+- Which files each endpoint accepts, and how large they may be, is decided in one place: `worker/file_rules.ts`. `classify(path, { obsidianConfig })` returns the kind (text or binary) and the size limit, or nothing for a path that cannot be written. The examples in `docs/file_rules_cases.txt` are checked by the Worker tests (vitest) and by the desktop app's direct writes (`desktop/src-tauri/src/direct_write.rs`, cargo test), so both stay the same.
+  - Notes (`.md`, `.base`, and the skill path above) and `.canvas` files are text, up to 1 MB each.
+  - Attachments (`png jpg jpeg gif webp avif svg bmp pdf`, any letter case) are binary, up to 10 MB each.
+  - One request may carry 10 MB in total after base64 decoding. The commit endpoint checks `Content-Length` before reading the body and answers 413 above 14 MB; it also stops reading a body without that header once it passes 14 MB.
+  - OS and editor files (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `~$*`, `.#*`, `*.tmp`, `*.swp`, `*.vw-tmp-*`, `.trash/`, `.git/`, `.rootlore-sync`) are never accepted as new files. Notes keep their old rule so that older clients get the same results.
+  - `.obsidian/` is accepted only when the request sets `obsidianConfig: true`, which only the CLI's sync sends. Then a fixed allowlist applies: top-level `*.json` except `workspace*.json`, `snippets/*.css`, `themes/<name>/{manifest.json,theme.css}`, and `plugins/<id>/{manifest.json,main.js,styles.css,data.json}`. `main.js` is text up to 10 MB; the rest is text up to 1 MB. Caches and everything else stay out. The same flag lets `/api/gh/move` and `/api/gh/delete` touch those files (never a whole folder).
+  - Without the flag, every request gives the same result as before, except that attachments and `.canvas` can now be committed. Commits still delete only conflict copies.
+  - The remote MCP's `write` still uses `isWritablePath` (`.md`/`.base` only) and never sends the flag, so an AI cannot write attachments or `.obsidian/`, where `main.js` is code Obsidian runs. The desktop app's direct writes never accept `.obsidian/` either.
+
+### CLI sync folder (`rootlore sync`)
+
+- The CLI keeps one folder (the one Obsidian opens) in step with the repository. It is separate from the read-only cache the other CLI commands use; neither reads or writes the other. The code is in `cli/src/sync/`: `plan.rs` decides every action as a pure function of the last synced version (base), the local files, and GitHub; `apply.rs` carries it out and rewrites a local file only if its SHA right before the write still matches the plan.
+- The CLI uses the same file rules as the Worker (`cli/src/sync/rules.rs`, checked against `docs/file_rules_cases.txt`). It syncs notes, `.canvas`, and attachments, skips other hidden folders, and syncs the `.obsidian/` allowlist only after `rootlore sync config --obsidian on`. Files over the limit are not sent; they are listed as held.
+- Local deletions go to `/api/gh/delete` with the base SHA. If GitHub changed the file first (409), nothing is deleted and GitHub's version comes back on the next round. A rename is a deleted path and a new path with the same SHA in one round; it goes to `/api/gh/move`, and if the content changed after planning, the new content follows as a normal commit.
+- Guards against mass deletion: more than 20 deletions, or more than 10% of the synced files, in one round pauses all deletions until `rootlore sync confirm-deletes` (send them) or `rootlore sync restore` (bring GitHub's version back). A missing folder, a missing `.rootlore-sync` marker, an empty folder, or any unreadable file or folder stops the round before anything is sent. Only files recorded as synced can be deleted; files that leave the sync scope (for example after turning `.obsidian/` off) are forgotten, never deleted.
+- A GitHub deletion is applied locally only when the local file still equals the base; the file is kept in `trash/` in the CLI's data folder for 30 days. A local edit wins over a GitHub deletion and is sent again as a new file.
+- Text edited on both sides is merged three ways. Attachments are not merged: GitHub's version stays at the path, and the local version is kept as `<name>.conflicted-YYYYMMDD-HHMMSS.<ext>` on GitHub and locally, with the raw bytes also kept in `recovered/`.
+- `.obsidian/` sync is refused for a public repository unless `--allow-public` is given, and `plugins/*/data.json` is never sent while the repository is public. The CLI checks the repository's visibility every round and stops if it became public without that permission. While `.obsidian/` sync is on, commit, move, and delete requests carry `obsidianConfig: true`.
+- An older Worker answers 400 to attachments, `.canvas`, and `.obsidian/`. The CLI then holds those files with a "waiting for a Worker update" message, leaves them untouched, and keeps syncing notes.
 
 ### Sign-in and relay (Worker)
 
@@ -77,7 +96,7 @@ All note bodies live in the browser because backlinks, the graph, tags, and full
 - Tokens live in an AES-GCM-encrypted cookie (`HttpOnly`, `Secure`, `SameSite=Lax`). Page JavaScript never sees them. There is no application database.
 - `/api/gh` relays GitHub API requests with the signed-in user's token and rejects requests outside the repository that user chose.
 - The account page uses `/.auth/profile` (display name and profile URL, read from GitHub's `/user` by the Worker) and `/.auth/avatar` (the Worker fetches the GitHub avatar and serves it from the same origin, because the CSP blocks external images). `/user` itself is not exposed through `/api/gh`.
-- Access tokens expire after 8 hours, and refresh tokens are single-use. When a token expires, `/api/gh` returns 401 `{error:"refresh"}`. The client and Service Worker run `POST /.auth/refresh` once under a Web Lock and retry once (`client/vault_web_fetch.ts`).
+- Access tokens expire after 8 hours, and refresh tokens are single-use. When a token expires, `/api/gh` returns 401 `{error:"refresh"}`. The client and Service Worker run `POST /.auth/refresh` (always at the root, also from `/v/`) once under a Web Lock and retry once (`client/vault_web_fetch.ts`). `/v/.auth` and `/v/.auth/*` redirect to the root with 307, so a `POST` from an older page keeps its method.
 - Pin the REST `X-GitHub-Api-Version` header. `2022-11-28` remains valid until 2028-03-10; the current version is `2026-03-10`.
 
 ### Remote MCP (Worker)

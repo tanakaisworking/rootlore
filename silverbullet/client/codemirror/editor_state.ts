@@ -75,6 +75,7 @@ import { plugLinter } from "./lint.ts";
 import { customEnterCommand } from "./markdown_enter.ts";
 import { createSmartQuoteKeyBindings } from "./smart_quotes.ts";
 import { postScriptPrefacePlugin } from "./top_bottom_panels.ts";
+import { followNoteLink } from "./vault_web_note_links.ts";
 import { captureInlineChange, inlineEditExtensions, inlineEditTransaction, isInlineEditing } from "../vault_web_inline_edit.ts";
 
 export type EditorMode =
@@ -298,6 +299,20 @@ export function buildPageExtensions(
       },
       touchend: (event: TouchEvent, view: EditorView) => {
         if (touchCount === 0) {
+          // Follow URL and note links inside the tap itself: a page opened
+          // after the plug round trip is blocked as a popup on phones.
+          if (
+            !event.altKey &&
+            followNoteLink(
+              client,
+              event.target,
+              event.ctrlKey || event.metaKey,
+            )
+          ) {
+            event.preventDefault();
+            touchCount = 0;
+            return;
+          }
           safeRun(async () => {
             const touch = event.changedTouches.item(0)!;
             if (!event.altKey && event.target instanceof Element) {
@@ -357,6 +372,14 @@ export function buildPageExtensions(
           Math.hypot(event.clientX - mouseDown.x, event.clientY - mouseDown.y) >
             4
         ) {
+          return;
+        }
+        if (
+          !event.altKey &&
+          followNoteLink(client, event.target, event.ctrlKey || event.metaKey)
+        ) {
+          event.stopPropagation();
+          event.preventDefault();
           return;
         }
         safeRun(async () => {

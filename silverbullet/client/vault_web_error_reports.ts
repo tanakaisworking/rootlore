@@ -13,6 +13,7 @@ import {
   init,
 } from "@sentry/browser";
 import { version as publicVersion } from "../version.json";
+import { setRefreshFailureReporter } from "./vault_web_fetch.ts";
 
 const settingKey = "rootlore-error-reports";
 /** 1回の読み込みで送る数の上限。同じ例外が続いても、無料枠を使い切らない */
@@ -84,6 +85,8 @@ export function startErrorReports(): void {
   // 報告の仕組みが動かなくても、アプリは止めない
   try {
     init(errorReportOptions(location, document.baseURI));
+    // トークンの更新が口に届かないと、同期が黙って止まる（vault_web_fetch.ts）。画面からだけ送る
+    setRefreshFailureReporter(reportException);
   } catch (e) {
     active = false;
     console.warn("Could not start error reports", e);

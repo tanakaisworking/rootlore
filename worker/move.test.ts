@@ -59,6 +59,19 @@ test("move accepts all visible file types and rejects traversal and standard lib
   expect(parseMoveRequest({ ...request, baseSha: null })).toBeNull();
 });
 
+test("move: .obsidian/ settings only with obsidianConfig, never as a folder", () => {
+  const settings = { source: ".obsidian/snippets/a.css", destination: ".obsidian/snippets/b.css", baseSha: request.baseSha };
+  expect(parseMoveRequest(settings)).toBeNull();
+  expect(parseMoveRequest({ ...settings, obsidianConfig: false })).toBeNull();
+  expect(parseMoveRequest({ ...settings, obsidianConfig: true })).toEqual(settings);
+  expect(parseMoveRequest({ ...settings, destination: ".obsidian/workspace.json", obsidianConfig: true })).toBeNull();
+  expect(parseMoveRequest({ source: ".obsidian/plugins/a", destination: ".obsidian/plugins/b", folder: true, obsidianConfig: true })).toBeNull();
+  expect(parseMoveRequest({ ...request, obsidianConfig: "yes" })).toBeNull();
+  // 付けなくても、false でも、前と同じ結果
+  expect(parseMoveRequest({ ...request, obsidianConfig: false })).toEqual(request);
+  expect(parseMoveRequest({ ...request, source: "画像/a.png", destination: "画像/b.png" })).toEqual({ ...request, source: "画像/a.png", destination: "画像/b.png" });
+});
+
 test.each(["100644", "100755", "120000"])("move reuses the blob and preserves mode %s in one commit", async (mode) => {
   const writes = github({ mode });
   expect(await moveFile("token", repo, "main", request)).toBe(true);
