@@ -81,12 +81,22 @@ try {
     if (!$app.WaitForExit(20000)) { throw 'Rootlore did not exit after the window was closed' }
     if ($app.ExitCode -ne 0) { throw "Rootlore exited with $($app.ExitCode)" }
 
-    $deadline = (Get-Date).AddSeconds(90)
+    # The installer's Restart Manager force-kills every process holding the exe open,
+    # so do not open the exe from this script while the installer runs (issue #61).
+    Write-Output 'Waiting for the update installer to finish'
+    $started = Get-Date
+    $deadline = $started.AddSeconds(90)
+    $installerSeen = $false
     do {
         Start-Sleep -Milliseconds 500
-        $installedHash = if (Test-Path $installedApp) { (Get-FileHash $installedApp -ErrorAction SilentlyContinue).Hash }
-    } until ($installedHash -eq $expectedHash -or (Get-Date) -ge $deadline)
+        $installer = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'Rootlore-*-installer' })
+        if ($installer.Count -gt 0) { $installerSeen = $true }
+        elseif ($installerSeen -or ((Get-Date) - $started).TotalSeconds -ge 15) { break }
+    } while ((Get-Date) -lt $deadline)
+    $installedHash = if (Test-Path $installedApp) { (Get-FileHash $installedApp -ErrorAction SilentlyContinue).Hash }
     if ($installedHash -ne $expectedHash) {
+        Write-Output "Installer seen: $installerSeen"
+        Get-Process | Where-Object { $_.ProcessName -like 'Rootlore-*' -or $_.ProcessName -like 'rootlore-*' } | Select-Object Id, ProcessName | Format-Table | Out-String | Write-Output
         if (Test-Path $installedApp) { (Get-Item $installedApp).VersionInfo | Select-Object FileVersion, ProductVersion }
         Get-ChildItem $env:TEMP -Directory -Filter '*-updater-*' | Select-Object Name
         throw 'The installed application did not match the setup executable used in the smoke test.'

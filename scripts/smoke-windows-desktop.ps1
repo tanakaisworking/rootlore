@@ -65,6 +65,9 @@ try {
             if ($received -and $running.Count -eq 1 -and $running[0].Id -eq $app.Id) { break }
         } while ((Get-Date) -lt $deadline)
         if (!$received -or $running.Count -ne 1 -or $running[0].Id -ne $app.Id) {
+            Write-Output "Link received: $([bool]$received); app processes: $($running.Count)"
+            Get-Process -Name 'rootlore-desktop' -ErrorAction SilentlyContinue | Select-Object Id, StartTime | Format-Table | Out-String | Write-Output
+            Get-Content -LiteralPath $LogPath -Tail 25 -ErrorAction SilentlyContinue
             throw 'The rootlore:// link did not reach the running app as a single instance'
         }
         Write-Output 'Verified rootlore:// forwarding to the running app'
