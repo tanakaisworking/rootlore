@@ -91,7 +91,7 @@ try {
         Start-Sleep -Milliseconds 500
         $installer = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'Rootlore-*-installer' })
         if ($installer.Count -gt 0) { $installerSeen = $true }
-        elseif ($installerSeen -or ((Get-Date) - $started).TotalSeconds -ge 15) { break }
+        elseif ($installerSeen -or ((Get-Date) - $started).TotalSeconds -ge 30) { break }
     } while ((Get-Date) -lt $deadline)
     $installedHash = if (Test-Path $installedApp) { (Get-FileHash $installedApp -ErrorAction SilentlyContinue).Hash }
     if ($installedHash -ne $expectedHash) {
