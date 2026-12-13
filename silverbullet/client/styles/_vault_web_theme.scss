@@ -320,6 +320,10 @@ html[data-theme="dark"] {
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
+
+  &[hidden] {
+    display: none;
+  }
 }
 
 #sb-main .vw-section-recent > .vw-section-body {

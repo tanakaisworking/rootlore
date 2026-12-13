@@ -114,11 +114,11 @@ describe("recentLoader", () => {
       setItem: (key: string, value: string) => void data.set(key, value),
     };
   }
-  /** コミット n 件。それぞれ別のファイルを1つ変える。新しい順 */
-  function fakeGitHub(count: number) {
+  /** コミット n 件。それぞれファイルを1つ変える（perFile 件ずつ同じファイル）。新しい順 */
+  function fakeGitHub(count: number, perFile = 1) {
     const calls: string[] = [];
     const commits = Array.from({ length: count }, (_, i) =>
-      commit(`s${i}`, new Date(Date.UTC(2026, 11, 14) - i * 60_000).toISOString(), [modified(`n${i}.md`)]),
+      commit(`s${i}`, new Date(Date.UTC(2026, 11, 14) - i * 60_000).toISOString(), [modified(`n${Math.floor(i / perFile)}.md`)]),
     );
     const fetchApi = (async (_base: string, path: string) => {
       calls.push(path);
@@ -163,6 +163,18 @@ describe("recentLoader", () => {
     await recent.refresh();
     expect(recent.state.entries.map((e) => e.path)).toEqual(["n0.md", "n1.md"]);
     expect(recent.state.hasMore).toBe(false);
+  });
+
+  test("「さらに表示」のあとに読み直しても、一覧は縮まない", async () => {
+    // 同じファイルを2回ずつ直すので、30件には60コミット（2ページ）、60件には4ページ要る
+    const { fetchApi } = fakeGitHub(150, 2);
+    const recent = recentLoader(repo, "/api/gh", { fetchApi, storage: fakeStorage() });
+    await recent.refresh();
+    expect(recent.state.entries).toHaveLength(30);
+    await recent.more();
+    expect(recent.state.entries).toHaveLength(60);
+    await recent.refresh();
+    expect(recent.state.entries).toHaveLength(60);
   });
 
   test("読み込めなければ、出している一覧を残して失敗を知らせる", async () => {

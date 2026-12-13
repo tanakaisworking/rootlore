@@ -8,6 +8,7 @@
 // 画面は components/vault_web_sidebar_sections.tsx
 
 import { githubApiFetch } from "./vault_web_fetch.ts";
+import { reportException } from "./vault_web_error_reports.ts";
 import { language } from "./vault_web_i18n.ts";
 
 export type RecentEntry = { path: string; time: number };
@@ -284,9 +285,18 @@ function recentLoaderApi(loader: Loader): RecentApi {
   return (loader.api ??= api(loader));
 }
 
+/** GitHub が断った（通信の失敗とは分ける）。報告にはステータスだけを入れ、ファイル名やリポジトリ名は入れない */
+class RecentHttpError extends Error {
+  constructor(readonly status: number, what: string) {
+    super(`recent ${what}: HTTP ${status}`);
+  }
+}
+
 async function load(loader: Loader, fresh: boolean): Promise<void> {
   const run = ++loader.run;
   const startedAt = Date.now();
+  // 「さらに表示」で深く読んでいれば、読み直しでも同じ深さまで読む（一覧が縮まないように。詳細はキャッシュから出る）
+  const maxPages = fresh ? Math.max(MAX_COMMIT_PAGES_PER_LOAD, loader.nextPage - 1) : MAX_COMMIT_PAGES_PER_LOAD;
   if (fresh) {
     loader.refreshedAt = startedAt;
     loader.commits = [];
@@ -300,13 +310,13 @@ async function load(loader: Loader, fresh: boolean): Promise<void> {
   try {
     let entries = collectRecent(loader.commits, loader.limit);
     let pages = 0;
-    while (entries.length < loader.limit && !loader.exhausted && pages < MAX_COMMIT_PAGES_PER_LOAD) {
+    while (entries.length < loader.limit && !loader.exhausted && pages < maxPages) {
       pages++;
       const res = await loader.fetchApi(
         loader.apiBase,
         `${base}/commits?sha=${encodeURIComponent(loader.repo.branch)}&per_page=${COMMITS_PER_PAGE}&page=${loader.nextPage}`,
       );
-      if (!res.ok) throw new Error(`commits: ${res.status}`);
+      if (!res.ok) throw new RecentHttpError(res.status, "commits");
       const list = (await res.json()) as RecentCommit[];
       if (run !== loader.run) return;
       loader.nextPage++;
@@ -320,7 +330,7 @@ async function load(loader: Loader, fresh: boolean): Promise<void> {
               `${base}/commits/${c.sha}?per_page=${FILES_PER_COMMIT}`,
               { cache: "default" },
             );
-            if (!r.ok) throw new Error(`commit: ${r.status}`);
+            if (!r.ok) throw new RecentHttpError(r.status, "commit");
             return (await r.json()) as RecentCommit;
           }),
         );
@@ -350,6 +360,8 @@ async function load(loader: Loader, fresh: boolean): Promise<void> {
   } catch (e) {
     if (run !== loader.run) return;
     console.error("[vault-web] recent", e);
+    // GitHub に断られた（レート制限の 403 など）は送って気づけるようにする。ログイン切れ（401）と通信の失敗は送らない
+    if (e instanceof RecentHttpError && e.status !== 401) reportException(e);
     emit(loader, { loading: false, failed: true });
   }
 }

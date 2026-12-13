@@ -87,7 +87,8 @@ export function SidebarSections({
         >
           {!layout.filesCollapsed && filesToolbar}
         </SectionHeader>
-        {!layout.filesCollapsed && <div id="vw-section-files" className="vw-section-body">{files}</div>}
+        {/* 折りたたんでも外さずに隠す（ツリーのスクロール位置と、nav_root.tsx が持つ本体の参照を残す） */}
+        <div id="vw-section-files" className="vw-section-body" hidden={layout.filesCollapsed}>{files}</div>
       </section>
       {bothOpen && (
         <div
