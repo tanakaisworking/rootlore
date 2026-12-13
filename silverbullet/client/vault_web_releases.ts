@@ -6,6 +6,26 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.19",
+    date: "2026-12-13",
+    ja: [
+      "Windows でも rootlore sync install が使えるようになりました。サインインすると、窓を出さずに裏で同期を続けます。rootlore sync uninstall か、アプリのアンインストールで止まります。設定の「Obsidian と同期」も Windows で使えます。",
+      "Windows でアプリを更新したあと、自動起動している同期は新しい版で動き直します。",
+      "Obsidian Sync から移る手順のガイドを加えました。",
+      "Obsidian と同期の設定画面で、始める前に手元のフォルダと GitHub のノートを見比べられるようにしました。同じもの、片方だけにあるもの、内容が違うものの数と、始めたときの扱いを確かめてから始められます。",
+      "GitHub のリポジトリが空のときは、README などを足すよう案内します。",
+      "Obsidian 連携の画面の文言を分かりやすくしました。",
+    ],
+    en: [
+      "rootlore sync install now works on Windows too. After you sign in, sync keeps running in the background without a window. rootlore sync uninstall or uninstalling the app stops it. Settings → Obsidian sync also works on Windows.",
+      "After the app updates on Windows, sync that starts automatically restarts on the new version.",
+      "Added a guide for moving from Obsidian Sync.",
+      "The Obsidian sync setup screen now lets you compare your folder with the notes on GitHub before you start. You see how many notes are the same, only on one side, or different, and what starting does to each.",
+      "When the GitHub repository is empty, Rootlore now tells you to add a file such as a README.",
+      "Clearer wording on the Obsidian sync screen.",
+    ],
+  },
+  {
     version: "0.0.18",
     date: "2026-12-12",
     ja: [
