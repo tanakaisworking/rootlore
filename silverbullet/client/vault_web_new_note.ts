@@ -7,6 +7,7 @@ import { shortcutKeys } from "./vault_web_shortcuts.ts";
 import { openNoteEditor } from "./components/vault_web_note_editor.tsx";
 import { otherRepoMessage, t } from "./vault_web_i18n.ts";
 import { copyablePath } from "./vault_web_copy_path.ts";
+import { recordRecentChange } from "./vault_web_recent.ts";
 
 /** 左のサイドバーの検索の隣の「ここに新しいノート」（Library/Std/Rootlore/Home.md） */
 export const newNoteHereCommand = "Vault: New note here";
@@ -45,6 +46,8 @@ export async function createEmptyNote(apiBase: string, path: string, fetchApi = 
   if (!res.ok) throw new NewNoteError(`HTTP ${res.status}`);
   const body = await res.json() as { files?: { path: string; sha: string }[] };
   if (!body.files?.some((file) => file.path === path && /^[a-f0-9]{40}$/.test(file.sha))) throw new NewNoteError("no-file");
+  // サイドバーの「最新」の先頭へ（同期を待たない）
+  recordRecentChange(path);
 }
 
 export function registerVaultNewNoteCommand(client: Client, hook: CommandHook) {

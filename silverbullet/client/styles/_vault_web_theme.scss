@@ -272,6 +272,246 @@ html[data-theme="dark"] {
   }
 }
 
+// 左のサイドバーの階層: 1段の字下げを約半分（10px）にし、親フォルダの ▸ の真下に細いガイド線を引く。
+// 線は行の背景に描く（深さは tree_view.tsx が --sb-tree-depth に入れる）。行の高さと文字の大きさは変えない
+#sb-main .sb-nav-root-lhs {
+  --sb-tree-indent: 10px;
+  --vw-tree-guide: color-mix(in srgb, currentColor 16%, transparent);
+
+  .sb-tree .sb-nav-row {
+    background-image: repeating-linear-gradient(
+      to right,
+      transparent 0 6.5px,
+      var(--vw-tree-guide) 6.5px 7.5px,
+      transparent 7.5px var(--sb-tree-indent)
+    );
+    background-size: calc(var(--sb-tree-depth, 0) * var(--sb-tree-indent)) 100%;
+    background-repeat: no-repeat;
+    background-position: left top;
+  }
+}
+
+// 左のサイドバーの2つのセクション（components/vault_web_sidebar_sections.tsx）。
+// 上下に積み、境目をドラッグして高さを変える。見出しを押すと折りたたむ
+#sb-main .vw-sidebar-sections {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#sb-main .vw-sidebar-section {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+
+  &.vw-section-collapsed {
+    flex: 0 0 auto;
+  }
+}
+
+#sb-main .vw-section-recent {
+  border-top: 1px solid var(--panel-border-color);
+}
+
+#sb-main .vw-section-files > .vw-section-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#sb-main .vw-section-recent > .vw-section-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+#sb-main .vw-section-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 10px 4px 6px;
+
+  .sb-nav-segment-row {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+}
+
+#sb-main .vw-section-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 6px 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--subtle-color);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--ui-surface-hover-background-color);
+    color: var(--root-color);
+  }
+}
+
+// 境目。下のセクションの上の線に重ねて置き、つかめる幅を広げる
+#sb-main .vw-section-splitter {
+  position: relative;
+  z-index: 2;
+  flex: 0 0 auto;
+  height: 9px;
+  margin: -4px 0 -5px;
+  cursor: row-resize;
+  touch-action: none;
+
+  &::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 4px;
+    height: 1px;
+    background: transparent;
+    transition: background-color 0.12s;
+  }
+
+  &:hover::after,
+  &:active::after,
+  &:focus-visible::after {
+    top: 3px;
+    height: 3px;
+    background: var(--ui-accent-color);
+  }
+
+  &:focus-visible {
+    outline: none;
+  }
+}
+
+#sb-main .vw-recent-list {
+  margin: 0;
+  padding: 0 0 4px;
+  list-style: none;
+}
+
+#sb-main .sb-nav-root-lhs .vw-recent-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  height: auto;
+  min-height: 30px;
+  margin: 0 6px;
+  padding: 5px 8px;
+  box-sizing: border-box;
+  border-radius: 5px;
+  color: inherit;
+  line-height: 20px;
+  text-decoration: none;
+}
+
+#sb-main .vw-recent-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#sb-main .vw-recent-folder,
+#sb-main .vw-recent-time {
+  color: var(--subtle-color);
+  font-size: 12px;
+}
+
+#sb-main .vw-recent-folder {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#sb-main .vw-recent-time {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#sb-main .vw-recent-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px 14px;
+  color: var(--subtle-color);
+  font-size: 13px;
+}
+
+#sb-main .vw-recent-button {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--link-color);
+  font-size: 13px;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--ui-surface-hover-background-color);
+  }
+
+  &:disabled {
+    color: var(--subtle-color);
+    cursor: default;
+  }
+}
+
+#sb-main .vw-recent-more {
+  margin: 0 6px 8px;
+}
+
+// 指で触る端末: 見出し・境目・行を押しやすい大きさにする
+@media (pointer: coarse) {
+  #sb-main .vw-section-toggle {
+    min-height: 44px;
+    padding: 0 10px 0 6px;
+  }
+
+  #sb-main .vw-section-splitter {
+    height: 21px;
+    margin: -10px 0 -11px;
+
+    &::after {
+      top: 10px;
+    }
+
+    &:active::after {
+      top: 9px;
+    }
+  }
+
+  #sb-main .sb-nav-root-lhs .vw-recent-row {
+    min-height: 40px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  #sb-main .vw-recent-button {
+    min-height: 44px;
+  }
+}
+
 // 左のサイドバーを閉じたときの細い帯（components/vault_web_sidebar_rail.tsx）
 #sb-main .vw-sidebar-rail {
   width: var(--vw-sidebar-rail-width);

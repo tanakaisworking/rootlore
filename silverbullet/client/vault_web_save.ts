@@ -8,6 +8,7 @@
 
 import { githubApiFetch } from "./vault_web_fetch.ts";
 import { hasMergeConflict, mergeText } from "./vault_web_merge.ts";
+import { recordRecentChange } from "./vault_web_recent.ts";
 
 type Repo = { owner: string; repo: string; branch: string };
 type Fetch = typeof githubApiFetch;
@@ -83,6 +84,8 @@ export async function saveNote(
       const body = (await res.json()) as { files?: { path: string; sha: string }[] };
       const sha = body.files?.find((file) => file.path === path)?.sha;
       if (!sha) throw new SaveError("no-sha");
+      // サイドバーの「最新」の先頭へ（同期を待たない）
+      recordRecentChange(path);
       return { status: "saved", sha, merged };
     }
     if (res.status === 401) throw new SaveError("login");

@@ -28,6 +28,7 @@ import { engineFor } from "../engine.ts";
 import { SidebarActionButtons } from "../../../components/vault_web_sidebar_actions.tsx";
 import { SidebarConnectCard } from "../../../components/vault_web_connect_card.tsx";
 import { SidebarFooterButtons } from "../../../components/vault_web_dialogs.tsx";
+import { SidebarSections } from "../../../components/vault_web_sidebar_sections.tsx";
 import { useDerived } from "../hooks/use_derived.ts";
 import { usePanelEvents } from "../hooks/use_panel_events.ts";
 import { useSourceQuery } from "../hooks/use_source_query.ts";
@@ -286,6 +287,271 @@ export function NavRoot({
   // A drawer has no draggable edge, so it needs no room reserved beside its
   // scrollbar either -- the class that reserves it goes with the handle.
   const showResizer = isDock && !mobile;
+  // vault-web: 左のサイドバーのノート一覧は「ファイル一覧」と「最新」の2つのセクションにする
+  // （components/vault_web_sidebar_sections.tsx）。GitHub に繋いでいるときだけ（最新はコミットから作る）
+  const sectioned =
+    slot === "lhs" && spaceTree && !!client.bootConfig.githubRepo && client.bootConfig.connected !== false;
+
+  const segmentRow = segments && (
+    <div
+      className={
+        spaceTree
+          ? "sb-nav-segment-row sb-nav-segment-row-actions"
+          : "sb-nav-segment-row"
+      }
+    >
+      <SegmentedControl
+        items={segments.map((s, i) => ({
+          label: s.label,
+          icon: view?.segmentIcons?.[i],
+          // Say the prefix explicitly because it is not otherwise displayed.
+          tooltip: s.prefix ? `${s.label} (${s.prefix})` : undefined,
+        }))}
+        activeIndex={segmentIndex}
+        onPick={cmd.pickSegment}
+        ariaLabel={t("表示の切り替え", "Segments")}
+      />
+      {spaceTree && (
+        <div className="sb-nav-tree-actions">
+          <button
+            type="button"
+            title={toggleFoldersLabel}
+            aria-label={toggleFoldersLabel}
+            aria-expanded={allFoldersOpen}
+            disabled={treeFiltering || folderPaths.size === 0}
+            onClick={allFoldersOpen ? cmd.collapseAllFolders : cmd.expandAllFolders}
+          >
+            {allFoldersOpen
+              ? <ChevronsUp size={16} aria-hidden="true" />
+              : <ChevronsDown size={16} aria-hidden="true" />}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const body = (
+    <div className="sb-nav-body" ref={bodyRef}>
+      {error && !fatalError && (
+        <div className="sb-nav-error sb-nav-error-inline">{error}</div>
+      )}
+      {segmentUnavailable && (
+        <div className="sb-nav-notice">
+          This segment is unavailable right now
+        </div>
+      )}
+      {dropdownUnavailable && (
+        <div className="sb-nav-notice">
+          This selection is unavailable right now
+        </div>
+      )}
+      {fatalError ? (
+        <div className="sb-nav-error">{error}</div>
+      ) : content !== undefined ? (
+        content.trim() || view?.contentWidget ? (
+          <ContentBody
+            client={client}
+            markdown={content}
+            widget={view?.contentWidget}
+            onPainted={setPaintedContent}
+          />
+        ) : null
+      ) : view && isTreeMode && treeDisplay ? (
+        <TreeView
+          tree={treeDisplay.tree}
+          expanded={treeDisplay.effectiveExpanded}
+          selectedPath={activeTreeNode?.path}
+          currentPath={
+            view.name === "std.spaceTree" ? currentName : undefined
+          }
+          phrase={treeFiltering ? rankPhrase : undefined}
+          showEmpty={!canCreate}
+          separator={view.meta.hierarchy.separator}
+          canDrag={canDrag}
+          canDragNode={client.bootConfig.githubRepo ? (node) => node.isFolder ? !node.row : !!node.row : undefined}
+          fileDragData={
+            view.name === "std.spaceTree" &&
+            (globalThis.matchMedia?.("(pointer: fine)").matches ?? false)
+              ? (node) =>
+                  node.row
+                    ? fileDragData(
+                        node.row.obj as {
+                          name: string;
+                          tag?: string;
+                          contentType?: string;
+                          isAspiring?: boolean;
+                        },
+                        client.httpSpacePrimitives.url,
+                      )
+                    : null
+              : undefined
+          }
+          nativeFileDrag={
+            spaceTree && desktopFileDrag && !canDrag
+              ? (payload) => desktopFileDrag(JSON.parse(payload))
+              : undefined
+          }
+          actions={view.meta.actions}
+          actionIcons={view.actionIcons}
+          rowState={view.rowState}
+          hasIcon={!!view.meta.hasRowIcon}
+          readOnly={readOnly}
+          scrollContainerSelector=".sb-nav-body"
+          onToggle={cmd.toggleExpanded}
+          onSelect={
+            view.meta.hasSelect !== false ? cmd.onTreeRowClick : undefined
+          }
+          onMove={(from, to) => void cmd.moveNode(from, to)}
+          onExternalFiles={
+            view.meta.uploadFiles && !readOnly && !treeFiltering
+              ? (transfer, folder) => {
+                  void (async () => {
+                    try {
+                      const files = await collectDroppedFiles(transfer);
+                      await uploadFiles(files, folder, {
+                        prompt: (message, initial) =>
+                          client.ui.prompt(message, initial),
+                        exists: (path) =>
+                          uploadPathExists(
+                            (name) =>
+                              client.space.spacePrimitives.getFileMeta(name),
+                            path,
+                          ),
+                        writePage: (name, content) =>
+                          client.space.writePage(name, content),
+                        writeDocument: (name, content) =>
+                          client.space.writeDocument(name, content),
+                        notify: (message, type) =>
+                          client.ui.flashNotification(message, type),
+                        refresh: () => refresh.current(),
+                        maxSizeBytes:
+                          client.config.get(
+                            "maximumDocumentSize",
+                            maximumDocumentSize,
+                          ) *
+                          1024 *
+                          1024,
+                      });
+                    } catch (error) {
+                      client.ui.flashNotification(
+                        `Upload failed: ${String(error)}`,
+                        "error",
+                      );
+                    }
+                  })();
+                }
+              : undefined
+          }
+          onAction={(node, index) =>
+            void cmd.runAction(index, nodeObject(node))
+          }
+          onContextMenu={
+            spaceTree && client.bootConfig.githubRepo
+              ? (node, row) => {
+                  const obj = nodeObject(node) as TreeMenuTarget;
+                  if (treeMenuItems(client, obj).length) setTreeMenu({ row, obj });
+                }
+              : undefined
+          }
+        />
+      ) : view?.meta.mode === "table" ? (
+        <TableView
+          key={view.name}
+          rows={listItems.map((entry) => entry?.row)}
+          columns={tableColumns}
+          client={client}
+          actions={view.meta.actions}
+          actionIcons={view.actionIcons}
+          rowState={view.rowState}
+          readOnly={readOnly}
+          actionsDisabled={pending}
+          selectedIndex={activeIndex}
+          onSelect={
+            view.meta.hasSelect
+              ? (index) => void cmd.selectRow(index)
+              : undefined
+          }
+          onAction={(index, action) => {
+            const row = listItems[index]?.row;
+            return row ? cmd.runAction(action, row.obj) : undefined;
+          }}
+          createRow={
+            createIndex < 0
+              ? undefined
+              : (selected) => (
+                  <CreateRow
+                    phrase={trimmedPhrase}
+                    icon={view.createIcon}
+                    hasIcon={!!view.meta.hasRowIcon}
+                    selected={selected}
+                    elRef={selected ? createRef : undefined}
+                    onClick={() => void cmd.runCreate()}
+                  />
+                )
+          }
+        />
+      ) : view ? (
+        <ListView
+          rows={listItems}
+          selectedIndex={activeIndex}
+          showEmpty={!canCreate}
+          emptyText={view.meta.emptyText}
+          actions={view.meta.actions}
+          actionIcons={view.actionIcons}
+          rowState={view.rowState}
+          hasIcon={!!view.meta.hasRowIcon}
+          readOnly={readOnly}
+          phrase={trimmedPhrase ? rankPhrase : undefined}
+          createRow={
+            createIndex < 0
+              ? undefined
+              : (selected) => (
+                  <CreateRow
+                    phrase={trimmedPhrase}
+                    icon={view.createIcon}
+                    hasIcon={!!view.meta.hasRowIcon}
+                    selected={selected}
+                    elRef={selected ? createRef : undefined}
+                    onClick={() => void cmd.runCreate()}
+                  />
+                )
+          }
+          onSelect={
+            view.meta.hasSelect !== false
+              ? (i) => void cmd.selectRow(i)
+              : undefined
+          }
+          onAction={(i, index) => {
+            const row = listItems[i]?.row;
+            if (row) void cmd.runAction(index, row.obj);
+          }}
+        />
+      ) : null}
+      {truncated > 0 && !fatalError && (
+        <div className="sb-nav-row sb-nav-more">
+          {t(
+            `ほか${truncated}件。キーワードを追加すると絞り込めます`,
+            `${truncated} more ${truncated === 1 ? "match" : "matches"} — keep typing`,
+          )}
+        </div>
+      )}
+      {/* A tree pins its create row below the whole tree: there is no
+          "second row" in a hierarchy, and splicing one between a folder and
+          its children would read as a child of it. A list splices it in at
+          index 1 instead -- see `createIndex`. */}
+      {canCreate && isTreeMode && !fatalError && (
+        <CreateRow
+          phrase={trimmedPhrase}
+          icon={view?.createIcon}
+          hasIcon={!!view?.meta.hasRowIcon}
+          selected={createSelected}
+          pinned
+          elRef={createRef}
+          onClick={() => void cmd.runCreate()}
+        />
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -423,43 +689,7 @@ export function NavRoot({
             </button>
           )}
         </div>
-        {segments && (
-          <div
-            className={
-              spaceTree
-                ? "sb-nav-segment-row sb-nav-segment-row-actions"
-                : "sb-nav-segment-row"
-            }
-          >
-            <SegmentedControl
-              items={segments.map((s, i) => ({
-                label: s.label,
-                icon: view?.segmentIcons?.[i],
-                // Say the prefix explicitly because it is not otherwise displayed.
-                tooltip: s.prefix ? `${s.label} (${s.prefix})` : undefined,
-              }))}
-              activeIndex={segmentIndex}
-              onPick={cmd.pickSegment}
-              ariaLabel={t("表示の切り替え", "Segments")}
-            />
-            {spaceTree && (
-              <div className="sb-nav-tree-actions">
-                <button
-                  type="button"
-                  title={toggleFoldersLabel}
-                  aria-label={toggleFoldersLabel}
-                  aria-expanded={allFoldersOpen}
-                  disabled={treeFiltering || folderPaths.size === 0}
-                  onClick={allFoldersOpen ? cmd.collapseAllFolders : cmd.expandAllFolders}
-                >
-                  {allFoldersOpen
-                    ? <ChevronsUp size={16} aria-hidden="true" />
-                    : <ChevronsDown size={16} aria-hidden="true" />}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
+        {!sectioned && segmentRow}
         {view?.meta.dropdown && (
           <select
             className="sb-select sb-nav-dropdown"
@@ -489,226 +719,17 @@ export function NavRoot({
         )}
       </div>
       {helpText && <div className="sb-nav-help">{helpText}</div>}
-      <div className="sb-nav-body" ref={bodyRef}>
-        {error && !fatalError && (
-          <div className="sb-nav-error sb-nav-error-inline">{error}</div>
-        )}
-        {segmentUnavailable && (
-          <div className="sb-nav-notice">
-            This segment is unavailable right now
-          </div>
-        )}
-        {dropdownUnavailable && (
-          <div className="sb-nav-notice">
-            This selection is unavailable right now
-          </div>
-        )}
-        {fatalError ? (
-          <div className="sb-nav-error">{error}</div>
-        ) : content !== undefined ? (
-          content.trim() || view?.contentWidget ? (
-            <ContentBody
-              client={client}
-              markdown={content}
-              widget={view?.contentWidget}
-              onPainted={setPaintedContent}
-            />
-          ) : null
-        ) : view && isTreeMode && treeDisplay ? (
-          <TreeView
-            tree={treeDisplay.tree}
-            expanded={treeDisplay.effectiveExpanded}
-            selectedPath={activeTreeNode?.path}
-            currentPath={
-              view.name === "std.spaceTree" ? currentName : undefined
-            }
-            phrase={treeFiltering ? rankPhrase : undefined}
-            showEmpty={!canCreate}
-            separator={view.meta.hierarchy.separator}
-            canDrag={canDrag}
-            canDragNode={client.bootConfig.githubRepo ? (node) => node.isFolder ? !node.row : !!node.row : undefined}
-            fileDragData={
-              view.name === "std.spaceTree" &&
-              (globalThis.matchMedia?.("(pointer: fine)").matches ?? false)
-                ? (node) =>
-                    node.row
-                      ? fileDragData(
-                          node.row.obj as {
-                            name: string;
-                            tag?: string;
-                            contentType?: string;
-                            isAspiring?: boolean;
-                          },
-                          client.httpSpacePrimitives.url,
-                        )
-                      : null
-                : undefined
-            }
-            nativeFileDrag={
-              spaceTree && desktopFileDrag && !canDrag
-                ? (payload) => desktopFileDrag(JSON.parse(payload))
-                : undefined
-            }
-            actions={view.meta.actions}
-            actionIcons={view.actionIcons}
-            rowState={view.rowState}
-            hasIcon={!!view.meta.hasRowIcon}
-            readOnly={readOnly}
-            scrollContainerSelector=".sb-nav-body"
-            onToggle={cmd.toggleExpanded}
-            onSelect={
-              view.meta.hasSelect !== false ? cmd.onTreeRowClick : undefined
-            }
-            onMove={(from, to) => void cmd.moveNode(from, to)}
-            onExternalFiles={
-              view.meta.uploadFiles && !readOnly && !treeFiltering
-                ? (transfer, folder) => {
-                    void (async () => {
-                      try {
-                        const files = await collectDroppedFiles(transfer);
-                        await uploadFiles(files, folder, {
-                          prompt: (message, initial) =>
-                            client.ui.prompt(message, initial),
-                          exists: (path) =>
-                            uploadPathExists(
-                              (name) =>
-                                client.space.spacePrimitives.getFileMeta(name),
-                              path,
-                            ),
-                          writePage: (name, content) =>
-                            client.space.writePage(name, content),
-                          writeDocument: (name, content) =>
-                            client.space.writeDocument(name, content),
-                          notify: (message, type) =>
-                            client.ui.flashNotification(message, type),
-                          refresh: () => refresh.current(),
-                          maxSizeBytes:
-                            client.config.get(
-                              "maximumDocumentSize",
-                              maximumDocumentSize,
-                            ) *
-                            1024 *
-                            1024,
-                        });
-                      } catch (error) {
-                        client.ui.flashNotification(
-                          `Upload failed: ${String(error)}`,
-                          "error",
-                        );
-                      }
-                    })();
-                  }
-                : undefined
-            }
-            onAction={(node, index) =>
-              void cmd.runAction(index, nodeObject(node))
-            }
-            onContextMenu={
-              spaceTree && client.bootConfig.githubRepo
-                ? (node, row) => {
-                    const obj = nodeObject(node) as TreeMenuTarget;
-                    if (treeMenuItems(client, obj).length) setTreeMenu({ row, obj });
-                  }
-                : undefined
-            }
-          />
-        ) : view?.meta.mode === "table" ? (
-          <TableView
-            key={view.name}
-            rows={listItems.map((entry) => entry?.row)}
-            columns={tableColumns}
-            client={client}
-            actions={view.meta.actions}
-            actionIcons={view.actionIcons}
-            rowState={view.rowState}
-            readOnly={readOnly}
-            actionsDisabled={pending}
-            selectedIndex={activeIndex}
-            onSelect={
-              view.meta.hasSelect
-                ? (index) => void cmd.selectRow(index)
-                : undefined
-            }
-            onAction={(index, action) => {
-              const row = listItems[index]?.row;
-              return row ? cmd.runAction(action, row.obj) : undefined;
-            }}
-            createRow={
-              createIndex < 0
-                ? undefined
-                : (selected) => (
-                    <CreateRow
-                      phrase={trimmedPhrase}
-                      icon={view.createIcon}
-                      hasIcon={!!view.meta.hasRowIcon}
-                      selected={selected}
-                      elRef={selected ? createRef : undefined}
-                      onClick={() => void cmd.runCreate()}
-                    />
-                  )
-            }
-          />
-        ) : view ? (
-          <ListView
-            rows={listItems}
-            selectedIndex={activeIndex}
-            showEmpty={!canCreate}
-            emptyText={view.meta.emptyText}
-            actions={view.meta.actions}
-            actionIcons={view.actionIcons}
-            rowState={view.rowState}
-            hasIcon={!!view.meta.hasRowIcon}
-            readOnly={readOnly}
-            phrase={trimmedPhrase ? rankPhrase : undefined}
-            createRow={
-              createIndex < 0
-                ? undefined
-                : (selected) => (
-                    <CreateRow
-                      phrase={trimmedPhrase}
-                      icon={view.createIcon}
-                      hasIcon={!!view.meta.hasRowIcon}
-                      selected={selected}
-                      elRef={selected ? createRef : undefined}
-                      onClick={() => void cmd.runCreate()}
-                    />
-                  )
-            }
-            onSelect={
-              view.meta.hasSelect !== false
-                ? (i) => void cmd.selectRow(i)
-                : undefined
-            }
-            onAction={(i, index) => {
-              const row = listItems[i]?.row;
-              if (row) void cmd.runAction(index, row.obj);
-            }}
-          />
-        ) : null}
-        {truncated > 0 && !fatalError && (
-          <div className="sb-nav-row sb-nav-more">
-            {t(
-              `ほか${truncated}件。キーワードを追加すると絞り込めます`,
-              `${truncated} more ${truncated === 1 ? "match" : "matches"} — keep typing`,
-            )}
-          </div>
-        )}
-        {/* A tree pins its create row below the whole tree: there is no
-            "second row" in a hierarchy, and splicing one between a folder and
-            its children would read as a child of it. A list splices it in at
-            index 1 instead -- see `createIndex`. */}
-        {canCreate && isTreeMode && !fatalError && (
-          <CreateRow
-            phrase={trimmedPhrase}
-            icon={view?.createIcon}
-            hasIcon={!!view?.meta.hasRowIcon}
-            selected={createSelected}
-            pinned
-            elRef={createRef}
-            onClick={() => void cmd.runCreate()}
-          />
-        )}
-      </div>
+      {sectioned ? (
+        <SidebarSections
+          client={client}
+          currentName={currentName}
+          filesToolbar={segmentRow}
+          files={body}
+          onOpened={mobile ? () => void cmd.close({ recordIntent: false, restoreDisplaced: false }) : undefined}
+        />
+      ) : (
+        body
+      )}
       {/* vault-web: まだ GitHub に繋いでいないときは、下のボタンの上に連携の案内を出す */}
       {slot === "lhs" && <SidebarConnectCard client={client} />}
       {treeMenu && treeMenu.row.isConnected && (

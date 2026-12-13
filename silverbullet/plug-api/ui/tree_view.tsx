@@ -728,6 +728,8 @@ function TreeItemRow(props: TreeItemProps) {
         }
         style={{
           paddingLeft: `calc(var(--sb-tree-row-inset, 0px) + ${depth} * var(--sb-tree-indent, 1.2rem))`,
+          // vault-web: 階層のガイド線を CSS で引くため（_vault_web_theme.scss）
+          "--sb-tree-depth": depth,
         }}
         data-path={node.path}
         aria-current={currentPath === node.path ? "page" : undefined}
