@@ -494,7 +494,7 @@ test("同意の画面は、Rootlore にログイン中のときだけアカウ�
   expect(html).not.toContain("@a<b");
   expect(html).toContain("url(/.auth/avatar)");
   expect(html).toContain('<span class="avatar" aria-hidden="true">A</span>');
-  expect(html).toContain("different GitHub account");
+  expect(html).toContain("another GitHub account");
   expect(res.headers.get("Content-Security-Policy")).toContain("img-src 'self'");
   expect(res.headers.get("Content-Security-Policy")).not.toContain("avatars.githubusercontent.com");
 });

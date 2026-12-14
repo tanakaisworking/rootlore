@@ -141,7 +141,7 @@ export function consentPage(lang: Lang, details: ConsentDescription, handle: str
   const account = login
     ? `<div class="account"><p class="account-label">${tr(lang, "Rootlore にログイン中のアカウント", "Signed in to Rootlore as")}</p>
 <div class="account-row"><span class="avatar" aria-hidden="true">${escapeHtml([...login][0]!.toUpperCase())}</span><strong>@${escapeHtml(login)}</strong></div>
-<p class="account-note">${tr(lang, "GitHub で別のアカウントにログイン中のときは、そのアカウントで接続されます。", "If you're signed in to a different GitHub account, that account is used.")}</p></div>`
+<p class="account-note">${tr(lang, "別の GitHub アカウントでログイン中なら、そちらで接続します。", "If another GitHub account is signed in, that one is used.")}</p></div>`
     : "";
   return page(
     lang,

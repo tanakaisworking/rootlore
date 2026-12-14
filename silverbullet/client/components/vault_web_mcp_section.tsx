@@ -63,8 +63,8 @@ export function McpSection({ client, desktop = isDesktopApp() }: { client: Clien
       <h3>{t("AIアプリ（MCP）", "AI apps (MCP)")}</h3>
       <p className="vw-account-sub">
         {t(
-          "Claude Code や Codex などの AI アプリから、ノートを探して読み、作ったり書き換えたりできます。AI アプリに追加すると、許可の画面、GitHub でのログイン、リポジトリの選択の順に進みます。読むだけにしたいときは、許可の画面で「読み取りだけを許可する」に印を付けます。変更は1件ずつ GitHub の履歴に残ります。ノートを消したり名前を変えたりはできません。",
-          "Let AI apps like Claude Code and Codex search, read, create, and edit your notes. When you add Rootlore, the app shows a consent page, then asks you to sign in with GitHub and choose a repository. To let it only read, check Only allow reading on the consent page. Each change is saved as a commit in your GitHub history. AI apps can't delete or rename notes.",
+          "Claude Code や Codex などの AI アプリから、ノートを探して読み、作ったり書き換えたりできます。AI アプリに追加すると、許可の画面、GitHub でのログイン、リポジトリの選択の順に進みます。読むだけにしたいときは、許可の画面の「詳細設定」を開き、「読み取りだけを許可する」に印を付けます。変更は1件ずつ GitHub の履歴に残ります。ノートを消したり名前を変えたりはできません。",
+          "Let AI apps like Claude Code and Codex search, read, create, and edit your notes. When you add Rootlore, the app shows a consent page, then asks you to sign in with GitHub and choose a repository. To let it only read, open Advanced settings on the consent page and check Only allow reading. Each change is saved as a commit in your GitHub history. AI apps can't delete or rename notes.",
         )}
       </p>
       <CopyRow client={client} label={t("MCPサーバーのURL", "MCP server URL")} text={url} />
