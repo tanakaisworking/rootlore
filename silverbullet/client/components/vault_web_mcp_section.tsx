@@ -14,6 +14,9 @@ const SERVER_NAME = "rootlore";
 /** 公開中のサイトの MCP。デスクトップ版はここを使う */
 const PUBLIC_MCP_URL = "https://rootlore.app/mcp";
 
+/** コネクタのアイコン（PNG、256×256）。LP（rootlore-bff の public/）が配る。どの画面からも同じ URL を指す */
+export const MCP_ICON_URL = "https://rootlore.app/rootlore-icon.png";
+
 export function mcpServerUrl(origin: string, desktop: boolean): string {
   return desktop ? PUBLIC_MCP_URL : `${origin}/mcp`;
 }
@@ -68,6 +71,13 @@ export function McpSection({ client, desktop = isDesktopApp() }: { client: Clien
         )}
       </p>
       <CopyRow client={client} label={t("MCPサーバーのURL", "MCP server URL")} text={url} />
+      <div className="vw-mcp-icon">
+        <img src={MCP_ICON_URL} width={40} height={40} alt="" />
+        <a href={MCP_ICON_URL} download="rootlore-icon.png">
+          {t("アイコンをダウンロード", "Download icon")}
+        </a>
+        <span>{t("コネクタのアイコンに使えます", "Use it as the connector icon")}</span>
+      </div>
       <CopyRow client={client} label="Claude Code" text={`claude mcp add --transport http ${SERVER_NAME} ${url}`} />
       <CopyRow client={client} label="Codex" text={`codex mcp add ${SERVER_NAME} --url ${url}`} />
       <p className="vw-account-sub vw-card-note">

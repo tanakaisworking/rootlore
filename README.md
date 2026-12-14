@@ -38,6 +38,8 @@ codex mcp add rootlore --url https://rootlore.app/mcp
 
 In Claude on the web or desktop, the URL goes under Settings → Connectors. Settings in Rootlore (web and Mac app) shows the same URL and commands, with a copy button.
 
+<img src="https://rootlore.app/rootlore-icon.png" width="40" height="40" alt="Rootlore icon"> [Download icon](https://rootlore.app/rootlore-icon.png) (`rootlore-icon.png`, 256×256). Use it as the connector icon.
+
 When an app connects, Rootlore first asks whether to allow it. The app can read and write by default; open **Advanced settings** on that page and check **Only allow reading** to let it only search and read. To change this later, remove Rootlore from the app and add it again. Then you sign in with GitHub and choose a repository, as in the browser. The app gets a token that works only at `/mcp` and only for that repository. Tokens last up to an hour, and each renewal also renews your GitHub sign-in. If you revoke Rootlore on GitHub (Settings → Applications → Authorized GitHub Apps), connected apps lose access within the hour and must sign in again. If you remove the GitHub App from the repository, its notes stop being readable right away.
 
 The Mac app also has a built-in MCP server for AI apps on the same computer. It runs only while the app is open, reads only, and still has the three earlier tools (`search_notes`, `read_note`, `list_notes`). Settings shows where its connection file is. Use `https://rootlore.app/mcp` from other computers, from AI services in the cloud, and whenever the app should write notes.

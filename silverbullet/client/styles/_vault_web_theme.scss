@@ -1892,6 +1892,23 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   margin-top: 12px;
 }
 
+// URL の欄のすぐ下。コネクタのアイコンの見本とダウンロード
+.vw-mcp-icon {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 10px;
+  color: var(--subtle-color);
+  font-size: 12px;
+
+  img {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+  }
+}
+
 // デスクトップ版だけの「このパソコンの内蔵サーバー」。リモートの説明と線で分ける
 .vw-mcp-local {
   margin-top: 20px;
