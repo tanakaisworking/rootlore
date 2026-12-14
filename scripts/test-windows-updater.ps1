@@ -81,11 +81,27 @@ try {
     if (!$app.WaitForExit(20000)) { throw 'Rootlore did not exit after the window was closed' }
     if ($app.ExitCode -ne 0) { throw "Rootlore exited with $($app.ExitCode)" }
 
+    # While it runs, the update installer force-closes every process that has rootlore-desktop.exe open
+    # (Tauri's NSIS CheckIfAppIsRunning: Restart Manager with RmForceShutdown in passive mode).
+    # Hashing the file during that check terminated this script with no message, so read it only after the installer exits.
+    Write-Output 'Waiting for the update installer to finish'
+    # The updater starts the installer before the app exits, so it should be running now. If not, the name below is out of date
+    # (tauri-plugin-updater names it {app}-{version}-installer.exe) or the install never started; say so instead of failing silently later.
+    if (!(Get-Process -Name 'Rootlore-*-installer' -ErrorAction SilentlyContinue)) {
+        Write-Warning 'No Rootlore-*-installer process was found after Rootlore exited'
+    }
     $deadline = (Get-Date).AddSeconds(90)
     do {
         Start-Sleep -Milliseconds 500
+        $installers = @(Get-Process -Name 'Rootlore-*-installer' -ErrorAction SilentlyContinue)
+    } until ($installers.Count -eq 0 -or (Get-Date) -ge $deadline)
+    if ($installers.Count -ne 0) { throw 'The update installer did not finish within 90 seconds' }
+    # Another process (for example antivirus) may still hold the new file for a moment, so retry the read briefly.
+    $installedHash = $null
+    for ($attempt = 0; $attempt -lt 5 -and !$installedHash; $attempt++) {
+        if ($attempt) { Start-Sleep -Seconds 1 }
         $installedHash = if (Test-Path $installedApp) { (Get-FileHash $installedApp -ErrorAction SilentlyContinue).Hash }
-    } until ($installedHash -eq $expectedHash -or (Get-Date) -ge $deadline)
+    }
     if ($installedHash -ne $expectedHash) {
         if (Test-Path $installedApp) { (Get-Item $installedApp).VersionInfo | Select-Object FileVersion, ProductVersion }
         Get-ChildItem $env:TEMP -Directory -Filter '*-updater-*' | Select-Object Name
