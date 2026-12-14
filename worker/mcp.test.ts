@@ -11,6 +11,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import worker from "./main";
 import { saveAppConfig } from "./app_config";
 import { gitBlobSha } from "./commit";
+import { seal } from "./session";
 import type { Env } from "./env";
 
 // Cloudflare Workers だけにある関数の代わり（テストは Node で動くため）
@@ -465,6 +466,37 @@ test("GitHub の利用上限に当たったときは、アクセス権の問題�
   github.limited = true;
   const res = await exec(env, tokens.access_token, "search", { query: "mcp" });
   expect(res).toEqual({ isError: true, text: expect.stringContaining("利用上限") });
+});
+
+test("同意の画面は、Rootlore にログイン中のときだけアカウントを出す。アバターは同じサイトの画像で、CSP は img-src 'self' だけ足す", async () => {
+  const env = await makeEnv("");
+  fakeGitHub();
+  const go = browser(env);
+  const clientId = await register(go);
+  const { challenge } = await pkce();
+  const anonymous = await go(authorizeUrl(clientId, challenge));
+  const plain = await anonymous.text();
+  expect(plain).not.toContain("Signed in to Rootlore as");
+  expect(plain).not.toContain('class="avatar"');
+
+  const session = {
+    login: "a<b",
+    accessToken: "token",
+    accessTokenExpiresAt: Date.now() + 3_600_000,
+    refreshToken: "refresh",
+    refreshTokenExpiresAt: Date.now() + 86_400_000,
+  };
+  const cookie = "vw_session=" + (await seal(session, secret));
+  const res = await browser(env)(authorizeUrl(clientId, challenge), { headers: { Cookie: cookie } });
+  const html = await res.text();
+  expect(html).toContain("Signed in to Rootlore as");
+  expect(html).toContain("@a&#60;b");
+  expect(html).not.toContain("@a<b");
+  expect(html).toContain("url(/.auth/avatar)");
+  expect(html).toContain('<span class="avatar" aria-hidden="true">A</span>');
+  expect(html).toContain("different GitHub account");
+  expect(res.headers.get("Content-Security-Policy")).toContain("img-src 'self'");
+  expect(res.headers.get("Content-Security-Policy")).not.toContain("avatars.githubusercontent.com");
 });
 
 test("同意の画面は、アプリが名乗った名前をそのまま HTML にしない。キャンセルは access_denied で返す", async () => {

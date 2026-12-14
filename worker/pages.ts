@@ -51,6 +51,15 @@ code { font-size:.92em; background:var(--bg); border:1px solid var(--line); bord
 .advanced summary { width:fit-content; color:var(--muted); font-size:13px; cursor:pointer; border-radius:6px; }
 .advanced summary:focus-visible { outline:3px solid var(--line); outline-offset:2px; }
 .advanced .choice { margin-top:8px; }
+.account { margin:16px 0 0; padding:12px 14px; border:1px solid var(--line); border-radius:10px; }
+.account p { margin:0; }
+.account-label { font-size:13px; }
+.account-row { display:flex; align-items:center; gap:12px; margin:8px 0; min-width:0; }
+.account-row strong { min-width:0; overflow-wrap:anywhere; }
+.avatar { position:relative; flex:none; width:44px; height:44px; border-radius:50%; overflow:hidden; display:grid; place-items:center;
+  background:var(--bg); border:1px solid var(--line); color:var(--muted); font-weight:600; line-height:1; }
+.avatar::after { content:""; position:absolute; inset:0; background:url(/.auth/avatar) center/cover; }
+.account-note { font-size:13px; line-height:1.6; }
 .note { font-size:13px; margin-top:16px; }
 .note a { color:var(--text); }
 .repos { display:grid; gap:8px; margin:20px 0 0; }
@@ -121,12 +130,19 @@ export function installPage(lang: Lang, installUrl: string): string {
  * MCP（AI アプリ）の接続を許可するかを聞く画面（worker/mcp_auth.ts）。
  * アプリの名前・戻し先は AI アプリが送ってきたものなので、必ずエスケープする。名前は確かめられていないことも書く
  */
-export function consentPage(lang: Lang, details: ConsentDescription, handle: string): string {
+export function consentPage(lang: Lang, details: ConsentDescription, handle: string, login?: string): string {
   const name = `<strong>${escapeHtml(details.clientName)}</strong>`;
   const host = `<strong>${escapeHtml(details.redirectHost)}</strong>`;
   const origin = details.clientDomain
     ? tr(lang, `提供元: <strong>${escapeHtml(details.clientDomain)}</strong>`, `Published by <strong>${escapeHtml(details.clientDomain)}</strong>.`)
     : tr(lang, "アプリの名前はアプリ自身が名乗ったもので、Rootlore では確かめていません。", "The app's name comes from the app itself. Rootlore hasn't verified it.");
+  // Rootlore にログイン中のときだけ出す。GitHub でどのアカウントになるかは GitHub 側で決まるので、補足を添える。
+  // 画像は同じサイトの /.auth/avatar を CSS の背景に敷く。読めないときは、下の頭文字の円がそのまま見える（img 要素にしないので、壊れた画像の表示も出ない）
+  const account = login
+    ? `<div class="account"><p class="account-label">${tr(lang, "Rootlore にログイン中のアカウント", "Signed in to Rootlore as")}</p>
+<div class="account-row"><span class="avatar" aria-hidden="true">${escapeHtml([...login][0]!.toUpperCase())}</span><strong>@${escapeHtml(login)}</strong></div>
+<p class="account-note">${tr(lang, "GitHub で別のアカウントにログイン中のときは、そのアカウントで接続されます。", "If you're signed in to a different GitHub account, that account is used.")}</p></div>`
+    : "";
   return page(
     lang,
     tr(lang, "AI アプリの接続", "Connect an AI app"),
@@ -137,7 +153,7 @@ export function consentPage(lang: Lang, details: ConsentDescription, handle: str
 ${details.redirectIsLoopback ? `<p class="warning">${tr(lang, "このパソコンで動いているアプリに戻ります。いま自分で接続を始めたときだけ許可してください。", "This goes back to an app running on this computer. Allow it only if you just started connecting from that app.")}</p>` : ""}
 <form method="post" action="/.auth/mcp">
 <input type="hidden" name="handle" value="${escapeHtml(handle)}">
-<details class="advanced"><summary>${tr(lang, "詳細設定", "Advanced settings")}</summary><label class="choice"><input type="checkbox" name="readonly" value="yes"><span>${tr(lang, "読み取りだけを許可する", "Only allow reading")}<small>${tr(lang, "印を付けると、このアプリはノートを探して読むだけで、作ったり書き換えたりできません。", "The app can search and read notes, but can't create or edit them.")}</small></span></label></details>
+${account}<details class="advanced"><summary>${tr(lang, "詳細設定", "Advanced settings")}</summary><label class="choice"><input type="checkbox" name="readonly" value="yes"><span>${tr(lang, "読み取りだけを許可する", "Only allow reading")}<small>${tr(lang, "印を付けると、このアプリはノートを探して読むだけで、作ったり書き換えたりできません。", "The app can search and read notes, but can't create or edit them.")}</small></span></label></details>
 <button class="button" type="submit" name="decision" value="approve">${tr(lang, "許可して GitHub でログイン", "Allow and sign in with GitHub")}</button>
 <button class="button secondary" type="submit" name="decision" value="deny">${tr(lang, "キャンセル", "Cancel")}</button>
 </form>`,
@@ -265,6 +281,7 @@ export function pageCsp(formTo?: FormTarget): string {
   return [
     "default-src 'none'",
     "style-src 'unsafe-inline'",
+    "img-src 'self'",
     `form-action ${formAction}`,
     "base-uri 'none'",
     "frame-ancestors 'none'",

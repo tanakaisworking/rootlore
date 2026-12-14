@@ -49,14 +49,14 @@ function failed(c: C, kind: "mcpStartFailed" | "mcpExpired"): Response {
 }
 
 // GET /.auth/mcp: AI アプリが開く、認可の入口（authorizeEndpoint）。同意の画面を出す
-export async function mcpConsent(c: C): Promise<Response> {
+export async function mcpConsent(c: C, login?: string): Promise<Response> {
   const oauth = c.env.OAUTH_PROVIDER;
   try {
     const request: AuthRequest = await oauth.parseAuthRequest(c.req.raw);
     // URL で名乗るアプリ（CIMD）は、ここでも情報を取り直す。取れないときは下で知らせる
     const details = await oauth.describeConsent(request);
     const consent = await oauth.beginConsent(request);
-    return html(c, consentPage(lang(c), details, consent.handle), 200, consent.headers);
+    return html(c, consentPage(lang(c), details, consent.handle, login), 200, consent.headers);
   } catch (e) {
     // クライアントと戻し先が確かめられたときだけ、AI アプリにエラーを返す。それ以外はここで知らせる
     if (e instanceof AuthorizationError && e.redirectTo) return Response.redirect(e.redirectTo, 302);

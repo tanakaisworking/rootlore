@@ -417,7 +417,7 @@ auth.post("/desktop/redeem", async (c) => {
 });
 
 // MCP（AI アプリ）の接続の入口（worker/mcp_auth.ts）。AI アプリがブラウザで開く。同意の画面を出す
-auth.get("/mcp", (c) => mcpConsent(c));
+auth.get("/mcp", async (c) => mcpConsent(c, (await readSession(c))?.login));
 
 // 同意の画面の「許可」で、GitHub のログインへ。中断したアプリや CLI のログインの残りは消す（/desktop と同じ）。
 // 手元の開発（DEV_GITHUB_TOKEN、localhost だけ）では GitHub のログインを省き、そのトークンと DEV_GITHUB_REPO で許可する
