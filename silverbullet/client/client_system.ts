@@ -189,7 +189,7 @@ export class ClientSystem {
           type: "update-commands",
           commands: commandMap,
         });
-        this.client.editorView.dispatch({
+        this.client.editorView?.dispatch({
           effects: this.client.commandKeyHandlerCompartment?.reconfigure(
             createCommandKeyBindings(this.client),
           ),
