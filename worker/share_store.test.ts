@@ -142,6 +142,26 @@ describe("公開する", () => {
     expect(bucket.keys("s/")).toEqual([]);
   });
 
+  test("オフの墓標だけ書けて削除が途中で止まったものは、一覧を引くときに本文・画像も片付く", async () => {
+    const first = await create("Plan.md", { assets: [png("A".repeat(16))] });
+    await bucket.put("s/" + first.meta.id + "/meta.json", JSON.stringify({ v: 1, id: first.meta.id, state: "off", ownerId: "42", offAt: new Date().toISOString() }));
+    expect(bucket.keys("s/").length).toBeGreaterThan(1);
+    expect(await store.listOwner("42")).toEqual([]);
+    expect(bucket.keys("s/")).toEqual(["s/" + first.meta.id + "/meta.json"]);
+    expect(bucket.keys("u/")).toEqual([]);
+  });
+
+  test("リポジトリの一覧に、別のリポジトリの公開は出ない", async () => {
+    const other = repoKey({ owner: "acme", repo: "other" });
+    const a = await create("Plan.md");
+    const b = await create("Plan.md", { repo: other });
+    // 古い索引が別のリポジトリの ID を指したまま残った状態を作る
+    const aKey = bucket.keys("x/").find((k) => bucket.objects.get(k)!.customMetadata.id === a.meta.id)!;
+    const bInfo = bucket.objects.get(bucket.keys("x/").find((k) => bucket.objects.get(k)!.customMetadata.id === b.meta.id)!)!.customMetadata;
+    await bucket.put(aKey, new TextEncoder().encode(b.meta.id), { customMetadata: { ...bInfo } });
+    expect((await store.listRepo(REPO)).map((m) => m.id)).toEqual([]);
+  });
+
   test("掃除の直前に公開が完成していたら、索引を消さない", async () => {
     const realDelete = bucket.delete.bind(bucket);
     bucket.beforePut = async (key) => {

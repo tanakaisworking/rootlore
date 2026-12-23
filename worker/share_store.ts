@@ -166,7 +166,6 @@ function fromIndex(raw: Record<string, string> | undefined): IndexInfo | null {
 }
 
 const createOnly = () => ({ onlyIf: new Headers({ "If-None-Match": "*" }) });
-const empty = new Uint8Array(0);
 const json = { contentType: "application/json" };
 const html = { contentType: "text/html; charset=utf-8" };
 /** 保存のたびに R2 を引かずに済ませる、ノートの数の目安。これを超える保存は、一覧を1回引く */
@@ -243,7 +242,9 @@ export class ShareStore {
 
   /** リポジトリの公開中の一覧 */
   async listRepo(repo: string): Promise<ShareMeta[]> {
-    return this.verify(await this.listIndex(await repoPrefix(repo)), (info) => noteKey(info.repo, info.path));
+    // 索引の指す meta が別のリポジトリのものなら出さない（移動の途中で古い索引が残った場合に、名前が混ざらないように）
+    const metas = await this.verify(await this.listIndex(await repoPrefix(repo)), (info) => noteKey(info.repo, info.path));
+    return metas.filter((m) => m.repo === repo);
   }
 
   private async listIndex(prefix: string): Promise<IndexInfo[]> {
@@ -268,16 +269,16 @@ export class ShareStore {
         // 作っている最中の索引（meta がまだ無く、claim が新しい）は消さない。古くなった claim は放棄されたものとして消す
         const claimedAt = Date.parse(info.claimedAt ?? "");
         if (!stored && Number.isFinite(claimedAt) && Date.now() - claimedAt < CLAIM_TTL_MS) return null;
-        // 消す直前にもう一度 meta を読む（一覧を取ってから、公開が完成したかもしれない）
-        const again = await this.read(info.id).catch(() => null);
-        if (again?.stored.state === "on") return again.stored;
         // オフになったあとで索引だけ残ったもの、または放棄された claim。読むついでに消す。一覧を取ってからの間に、同じキーが
         // 別の ID に取り直されていたら消さない（R2 の削除は条件付きにできないので、消す直前に確かめる）
         const key = await keyOf(info);
         const current = await this.bucket.head(key).catch(() => null);
         if (current?.customMetadata?.id !== info.id || current.customMetadata.claimedAt !== info.claimedAt) return null;
-        // 放棄された claim は、meta が無いまま本文・画像だけが残っていることがある（meta の無い ID なので、公開中のものは消さない）
-        if (!again) await this.deleteContent(info.id).catch(() => {});
+        // 一覧を取ってから公開が完成していたら消さない（確かめる直前に読み直す）
+        const again = await this.read(info.id).catch(() => null);
+        if (again?.stored.state === "on") return again.stored;
+        // 放棄された claim は meta が無いまま、オフの墓標は削除の途中で止まったまま、本文・画像だけが残っていることがある
+        if (!again || again.stored.state === "off") await this.deleteContent(info.id).catch(() => {});
         await this.bucket.delete(key).catch(() => {});
         return null;
       }),
