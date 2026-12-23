@@ -448,11 +448,17 @@ fn open_page_link(app: &tauri::AppHandle, parsed: page_link::Parsed) {
             return;
         }
         page_link::Parsed::Page(link) => {
-            log(r#"{"stage":"page-link-other-repository"}"#);
-            (
-                format!("このリンクは {} のノートです。このアプリはそのリポジトリにつながっていないため、開きませんでした。アカウントのページでつないでから、もう一度リンクを開いてください。", link.repo),
-                format!("This link points to a note in {}. This app is not connected to that repository, so the note was not opened. Connect to it on the Account page, then open the link again.", link.repo),
-            )
+            log(if link.repo.is_some() { r#"{"stage":"page-link-other-repository"}"# } else { r#"{"stage":"page-link-not-connected"}"# });
+            match link.repo {
+                Some(repo) => (
+                    format!("このリンクは {repo} のノートです。このアプリはそのリポジトリにつながっていないため、開きませんでした。アカウントのページでつないでから、もう一度リンクを開いてください。"),
+                    format!("This link points to a note in {repo}. This app is not connected to that repository, so the note was not opened. Connect to it on the Account page, then open the link again."),
+                ),
+                None => (
+                    "このアプリはまだリポジトリにつながっていないため、ノートを開けませんでした。アカウントのページでつないでから、もう一度リンクを開いてください。".to_string(),
+                    "This app is not connected to a repository yet, so the note was not opened. Connect to one on the Account page, then open the link again.".to_string(),
+                ),
+            }
         }
         _ => {
             log(r#"{"stage":"page-link-rejected"}"#);

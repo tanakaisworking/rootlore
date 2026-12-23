@@ -103,16 +103,18 @@ const csp = [
   "media-src 'self' data: blob:",
   "connect-src 'self'",
   "worker-src 'self' blob:",
-  "frame-src 'self' blob:",
+  // rootlore: は、ノートのリンクをアプリで開くため（client/vault_web_open_in_app.ts）。ノートの中の iframe は表示の前に取り除く
+  "frame-src 'self' blob: rootlore:",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
   "frame-ancestors 'none'",
 ].join("; ");
+// Referrer-Policy: よそのサイトには送らない。same-origin にするのは、Rootlore の中から開いたノートかを見分けるため
 // Workers の静的ファイルは _headers を読む（_headers 自体は配られない）
 await writeFile(
   join(dist, "_headers"),
-  `/*\n  Content-Security-Policy: ${csp}\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n`,
+  `/*\n  Content-Security-Policy: ${csp}\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: same-origin\n`,
 );
 
 // 標準ライブラリの一覧。GitHubSpacePrimitives がノートの一覧に読み取り専用で重ねる

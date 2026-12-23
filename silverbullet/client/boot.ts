@@ -22,7 +22,9 @@ import { exportKey, importKey } from "@silverbulletmd/silverbullet/lib/crypto";
 import "./debug.ts";
 import { waitForControl } from "./vault_web_service_worker.ts";
 import { registerVaultWebHome } from "./vault_web_home.ts";
-import { language } from "./vault_web_i18n.ts";
+import { language, t } from "./vault_web_i18n.ts";
+import { appNotOpened, noteArrival, openArrivalInApp, saveLinkTarget } from "./vault_web_open_in_app.ts";
+import { isDesktopApp } from "./components/vault_web_feedback_view.tsx";
 
 // Initialize the runtime-bridge namespace. `??=` preserves any value an
 // earlier init script may have already installed (desktop wrapper does this)
@@ -80,6 +82,8 @@ safeRun(() => bootApp().catch((e) => {
 
 async function bootApp() {
   if (!(await waitForLogout())) return;
+  // vault-web: 外から開いたノートのリンクか（?headless などを URL から取る前に見る）
+  noteArrival(isDesktopApp());
   const clientReady = Promise.withResolvers<Client>();
   navigator.serviceWorker?.addEventListener("message", (event) => {
     // Sync can finish while init is still loading the index and plugins.
@@ -136,6 +140,8 @@ async function bootApp() {
     alert(`Could not load this space: ${e.message}`);
     return;
   }
+  // vault-web: アプリでも開いてみる。ログインしていないときは、見本のノートかもしれないので content_manager.ts が決める
+  if (bootConfig!.githubRepo) openArrivalInApp(bootConfig!.githubRepo, bootConfig!.indexPage);
   try {
     config = await loadConfig(
       bootstrapLuaScriptPages.map(extractSpaceLuaFromPageText).join("\n"),
@@ -347,6 +353,20 @@ async function bootApp() {
   clientProxy.setTarget(client);
   await client.init(encryptionKey);
   clientReady.resolve(client);
+  // vault-web: 外から開いたノートがアプリで開かなかったとき
+  void appNotOpened.then((openInApp) =>
+    client.ui.flashNotification(
+      t("このノートは、Rootloreのアプリでも開けます。", "You can also open this note in the Rootlore app."),
+      "info",
+      {
+        timeout: 15000,
+        actions: [
+          { name: t("アプリで開く", "Open in app"), run: openInApp },
+          { name: t("今後もブラウザで開く", "Always use browser"), run: () => saveLinkTarget(localStorage, "browser") },
+        ],
+      },
+    ),
+  );
   if (reviewGitConflicts) await client.openNavigatorView("std.gitConflicts");
 }
 
