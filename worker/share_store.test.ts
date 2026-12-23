@@ -71,12 +71,33 @@ describe("公開する", () => {
   test("作っている最中の索引は、一覧を引いても消されない", async () => {
     let listed: unknown;
     bucket.beforePut = async (key) => {
-      if (key.includes("/a/") && listed === undefined) listed = await store.findByPaths(REPO, ["Plan.md"]);
+      // 画像を置いている最中（索引は取ってあるが meta は無い）に、リポジトリと持ち主の一覧を引く
+      if (key.includes("/a/") && listed === undefined) listed = [await store.listRepo(REPO), await store.listOwner("42")];
     };
     const first = await create("Plan.md", { assets: [png("A".repeat(16))] });
     bucket.beforePut = undefined;
-    expect(listed).toEqual([]);
+    expect(listed).toEqual([[], []]);
+    expect(first.status).toBe("created");
+    expect(bucket.keys("x/")).toHaveLength(1);
     expect((await store.findByNote(REPO, "Plan.md"))?.meta.id).toBe(first.meta.id);
+  });
+
+  test("作っている間に索引を奪われていたら、公開せずに片付けて busy を返す", async () => {
+    let stolen = false;
+    bucket.beforePut = async (key) => {
+      if (key.endsWith("meta.json") && !stolen) {
+        stolen = true;
+        const index = bucket.keys("x/")[0]!;
+        bucket.beforePut = undefined;
+        await bucket.put(index, new Uint8Array(0), { customMetadata: { id: "z".repeat(22), path: "Plan.md", repo: REPO, ownerId: "43", claimedAt: new Date().toISOString() } });
+      }
+    };
+    const result = await store.create({ ownerId: "42", ownerLogin: "alice", repo: REPO, path: "Plan.md", content: content(), html: () => "<p>a</p>", assets: () => [] });
+    bucket.beforePut = undefined;
+    expect(result).toEqual({ status: "busy" });
+    expect(await store.listOwner("42")).toEqual([]);
+    expect(bucket.keys("x/")).toHaveLength(1);
+    for (const key of bucket.keys("s/").filter((k) => k.endsWith("meta.json"))) expect(await bucket.get(key).then((o: any) => o.json())).toMatchObject({ state: "off" });
   });
 
   test("止まって放棄された索引（meta が無く、十分古い）は、次のオンで引き継ぐ", async () => {

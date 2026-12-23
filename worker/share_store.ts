@@ -265,23 +265,27 @@ export class ShareStore {
       infos.map(async (info) => {
         const stored = await this.read(info.id);
         if (stored?.stored.state === "on") return stored.stored;
-        // meta がまだ無い索引は、公開を作っている最中かもしれない。十分古いものだけ消す
-        const claimedAt = Date.parse(info.claimedAt ?? "");
-        const building = !stored && Number.isFinite(claimedAt) && Date.now() - claimedAt < CLAIM_TTL_MS;
-        // オフになったあとで索引だけ残ったもの。読むついでに消す
-        if (!building) await this.bucket.delete(await keyOf(info)).catch(() => {});
+        // 作っている最中（または放棄された）索引は消さない。片付けは create の引き継ぎに任せる
+        if (info.claimedAt) return null;
+        // オフになったあとで索引だけ残ったもの。読むついでに消す。一覧を取ってからの間に、同じキーが別の ID に
+        // 取り直されていたら消さない（R2 の削除は条件付きにできないので、消す直前に確かめる）
+        const key = await keyOf(info);
+        const current = await this.bucket.head(key).catch(() => null);
+        if (current?.customMetadata?.id === info.id) await this.bucket.delete(key).catch(() => {});
         return null;
       }),
     );
     return result.filter((m): m is ShareMeta => m !== null);
   }
 
-  private async writeIndexes(meta: ShareMeta): Promise<void> {
+  /** 索引を書く。noteEtag を渡すと、ノートの索引は「自分が取った claim のまま」のときだけ書く（奪われていたら false） */
+  private async writeIndexes(meta: ShareMeta, noteEtag?: string): Promise<boolean> {
     const customMetadata = indexInfo(meta) as unknown as Record<string, string>;
-    await Promise.all([
-      this.bucket.put(await noteKey(meta.repo, meta.path), empty, { customMetadata }),
+    const [note] = await Promise.all([
+      this.bucket.put(await noteKey(meta.repo, meta.path), empty, { customMetadata, ...(noteEtag ? { onlyIf: { etagMatches: noteEtag } } : {}) }),
       this.bucket.put(ownerKey(meta.ownerId, meta.id), empty, { customMetadata }),
     ]);
+    return note !== null;
   }
 
   private async putAssets(id: string, assets: NewAsset[]): Promise<void> {
@@ -348,7 +352,11 @@ export class ShareStore {
       await this.bucket.put(pageKey(id, version), input.html(id), { httpMetadata: html });
       const written = await this.bucket.put(metaKey(id), JSON.stringify(meta), { ...createOnly(), httpMetadata: json });
       if (!written) throw new Error("share: id collision");
-      await this.writeIndexes(meta);
+      // 作っている間に claim を奪われていたら（遅すぎて放棄とみなされた）、公開せずに片付ける
+      if (!(await this.writeIndexes(meta, claimed.etag))) {
+        await this.discard(id, key);
+        return { status: "busy" };
+      }
     } catch (e) {
       await this.discard(id, key);
       throw e;
