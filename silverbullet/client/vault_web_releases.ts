@@ -6,6 +6,20 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.21",
+    date: "2026-12-23",
+    ja: [
+      "ほかのアプリやサイトから Rootlore のノートのリンク（Web の URL）を開くと、このアプリで同じノートが開くようになります。Web 版の次の更新から使えます。ブラウザのタブはそのまま残り、アプリが開かないときはブラウザで読めます。",
+      "リンクをアプリとブラウザのどちらで開くかは、Web 版の設定の「ノートのリンクの開き方」で選べます。設定はブラウザごとに保存されます。",
+      "起動した直後に、エディタでエラーが起きることがある問題を修正しました。",
+    ],
+    en: [
+      "Opening a Rootlore note link (a web URL) from another app or site will also open the note in this app, starting with the next update of the web version. The browser tab stays open, so you can read the note there if the app doesn't open.",
+      "To choose whether links open in the app or the browser, go to Settings → Opening note links in the web version. The choice is saved for each browser.",
+      "Fixed an error that could happen in the editor right after the app starts.",
+    ],
+  },
+  {
     version: "0.0.20",
     date: "2026-12-16",
     ja: [
