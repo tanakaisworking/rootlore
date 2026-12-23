@@ -103,8 +103,8 @@ export function blockedMessage(blocked: SharedBlocked): string {
   if (blocked.reason === "comment") {
     const near = nearLine(blocked.line);
     return t(
-      `コメントの範囲を判断できません${near}。コメント（%% … %% や <!-- … -->）は、強調・リンク・コード・画像・空行をはさまずに開いて閉じてください。文章の中の %% や --> は取り除いてください。`,
-      `Rootlore can't tell where a comment ends${near}. Open and close each comment (%% … %% or <!-- … -->) without emphasis, links, code, images, or blank lines in between. Remove any %% or --> that is part of normal text.`,
+      `コメントの範囲を判断できません${near}。コメント（%% … %% や <!-- … -->）の中には、文字だけを書いてください。書式（強調・取り消し線・リンク・URL・コード・画像・HTML・脚注）や空行が入ると判断できません。文章の中の %% や --> は取り除いてください。`,
+      `Rootlore can't tell where a comment ends${near}. Keep the text inside each comment (%% … %% or <!-- … -->) plain: no formatting (emphasis, strikethrough, links, URLs, code, images, HTML, footnotes) and no blank lines. Remove any %% or --> that is part of normal text.`,
     );
   }
   return t(
@@ -118,8 +118,8 @@ export function errorMessage(code: ShareErrorCode, line?: number): string {
     case "comment_unclear": {
       const near = nearLine(line);
       return t(
-        `コメントの範囲を判断できないため、共有できません${near}。コメント（%% … %% や <!-- … -->）は、強調・リンク・コード・画像・空行をはさまずに開いて閉じてください。文章の中の %% や --> は取り除いてください。`,
-        `Can't share this note because Rootlore can't tell where a comment ends${near}. Open and close each comment (%% … %% or <!-- … -->) without emphasis, links, code, images, or blank lines in between. Remove any %% or --> that is part of normal text.`,
+        `コメントの範囲を判断できないため、共有できません${near}。コメント（%% … %% や <!-- … -->）の中には、文字だけを書いてください。書式（強調・取り消し線・リンク・URL・コード・画像・HTML・脚注）や空行が入ると判断できません。文章の中の %% や --> は取り除いてください。`,
+        `Can't share this note because Rootlore can't tell where a comment ends${near}. Keep the text inside each comment (%% … %% or <!-- … -->) plain: no formatting (emphasis, strikethrough, links, URLs, code, images, HTML, footnotes) and no blank lines. Remove any %% or --> that is part of normal text.`,
       );
     }
     case "permission":

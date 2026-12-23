@@ -254,6 +254,18 @@ describe("解析の前の上限（構造を読まず、行の見た目だけで�
     expect(() => checkShape("# Title\n\nplain text only")).not.toThrow();
   });
 
+  test("コメントの印の処理も時間がかからない（長い1行に印が並ぶ形、片方の印しか無い形）", () => {
+    const started = performance.now();
+    for (const unit of ["%%x%%", "<!--x-->", "%", "%x%%", "<!--", "-->", "%%x%% <!--x--> ", "%%x"]) {
+      try {
+        parseNote(unit.repeat(Math.floor((250 * 1024) / unit.length)), "t");
+      } catch (e) {
+        if (!(e instanceof ShareRefused) && !(e instanceof ShareTooLarge)) throw e;
+      }
+    }
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+
   test("上限の手前なら時間がかからない（開きだけが並ぶ形）", () => {
     const started = performance.now();
     parseNote(("==a".repeat(160) + "\n\n").repeat(30), "t");

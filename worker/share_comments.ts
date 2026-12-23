@@ -45,18 +45,21 @@ function strip(value: string): { text: string; origin: (index: number) => number
   const parts: { from: number; start: number }[] = [];
   let text = "";
   let i = 0;
+  // 開きの印の次の位置。i を過ぎたときだけ探し直す（毎回探すと、片方の印が無い長い文字で、文字数の2乗の走査になる）。-1 はもう無い
+  const next = OPEN.map(([open]) => value.indexOf(open));
   while (i < value.length) {
     let at = -1;
     let close = "";
     let width = 0;
-    for (const [open, end] of OPEN) {
-      const found = value.indexOf(open, i);
+    OPEN.forEach(([open, end], k) => {
+      if (next[k]! >= 0 && next[k]! < i) next[k] = value.indexOf(open, i);
+      const found = next[k]!;
       if (found >= 0 && (at < 0 || found < at)) {
         at = found;
         close = end;
         width = open.length;
       }
-    }
+    });
     const end = at < 0 ? -1 : value.indexOf(close, at + width);
     if (end < 0) {
       // 閉じが無い印は、外さずに残す（あとの 2. で見つかる）
