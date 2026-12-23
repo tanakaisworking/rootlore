@@ -76,6 +76,7 @@ A shared note can disappear outside Rootlore (on GitHub, in the Mac app, with gi
 - A save that creates a new note (no previous version) at a shared note's path turns that share off instead of updating it.
 - A rename or move onto a path that has a share turns that share off first (the destination had no file when the move was made, so the share is left over). The same goes for any share under a destination folder.
 - Limit: if a note is deleted and a note with the same name is created, both outside Rootlore, Rootlore cannot tell it from an edit and updates the page when the owner next opens the app. The page then shows the new note's text under the old link.
+- Limit: the turn-off after such a save runs just after the save replies. A request to share the same path in that instant can get the old link back, and the turn-off then stops it. Sharing again gives a new link.
 
 ## When a shared note can no longer be shared
 

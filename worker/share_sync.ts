@@ -323,19 +323,22 @@ export function createShareSync(opts: {
       if (notes.length === 0) return;
       const sourceAt = Date.now();
       run("update", async () => {
-        const shared = await store.findByPaths(key, notes.map((n) => n.path));
+        const isCreated = (f: Found) => notes.find((n) => n.path === f.meta.path)?.created === true;
+        // 新しく作られた場所の止める処理を先に回す（あとの件の譲りに巻き込まない）
+        const shared = (await store.findByPaths(key, notes.map((n) => n.path))).sort((a, b) => Number(isCreated(b)) - Number(isCreated(a)));
         for (const found of shared) {
-          // 1件ごとに、保存の返事や、ほかの人の要求へ順番を譲る（1件の変換は重いことがあり、続けて何件も走らせると、同じ場所で動く
-          // ほかの要求が、その間ずっと待たされる）。最初の1件の前にも譲るので、保存の返事は写しの更新より先に返る
-          await yieldToOthers();
           const note = notes.find((n) => n.path === found.meta.path)!;
           try {
             // 新しく作られたノートの場所に、前のノートの公開が残っていた（GitHub やアプリで消えたあとだった）。
-            // 前のリンクに、共有を押していない新しい本文を出さないよう、更新せず止める
+            // 前のリンクに、共有を押していない新しい本文を出さないよう、更新せず止める。
+            // 順番を譲る前に済ませる（譲っているあいだに、同じ場所でまた共有を押されると、前のリンクが返ってしまう）
             if (note.created) {
               await store.turnOff(found.meta.id);
               continue;
             }
+            // 1件ごとに、保存の返事や、ほかの人の要求へ順番を譲る（1件の変換は重いことがあり、続けて何件も走らせると、同じ場所で動く
+            // ほかの要求が、その間ずっと待たされる）。最初の1件の前にも譲るので、保存の返事は写しの更新より先に返る
+            await yieldToOthers();
             if (!(opts.auto ?? AUTO_PUBLISH)) {
               await store.markStale(found.meta.id);
               continue;
