@@ -16,6 +16,8 @@ mod mcp_config;
 mod menu;
 mod obsidian_sync;
 mod page_link;
+#[cfg(windows)]
+mod startup_gate;
 mod store;
 mod update;
 
@@ -603,6 +605,10 @@ fn frontend_reset_script(stamp: &str) -> String {
 
 fn main() {
     guard::install_panic_log();
+    // single-instance がリンクを渡そうとする前に、前のプロセスの起動が終わるのを待つ
+    #[cfg(windows)]
+    let mut startup_gate = startup_gate::enter();
+    let launched = Instant::now();
     let builder = tauri::Builder::default();
     // Register first: a protocol launch must forward its URL before touching the local servers.
     #[cfg(windows)]
@@ -742,7 +748,13 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while running Rootlore")
-        .run(|app, event| {
+        .run(move |app, event| {
+            // 窓ができ、リンクの受け取り口もある。待っていたリンクをここから受け取る
+            if let tauri::RunEvent::Ready = event {
+                log(&serde_json::json!({ "stage": "ready", "startup_ms": launched.elapsed().as_millis() as u64 }).to_string());
+                #[cfg(windows)]
+                drop(startup_gate.take());
+            }
             if let tauri::RunEvent::Exit = event {
                 guard::run("install-on-exit", || update::install_pending(app));
             }
