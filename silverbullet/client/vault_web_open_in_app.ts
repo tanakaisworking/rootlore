@@ -87,6 +87,32 @@ export function shouldOpenInApp(a: Arrival): boolean {
   );
 }
 
+/** 起動を試してから、画面の切り替わりを待つ長さ */
+const OPEN_WAIT_MS = 2500;
+
+const notOpened = Promise.withResolvers<() => void>();
+/**
+ * アプリが開いた様子がないとき、もう一度開くための関数を渡す。アプリが無いときのほか、Chrome と Edge は、
+ * 利用者の操作をはさまずに続けて起動すると2回目から止めるので、クリックで開ける道を残す（boot.ts が知らせる）
+ */
+export const appNotOpened: Promise<() => void> = notOpened.promise;
+
+/** 起動して、アプリや確認の画面に切り替わらなければ appNotOpened で知らせる */
+function tryLaunch(link: string): void {
+  const stop = () => {
+    clearTimeout(timer);
+    removeEventListener("blur", stop);
+    document.removeEventListener("visibilitychange", stop);
+  };
+  const timer = setTimeout(() => {
+    stop();
+    notOpened.resolve(() => launch(link));
+  }, OPEN_WAIT_MS);
+  addEventListener("blur", stop);
+  document.addEventListener("visibilitychange", stop);
+  launch(link);
+}
+
 function launch(link: string): void {
   const frame = document.createElement("iframe");
   frame.hidden = true;
@@ -139,13 +165,13 @@ export function openArrivalInApp(repo?: { owner: string; repo: string } | null, 
   allowed = false;
   if (!link) return;
   if (document.visibilityState === "visible") {
-    launch(link);
+    tryLaunch(link);
     return;
   }
   const onVisible = () => {
     if (document.visibilityState !== "visible") return;
     document.removeEventListener("visibilitychange", onVisible);
-    launch(link);
+    tryLaunch(link);
   };
   document.addEventListener("visibilitychange", onVisible);
 }

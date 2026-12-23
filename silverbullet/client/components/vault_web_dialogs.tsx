@@ -371,7 +371,7 @@ function PageFrame({ page, children }: { page: VaultWebPage; children: Component
 }
 
 /** ブラウザ版の設定のページ。アプリからは、ブラウザの設定を読み書きできないので、ここへ案内する */
-const WEB_SETTINGS_URL = "https://rootlore.app/v/Library/Std/Rootlore/%E8%A8%AD%E5%AE%9A";
+const WEB_SETTINGS_URL = encodeURI(`https://rootlore.app/v/${pagePaths.settings.replace(/\.md$/, "")}`);
 
 /** ノートのリンクを、アプリとブラウザのどちらで開くか（vault_web_open_in_app.ts） */
 export function LinkTargetSection({ desktop = isDesktopApp() }: { desktop?: boolean } = {}) {

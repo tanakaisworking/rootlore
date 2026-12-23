@@ -22,8 +22,8 @@ import { exportKey, importKey } from "@silverbulletmd/silverbullet/lib/crypto";
 import "./debug.ts";
 import { waitForControl } from "./vault_web_service_worker.ts";
 import { registerVaultWebHome } from "./vault_web_home.ts";
-import { language } from "./vault_web_i18n.ts";
-import { noteArrival, openArrivalInApp } from "./vault_web_open_in_app.ts";
+import { language, t } from "./vault_web_i18n.ts";
+import { appNotOpened, noteArrival, openArrivalInApp, saveLinkTarget } from "./vault_web_open_in_app.ts";
 import { isDesktopApp } from "./components/vault_web_feedback_view.tsx";
 
 // Initialize the runtime-bridge namespace. `??=` preserves any value an
@@ -353,6 +353,20 @@ async function bootApp() {
   clientProxy.setTarget(client);
   await client.init(encryptionKey);
   clientReady.resolve(client);
+  // vault-web: 外から開いたノートがアプリで開かなかったとき
+  void appNotOpened.then((openInApp) =>
+    client.ui.flashNotification(
+      t("このノートは、Rootloreのアプリでも開けます。", "You can also open this note in the Rootlore app."),
+      "info",
+      {
+        timeout: 15000,
+        actions: [
+          { name: t("アプリで開く", "Open in app"), run: openInApp },
+          { name: t("今後もブラウザで開く", "Always use browser"), run: () => saveLinkTarget(localStorage, "browser") },
+        ],
+      },
+    ),
+  );
   if (reviewGitConflicts) await client.openNavigatorView("std.gitConflicts");
 }
 
