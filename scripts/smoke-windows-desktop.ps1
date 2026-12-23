@@ -27,8 +27,10 @@ Add-Type -Namespace Rootlore -Name Native -MemberDefinition @'
 '@
 $link = 'rootlore://open?repo=owner/repo&page=hello.md'
 
+$logStart = if ($LogPath -and (Test-Path -LiteralPath $LogPath)) { @(Get-Content -LiteralPath $LogPath).Count } else { 0 }
 function Get-LogCount([string]$Stage) {
-    @(Get-Content -LiteralPath $LogPath -ErrorAction SilentlyContinue | Select-String -SimpleMatch ('"stage":"' + $Stage + '"')).Count
+    @(Get-Content -LiteralPath $LogPath -ErrorAction SilentlyContinue | Select-Object -Skip $logStart |
+        Select-String -SimpleMatch ('"stage":"' + $Stage + '"')).Count
 }
 function Get-LinkProcess {
     @(Get-Process -Name 'rootlore-desktop' -ErrorAction SilentlyContinue | Where-Object Id -ne $app.Id)

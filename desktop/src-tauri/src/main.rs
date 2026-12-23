@@ -604,11 +604,11 @@ fn frontend_reset_script(stamp: &str) -> String {
 }
 
 fn main() {
-    let launched = Instant::now();
     guard::install_panic_log();
     // single-instance がリンクを渡そうとする前に、前のプロセスの起動が終わるのを待つ
     #[cfg(windows)]
     let mut startup_gate = startup_gate::enter();
+    let launched = Instant::now();
     let builder = tauri::Builder::default();
     // Register first: a protocol launch must forward its URL before touching the local servers.
     #[cfg(windows)]
