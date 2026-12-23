@@ -1,0 +1,138 @@
+import { describe, expect, test } from "vitest";
+import { imageCandidates, parseNote, renderNote, stripComments, stripFrontmatter } from "./share_render";
+
+const BASE = "/s/abc/a/";
+const render = (text: string, images: Record<string, string> = {}) =>
+  renderNote(parseNote(text, "fallback"), new Map(Object.entries(images)), BASE);
+
+describe("frontmatter とコメント", () => {
+  test("frontmatter は出さない。閉じが無ければ本文として残る", () => {
+    expect(render("---\ntitle: Secret\ntags: [a]\n---\n# Hello")).not.toContain("Secret");
+    expect(stripFrontmatter("---\nno close\nbody")).toContain("no close");
+  });
+
+  test("コメントは外し、コードの中は残す", () => {
+    const html = render("before %%secret1%% after\n\n<!-- secret2 -->\n\n`%%keep%%`\n\n```\n%%fenced%%\n```");
+    expect(html).not.toContain("secret1");
+    expect(html).not.toContain("secret2");
+    expect(html).toContain("%%keep%%");
+    expect(html).toContain("%%fenced%%");
+  });
+
+  test("閉じの無いコメントは、そこから後ろを出さない", () => {
+    expect(stripComments("public\n%% private\nmore private")).toBe("public\n");
+    expect(stripComments("public <!-- private")).toBe("public ");
+    expect(render("# T\n\nvisible\n\n%% never closed\n\nhidden")).not.toContain("hidden");
+  });
+});
+
+describe("許可したものだけを通す", () => {
+  test("script・iframe・form・meta refresh・style は効かない", () => {
+    const html = render(
+      [
+        "<script>alert(1)</script>",
+        '<iframe src="https://evil.example"></iframe>',
+        '<form action="https://evil.example"><input name="x"><button>go</button></form>',
+        '<meta http-equiv="refresh" content="0;url=https://evil.example">',
+        "<style>body{display:none}</style>",
+        '<img src=x onerror="alert(1)">',
+        '<a href="javascript:alert(1)" onclick="x()">click</a>',
+        "text",
+      ].join("\n\n"),
+    );
+    expect(html).not.toMatch(/<script|<iframe|<form|<meta|<style|<button|onerror|onclick|javascript:/i);
+    expect(html).toContain("text");
+  });
+
+  test("Markdown のリンクの javascript: / data: は外し、文字だけ残す", () => {
+    const html = render("[a](javascript:alert(1)) [b](data:text/html,x) [c](https://example.com/p?q=1)");
+    expect(html).not.toMatch(/javascript:|data:/);
+    expect(html).toContain('href="https://example.com/p?q=1"');
+    expect(html).toContain('rel="noopener noreferrer nofollow ugc"');
+    expect(html).not.toContain("target=");
+  });
+
+  test("ほかのノート・見出しへのリンクは文字だけにする", () => {
+    const html = render("[secret note](Private/Salary.md) [[Private/Plan|the plan]] [[Plain Name]] [top](#top)");
+    expect(html).not.toMatch(/<a /);
+    expect(html).not.toContain("Salary");
+    expect(html).not.toContain("Private/Plan");
+    expect(html).toContain("the plan");
+    expect(html).toContain("Plain Name");
+  });
+
+  test("ノートの埋め込みは出さない", () => {
+    const html = render("![[Other Note]] ![[Other Note#Heading]] tail");
+    expect(html).not.toContain("Other Note");
+    expect(html).toContain("tail");
+  });
+
+  test("外部画像は読み込まず、代わりの文字にする", () => {
+    const html = render("![logo](https://tracker.example/p.png) ![](//tracker.example/p.png)");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("tracker.example");
+    expect(html).toContain("logo");
+  });
+
+  test("参照形式のリンクと画像", () => {
+    const html = render("[x][r] ![pic][i]\n\n[r]: https://example.com/\n[i]: img/a.png");
+    expect(html).toContain('href="https://example.com/"');
+    const prepared = parseNote("![pic][i]\n\n[i]: img/a.png", "f");
+    expect(prepared.imageRefs).toEqual(["img/a.png"]);
+  });
+
+  test("脚注は出さず、タグはそのまま文字にする", () => {
+    const html = render("text[^1] #tag\n\n[^1]: footnote secret");
+    expect(html).not.toContain("footnote secret");
+    expect(html).toContain("#tag");
+    expect(html).not.toMatch(/<a /);
+  });
+
+  test("表・タスク・コード・取り消し線・ハイライト・コールアウト", () => {
+    const html = render(
+      "| a | b |\n|---|:-:|\n| 1 | 2 |\n\n- [x] done\n- [ ] todo\n\n```ts\nconst x = '<b>';\n```\n\n~~gone~~ ==marked==\n\n> [!warning] Careful\n> body",
+    );
+    expect(html).toContain('<div class="table"><table>');
+    expect(html).toContain('type="checkbox"');
+    expect(html).toContain("disabled");
+    expect(html).toContain('class="language-ts"');
+    expect(html).toContain("&#x3C;b>");
+    expect(html).toContain("<del>gone</del>");
+    expect(html).toContain("<mark>marked</mark>");
+    expect(html).toContain("<strong>Careful</strong>");
+    expect(html).not.toContain("[!warning]");
+  });
+
+  test("タイトルは最初の見出し、無ければ代わりの名前", () => {
+    expect(parseNote("# My *Title*\n\nbody", "file").title).toBe("My Title");
+    expect(parseNote("body only", "file").title).toBe("file");
+  });
+});
+
+describe("画像", () => {
+  const text = "![pic](img/a.png) ![[b.webp|300]] ![[Note.md]] ![x](img/a.png) ![svg](v.svg) ![up](../../x.png)";
+
+  test("参照は画像の種類だけ集め、重複を省く", () => {
+    expect(parseNote(text, "f").imageRefs).toEqual(["img/a.png", "b.webp", "../../x.png"]);
+  });
+
+  test("置き換えた画像だけ出し、ほかは alt の文字になる。src は /s/<ID>/a/ の下だけ", () => {
+    const html = render(text, { "img/a.png": "A1" });
+    expect(html.match(/<img /g)?.length).toBe(2);
+    expect(html).toContain('src="/s/abc/a/A1"');
+    expect(html).not.toContain("img/a.png");
+    expect(html).not.toContain("b.webp");
+  });
+
+  test("候補は、ノートのあるフォルダ、リポジトリの根の順。根の外・隠しフォルダ・外のサイトは無い", () => {
+    expect(imageCandidates("Docs/Note.md", "pics/a.png")).toEqual(["Docs/pics/a.png", "pics/a.png"]);
+    expect(imageCandidates("Docs/Note.md", "/a.png")).toEqual(["a.png"]);
+    expect(imageCandidates("Docs/Note.md", "../a.png")).toEqual(["a.png"]);
+    expect(imageCandidates("Note.md", "../a.png")).toEqual([]);
+    expect(imageCandidates("Note.md", ".git/a.png")).toEqual([]);
+    expect(imageCandidates("Note.md", "https://x.example/a.png")).toEqual([]);
+    expect(imageCandidates("Note.md", "a.svg")).toEqual([]);
+    expect(imageCandidates("Note.md", "my%20pic.png")).toEqual(["my pic.png"]);
+  });
+});
+

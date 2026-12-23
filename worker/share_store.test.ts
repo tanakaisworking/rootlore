@@ -1,0 +1,230 @@
+import { beforeEach, describe, expect, test } from "vitest";
+import { FakeBucket } from "./share_fake_bucket";
+import { ShareStore, repoKey, type Content, type NewAsset } from "./share_store";
+
+const REPO = repoKey({ owner: "Acme", repo: "Docs" });
+const content = (over: Partial<Content> = {}): Content => ({ sha: "a".repeat(40), sourceAt: 1000, title: "T", lang: "en", skipped: {}, ...over });
+const png = (id: string): NewAsset => ({ id, type: "image/png", bytes: 3, src: "img/" + id + ".png", oid: "b".repeat(40), data: new Uint8Array([1, 2, 3]) });
+
+let bucket: FakeBucket;
+let store: ShareStore;
+beforeEach(() => {
+  bucket = new FakeBucket();
+  store = new ShareStore(bucket);
+});
+
+async function create(path = "Plan.md", over: { assets?: NewAsset[]; ownerId?: string; repo?: string; html?: string } = {}) {
+  const result = await store.create({
+    ownerId: over.ownerId ?? "42",
+    ownerLogin: "alice",
+    repo: over.repo ?? REPO,
+    path,
+    content: content(),
+    html: () => over.html ?? "<p>body</p>",
+    assets: () => over.assets ?? [],
+  });
+  if (result.status === "busy") throw new Error("busy");
+  return result;
+}
+
+describe("公開する", () => {
+  test("ID は22文字の乱数で、ノート名・リポジトリ名・持ち主の名前をキーに含まない", async () => {
+    const { meta } = await create("Secret Folder/Plan.md");
+    expect(meta.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    for (const key of bucket.keys("s/")) expect(key).not.toMatch(/Secret|Plan|acme|docs|alice/i);
+    for (const key of bucket.keys()) expect(key).not.toMatch(/Secret|Plan|alice/i);
+    expect((await store.find(meta.id))?.meta.path).toBe("Secret Folder/Plan.md");
+  });
+
+  test("同じノートをもう一度オンにしても、リンクは増えない", async () => {
+    const first = await create();
+    const second = await create();
+    expect(second.status).toBe("exists");
+    expect(second.meta.id).toBe(first.meta.id);
+    expect(bucket.keys("s/").filter((k) => k.endsWith("meta.json"))).toHaveLength(1);
+  });
+
+  test("同時に2つオンにしても、リンクは1つになる", async () => {
+    const results = await Promise.all([create(), create(), create()]);
+    expect(new Set(results.map((r) => r.meta.id)).size).toBe(1);
+    expect(results.filter((r) => r.status === "created")).toHaveLength(1);
+  });
+
+  test("別のリポジトリの同じパスのノートは、別のリンクになる", async () => {
+    const a = await create("Plan.md", { repo: repoKey({ owner: "acme", repo: "one" }) });
+    const b = await create("Plan.md", { repo: repoKey({ owner: "acme", repo: "two" }) });
+    expect(a.meta.id).not.toBe(b.meta.id);
+    expect((await store.findByNote(repoKey({ owner: "acme", repo: "one" }), "Plan.md"))?.meta.id).toBe(a.meta.id);
+    expect((await store.findByNote(repoKey({ owner: "acme", repo: "two" }), "Plan.md"))?.meta.id).toBe(b.meta.id);
+    expect(await store.findByNote(repoKey({ owner: "acme", repo: "three" }), "Plan.md")).toBeNull();
+  });
+
+  test("本文と画像が読める。meta に載っていない画像 ID は読めない", async () => {
+    const { meta } = await create("Plan.md", { assets: [png("A".repeat(16))] });
+    expect(await store.page(meta)).toBe("<p>body</p>");
+    expect((await store.asset(meta, "A".repeat(16)))?.info.type).toBe("image/png");
+    expect(await store.asset(meta, "B".repeat(16))).toBeNull();
+    expect(await store.asset(meta, "../meta.json")).toBeNull();
+    expect(await store.asset(meta, "__proto__")).toBeNull();
+  });
+
+  test("作りかけで失敗したら、読めるものも残らない", async () => {
+    bucket.beforePut = async (key) => {
+      if (key.endsWith("page.html")) throw new Error("boom");
+    };
+    await expect(create()).rejects.toThrow("boom");
+    bucket.beforePut = undefined;
+    expect(bucket.keys("s/")).toEqual([]);
+    expect(bucket.keys("x/")).toEqual([]);
+    // そのあとで、同じノートをオンにできる
+    expect((await create()).status).toBe("created");
+  });
+});
+
+describe("オフにする", () => {
+  test("墓標だけが残り、本文・画像・索引は消える。読めない", async () => {
+    const { meta } = await create("Plan.md", { assets: [png("A".repeat(16))] });
+    expect(await store.turnOff(meta.id)).toBe(true);
+    expect(await store.find(meta.id)).toBeNull();
+    expect(bucket.keys("s/")).toEqual(["s/" + meta.id + "/meta.json"]);
+    expect(bucket.keys("x/")).toEqual([]);
+    expect(bucket.keys("u/")).toEqual([]);
+    expect(bucket.dump()).not.toContain("body");
+    expect(bucket.dump()).not.toMatch(/Plan|alice/);
+    expect(await store.turnOff(meta.id)).toBe(false);
+  });
+
+  test("オンに戻すと新しい ID になり、前のリンクは読めないまま", async () => {
+    const first = await create();
+    await store.turnOff(first.meta.id);
+    const second = await create();
+    expect(second.status).toBe("created");
+    expect(second.meta.id).not.toBe(first.meta.id);
+    expect(await store.find(first.meta.id)).toBeNull();
+    expect(await store.find(second.meta.id)).not.toBeNull();
+  });
+
+  test("片付けの途中で失敗しても、すでに読めない。もう一度オフにすると続きが済む", async () => {
+    const { meta } = await create("Plan.md", { assets: [png("A".repeat(16))] });
+    let failing = true;
+    const original = bucket.delete.bind(bucket);
+    bucket.delete = async (keys) => {
+      if (failing) throw new Error("r2 down");
+      return original(keys);
+    };
+    await expect(store.turnOff(meta.id)).rejects.toThrow("r2 down");
+    expect(await store.find(meta.id)).toBeNull();
+    expect(bucket.keys("s/").length).toBeGreaterThan(1);
+    failing = false;
+    await store.turnOff(meta.id);
+    expect(bucket.keys("s/")).toEqual(["s/" + meta.id + "/meta.json"]);
+  });
+});
+
+describe("更新する", () => {
+  const next = (over: Partial<Content> & { html?: string; keep?: string[]; added?: NewAsset[] } = {}) => ({
+    ...content({ sha: "c".repeat(40), sourceAt: 2000 }),
+    html: "<p>new</p>",
+    keep: [] as string[],
+    added: [] as NewAsset[],
+    ...over,
+  });
+
+  test("新しい本文に切り替わり、古い版と使わない画像は消える。残す画像は残る", async () => {
+    const { meta } = await create("Plan.md", { assets: [png("A".repeat(16)), png("B".repeat(16))] });
+    const found = (await store.find(meta.id))!;
+    const result = await store.update(found, next({ keep: ["A".repeat(16)], added: [png("C".repeat(16))] }));
+    expect(result.status).toBe("updated");
+    const now = (await store.find(meta.id))!.meta;
+    expect(await store.page(now)).toBe("<p>new</p>");
+    expect(Object.keys(now.assets).sort()).toEqual(["A".repeat(16), "C".repeat(16)]);
+    expect(bucket.keys("s/" + meta.id + "/a/")).toHaveLength(2);
+    expect(bucket.keys("s/" + meta.id + "/").filter((k) => k.endsWith("page.html"))).toHaveLength(1);
+  });
+
+  test("保存と同時にオフにしても、公開は復活しない", async () => {
+    const { meta } = await create("Plan.md", { assets: [png("A".repeat(16))] });
+    const found = (await store.find(meta.id))!;
+    // 更新が meta を書く直前に、オフが入る
+    bucket.beforePut = async (key) => {
+      if (key.endsWith("meta.json")) {
+        bucket.beforePut = undefined;
+        await store.turnOff(meta.id);
+      }
+    };
+    const result = await store.update(found, next({ keep: ["A".repeat(16)], added: [png("C".repeat(16))] }));
+    expect(result.status).toBe("gone");
+    expect(await store.find(meta.id)).toBeNull();
+    expect(bucket.keys("s/")).toEqual(["s/" + meta.id + "/meta.json"]);
+    expect(bucket.dump()).not.toContain("new");
+  });
+
+  test("オフにしたあとに、古い meta で更新しても書けない", async () => {
+    const { meta } = await create();
+    const found = (await store.find(meta.id))!;
+    await store.turnOff(meta.id);
+    expect((await store.update(found, next())).status).toBe("gone");
+    expect(await store.find(meta.id)).toBeNull();
+    expect(bucket.keys("s/")).toEqual(["s/" + meta.id + "/meta.json"]);
+  });
+
+  test("別の更新に先を越されたら retry。もっと新しい内容があれば、古い内容では上書きしない", async () => {
+    const { meta } = await create();
+    const stale = (await store.find(meta.id))!;
+    expect((await store.update(stale, next({ sourceAt: 3000, html: "<p>third</p>" }))).status).toBe("updated");
+    expect((await store.update(stale, next({ sourceAt: 4000 }))).status).toBe("retry");
+    const current = (await store.find(meta.id))!;
+    expect((await store.update(current, next({ sourceAt: 2500, html: "<p>older</p>" }))).status).toBe("newer");
+    expect(await store.page((await store.find(meta.id))!.meta)).toBe("<p>third</p>");
+  });
+
+  test("失敗を残し、次の更新で消える", async () => {
+    const { meta } = await create();
+    await store.markStale(meta.id);
+    expect((await store.find(meta.id))!.meta.stale).toBe(true);
+    expect((await store.listOwner("42"))[0]!.stale).toBe(true);
+    await store.update((await store.find(meta.id))!, next());
+    expect((await store.find(meta.id))!.meta.stale).toBe(false);
+  });
+
+  test("オフのものに stale は付けない", async () => {
+    const { meta } = await create();
+    await store.turnOff(meta.id);
+    await store.markStale(meta.id);
+    expect((await store.read(meta.id))!.stored.state).toBe("off");
+  });
+
+  test("名前の変更・移動でもリンクは同じで、新しい場所から見つかる", async () => {
+    const { meta } = await create("Old/Plan.md");
+    await store.relocate((await store.find(meta.id))!, "New/Plan.md");
+    expect(await store.findByNote(REPO, "Old/Plan.md")).toBeNull();
+    expect((await store.findByNote(REPO, "New/Plan.md"))?.meta.id).toBe(meta.id);
+    expect((await store.find(meta.id))!.meta.path).toBe("New/Plan.md");
+  });
+});
+
+describe("探す・一覧", () => {
+  test("作った人ごと、リポジトリごとに分かれる。オフになったものは出ない", async () => {
+    const a = await create("A.md", { ownerId: "1" });
+    const b = await create("B.md", { ownerId: "2" });
+    await create("C.md", { ownerId: "1", repo: repoKey({ owner: "acme", repo: "other" }) });
+    expect((await store.listOwner("1")).map((m) => m.path).sort()).toEqual(["A.md", "C.md"]);
+    expect((await store.listRepo(REPO)).map((m) => m.path).sort()).toEqual(["A.md", "B.md"]);
+    await store.turnOff(a.meta.id);
+    expect((await store.listOwner("1")).map((m) => m.path)).toEqual(["C.md"]);
+    expect((await store.listRepo(REPO)).map((m) => m.path)).toEqual(["B.md"]);
+    expect(b.meta.id).toBeTruthy();
+  });
+
+  test("保存したパスが少なければ1件ずつ、多ければ一覧を1回で探す", async () => {
+    const a = await create("A.md");
+    await create("B.md");
+    bucket.lists = 0;
+    expect((await store.findByPaths(REPO, ["A.md", "Z.md"])).map((f) => f.meta.id)).toEqual([a.meta.id]);
+    expect(bucket.lists).toBe(0);
+    const many = Array.from({ length: 30 }, (_, i) => "N" + i + ".md").concat("A.md");
+    expect((await store.findByPaths(REPO, many)).map((f) => f.meta.id)).toEqual([a.meta.id]);
+    expect(bucket.lists).toBe(1);
+  });
+});
+

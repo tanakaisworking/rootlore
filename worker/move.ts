@@ -5,6 +5,7 @@
 import { isEditablePath, parseObsidianConfig } from "./file_rules";
 import { ApiError, editTree, readJsonRequest } from "./tree_edit";
 import type { Repo } from "./proxy";
+import type { ShareSync } from "./share_sync";
 
 export type MoveRequest =
   | { source: string; destination: string; baseSha: string; folder?: false }
@@ -54,16 +55,16 @@ export function moveFile(token: string, repo: Repo, branch: string, move: MoveRe
   });
 }
 
-export async function handleMove(request: Request, token: string, repo: Repo, branch: string): Promise<Response> {
+export async function handleMove(request: Request, token: string, repo: Repo, branch: string, sync?: ShareSync): Promise<Response> {
   const headers = { "Cache-Control": "no-store" };
   const read = await readJsonRequest(request);
   if (read instanceof Response) return read;
   const move = parseMoveRequest(read.body);
   if (!move) return new Response("Bad Request", { status: 400, headers });
   try {
-    return await moveFile(token, repo, branch, move)
-      ? Response.json({ moved: true }, { headers })
-      : Response.json({ error: "conflict" }, { status: 409, headers });
+    if (!(await moveFile(token, repo, branch, move))) return Response.json({ error: "conflict" }, { status: 409, headers });
+    sync?.moved(move.source, move.destination, move.folder === true);
+    return Response.json({ moved: true }, { headers });
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) return Response.json({ error: "refresh" }, { status: 401, headers });
     throw e;

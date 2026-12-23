@@ -240,7 +240,7 @@ auth.get("/callback", async (c) => {
   const desktop = desktopParts.length > 0 ? decodeDesktop(desktopParts.join(".")) : null;
   if (desktopParts.length > 0 && !desktop) return html(c, messageFor(lang(c), messages(lang(c)).loginFailed), 400);
   const tokens = await exchangeCode(config.clientId, config.clientSecret, code);
-  const user = (await (await fetch("https://api.github.com/user", { headers: githubHeaders(tokens.accessToken) })).json()) as { login?: string };
+  const user = (await (await fetch("https://api.github.com/user", { headers: githubHeaders(tokens.accessToken) })).json()) as { login?: string; id?: number };
   if (!user.login || !allowedLogin(c.env, user.login)) {
     return html(c, messageFor(lang(c), messages(lang(c)).notAllowed), 403);
   }
@@ -248,7 +248,7 @@ auth.get("/callback", async (c) => {
   if (desktop?.login && desktop.login.toLowerCase() !== user.login.toLowerCase()) {
     return html(c, messageFor(lang(c), messages(lang(c)).loginFailed), 400);
   }
-  const session: Session = { login: user.login, ...tokens };
+  const session: Session = { login: user.login, ...(typeof user.id === "number" ? { userId: String(user.id) } : {}), ...tokens };
   // ブラウザのログインで、前に別の人がログインしていたら、ここで外す。この先で失敗の画面を返しても、
   // 前の人のセッションのまま進まないように（同じ人なら、前に選んだリポジトリを続けて開くために残す）
   const pick = getCookie(c, PICK_COOKIE) === "1";

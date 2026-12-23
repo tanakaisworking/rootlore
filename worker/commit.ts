@@ -20,6 +20,7 @@ import {
 } from "./file_rules";
 import { githubHeaders } from "./github";
 import type { Repo } from "./proxy";
+import type { ShareSync } from "./share_sync";
 
 export { isConflictCopy, isSkillLinkPath, isSkillLinkTarget, isSkillPath, isWritablePath, MAX_TOTAL_BYTES } from "./file_rules";
 
@@ -400,7 +401,8 @@ async function commitWithLinks(token: string, repo: Repo, branch: string, reques
   throw new Error("GitHub: the branch kept moving");
 }
 
-export async function handleCommit(request: Request, token: string, repo: Repo, branch: string): Promise<Response> {
+/** sync は、保存のあとに公開中のノートの写しを合わせる（worker/share_sync.ts）。結果は待たず、失敗しても保存の返事は変わらない */
+export async function handleCommit(request: Request, token: string, repo: Repo, branch: string, sync?: ShareSync): Promise<Response> {
   const noStore = { "Cache-Control": "no-store" };
   if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
   // ほかのサイトのフォームからは送れないようにする（JSON の Content-Type は、フォームでは付けられない）
@@ -420,9 +422,11 @@ export async function handleCommit(request: Request, token: string, repo: Repo, 
   if (!parsed) return new Response("Bad Request", { status: 400 });
   try {
     const outcome = await commitFiles(token, repo, branch, parsed);
-    return outcome.status === "conflict"
-      ? Response.json({ conflicts: outcome.conflicts }, { status: 409, headers: noStore })
-      : Response.json({ commit: outcome.commit, files: outcome.files }, { headers: noStore });
+    if (outcome.status === "conflict") return Response.json({ conflicts: outcome.conflicts }, { status: 409, headers: noStore });
+    sync?.committed(
+      parsed.files.map((file) => ({ path: file.path, content: file.content, sha: outcome.files.find((f) => f.path === file.path)?.sha ?? "" })),
+    );
+    return Response.json({ commit: outcome.commit, files: outcome.files }, { headers: noStore });
   } catch (e) {
     if (e instanceof GitHubUnauthorized) return Response.json({ error: "refresh" }, { status: 401, headers: noStore });
     throw e;

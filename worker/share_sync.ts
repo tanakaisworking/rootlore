@@ -1,0 +1,294 @@
+// 公開の中身を作って R2 に入れる・更新する・やめる。画面の操作（worker/share_api.ts）と、保存のあとの自動更新（ShareSync）が使う。
+// 自動更新の切り替えは AUTO_PUBLISH の1か所。false にすると、保存しても公開ページは変えず「古い」印だけ付け、持ち主が更新ボタンで反映する。
+
+import { readBlobBytes, lookupBlobs, readNoteAt, type RepoAt } from "./share_github";
+import { IMAGE_TYPES, imageCandidates, imageExtension, parseNote, renderNote, ShareTooLarge } from "./share_render";
+import { newToken, repoKey, type Content, type Found, type NewAsset, type ShareMeta, type ShareStore, MAX_PATH_BYTES } from "./share_store";
+
+/** 保存したら公開ページも自動で更新するか。false なら、保存では公開ページを変えず、持ち主が更新ボタンを押したときに反映する */
+export const AUTO_PUBLISH = true;
+
+export const LIMITS = {
+  /** ノート本文（file_rules の上限と同じ） */
+  sourceBytes: 1024 * 1024,
+  /** 1ページの画像の数、1枚の大きさ、合計の大きさ */
+  images: 20,
+  imageBytes: 5 * 1024 * 1024,
+  imagesTotalBytes: 10 * 1024 * 1024,
+  /** 1人が同時に公開できるノートの数 */
+  perOwner: 50,
+};
+
+export type Actor = { token: string; repo: RepoAt };
+export type Owner = { id: string; login: string };
+
+const PLACEHOLDER = "/s/__SHARE_ID__/a/";
+
+function lang(text: string): "ja" | "en" {
+  return /[\u3040-\u30ff\u3400-\u9fff]/.test(text) ? "ja" : "en";
+}
+
+/** 画像の中身の先頭から、種類を決める（拡張子や GitHub の返事は信じない）。公開できない種類は null */
+export function sniffImage(bytes: Uint8Array): string | null {
+  const at = (offset: number, text: string) => [...text].every((ch, i) => bytes[offset + i] === ch.charCodeAt(0));
+  if (bytes[0] === 0x89 && at(1, "PNG\r\n")) return IMAGE_TYPES.png!;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return IMAGE_TYPES.jpg!;
+  if (at(0, "GIF87a") || at(0, "GIF89a")) return IMAGE_TYPES.gif!;
+  if (at(0, "RIFF") && at(8, "WEBP")) return IMAGE_TYPES.webp!;
+  if (at(4, "ftyp") && (at(8, "avif") || at(8, "avis"))) return IMAGE_TYPES.avif!;
+  return null;
+}
+
+export type Built = {
+  content: Content;
+  /** 本文の HTML。画像の場所に ID が入る */
+  html: (id: string) => string;
+  /** 更新のとき、前の画像のうち使い続けるもの（ID） */
+  keep: string[];
+  added: NewAsset[];
+};
+
+function addSkipped(skipped: Record<string, number>, reason: string): void {
+  skipped[reason] = (skipped[reason] ?? 0) + 1;
+}
+
+/**
+ * ノートの本文から、公開する内容を作る。画像は本文が参照するものだけ GitHub から取る（数・大きさに上限）。
+ * 前の公開（existing）にある同じ版の画像は取り直さない。入れられなかった画像は skipped に理由ごとの数を残す
+ */
+export async function buildShare(input: {
+  actor: Actor;
+  path: string;
+  text: string;
+  sha: string;
+  sourceAt: number;
+  existing?: ShareMeta;
+}): Promise<Built> {
+  if (new TextEncoder().encode(input.text).length > LIMITS.sourceBytes) throw new ShareTooLarge("source");
+  const stem = (input.path.split("/").pop() ?? "").replace(/\.md$/, "");
+  const prepared = parseNote(input.text, stem);
+  const skipped: Record<string, number> = {};
+
+  const refs = prepared.imageRefs.slice(0, LIMITS.images);
+  for (let i = refs.length; i < prepared.imageRefs.length; i++) addSkipped(skipped, "too_many");
+  const candidates = new Map(refs.map((ref) => [ref, imageCandidates(input.path, ref)]));
+  const blobs = await lookupBlobs(input.actor.token, input.actor.repo, [...new Set([...candidates.values()].flat())]);
+
+  const reusable = new Map<string, string>();
+  for (const [id, info] of Object.entries(input.existing?.assets ?? {})) reusable.set(info.src + "\0" + info.oid, id);
+
+  const assetByPath = new Map<string, string | null>();
+  const images = new Map<string, string>();
+  const keep: string[] = [];
+  const added: NewAsset[] = [];
+  let total = 0;
+  for (const ref of refs) {
+    const path = (candidates.get(ref) ?? []).find((p) => blobs.has(p));
+    if (!path) {
+      addSkipped(skipped, "not_found");
+      continue;
+    }
+    if (!assetByPath.has(path)) {
+      const blob = blobs.get(path)!;
+      let id: string | null = null;
+      if (blob.size > LIMITS.imageBytes) addSkipped(skipped, "too_large");
+      else if (total + blob.size > LIMITS.imagesTotalBytes) addSkipped(skipped, "too_large_total");
+      else {
+        const reused = reusable.get(path + "\0" + blob.oid);
+        if (reused) {
+          id = reused;
+          keep.push(reused);
+          total += blob.size;
+        } else {
+          const bytes = await readBlobBytes(input.actor.token, input.actor.repo, blob.oid, LIMITS.imageBytes);
+          if (bytes === null) addSkipped(skipped, "not_found");
+          else if (bytes === "too-large") addSkipped(skipped, "too_large");
+          else {
+            const type = sniffImage(bytes);
+            if (!type || !imageExtension(path)) addSkipped(skipped, "unsupported");
+            else {
+              id = newToken();
+              added.push({ id, type, bytes: bytes.length, src: path, oid: blob.oid, data: bytes });
+              total += bytes.length;
+            }
+          }
+        }
+      }
+      assetByPath.set(path, id);
+    }
+    const id = assetByPath.get(path);
+    if (id) images.set(ref, id);
+    else addSkipped(skipped, "unavailable");
+  }
+  // 同じ画像を何度も使うノートでは、数が重なって数えられる。人に見せるのは「入れられなかった画像がある」ことなので、これで足りる
+  const rendered = renderNote(prepared, images, PLACEHOLDER);
+  return {
+    content: { sha: input.sha, sourceAt: input.sourceAt, title: prepared.title, lang: lang(input.text), skipped },
+    html: (id) => rendered.replaceAll(PLACEHOLDER, "/s/" + id + "/a/"),
+    keep,
+    added,
+  };
+}
+
+/** ノートとして公開できるパスか（.md、隠しフォルダと Library/ の外、保存できる長さ） */
+export function isSharablePath(path: string): boolean {
+  return (
+    path.endsWith(".md") &&
+    !path.startsWith("Library/") &&
+    !path.split("/").some((segment) => segment === "" || segment.startsWith(".")) &&
+    new TextEncoder().encode(path).length <= MAX_PATH_BYTES
+  );
+}
+
+export type CreateResult =
+  | { status: "created" | "exists"; meta: ShareMeta }
+  | { status: "bad_path" | "not_found" | "too_large" | "limit" | "busy" };
+
+/** ノートを公開する。すでに公開中なら、そのリンクを返す */
+export async function createShare(store: ShareStore, actor: Actor, owner: Owner, path: string): Promise<CreateResult> {
+  if (!isSharablePath(path)) return { status: "bad_path" };
+  const key = repoKey(actor.repo);
+  const existing = await store.findByNote(key, path);
+  if (existing) return { status: "exists", meta: existing.meta };
+  if ((await store.listOwner(owner.id)).length >= LIMITS.perOwner) return { status: "limit" };
+  const note = await readNoteAt(actor.token, actor.repo, path);
+  if (!note) return { status: "not_found" };
+  let built: Built;
+  try {
+    built = await buildShare({ actor, path, text: note.text, sha: note.oid, sourceAt: Date.now() });
+  } catch (e) {
+    if (e instanceof ShareTooLarge) return { status: "too_large" };
+    throw e;
+  }
+  const result = await store.create({
+    ownerId: owner.id,
+    ownerLogin: owner.login,
+    repo: key,
+    path,
+    content: built.content,
+    html: built.html,
+    assets: () => built.added,
+  });
+  return result;
+}
+
+export type RefreshResult = { status: "updated" | "unchanged"; meta: ShareMeta } | { status: "gone" | "newer" | "too_large" };
+
+/** 内容を作り直して差し替える。別の更新に先を越されたら、読み直してやり直す（3回まで） */
+async function rewrite(store: ShareStore, actor: Actor, found: Found, note: { text: string; sha: string; sourceAt: number }): Promise<RefreshResult> {
+  let current: Found | null = found;
+  for (let attempt = 0; current && attempt < 3; attempt++) {
+    let built: Built;
+    try {
+      built = await buildShare({ actor, path: current.meta.path, text: note.text, sha: note.sha, sourceAt: note.sourceAt, existing: current.meta });
+    } catch (e) {
+      if (e instanceof ShareTooLarge) return { status: "too_large" };
+      throw e;
+    }
+    const result = await store.update(current, {
+      ...built.content,
+      html: built.html(current.meta.id),
+      keep: built.keep,
+      added: built.added,
+    });
+    if (result.status === "updated") return result;
+    if (result.status !== "retry") return { status: result.status };
+    current = await store.find(current.meta.id);
+  }
+  return { status: "gone" };
+}
+
+/** GitHub の今のノートで、公開ページを作り直す（画面を開いたときの照合、更新ボタン）。ノートが無ければ公開をやめる */
+export async function refreshShare(store: ShareStore, actor: Actor, found: Found): Promise<RefreshResult> {
+  const note = await readNoteAt(actor.token, actor.repo, found.meta.path);
+  if (!note) {
+    await store.turnOff(found.meta.id);
+    return { status: "gone" };
+  }
+  if (note.oid === found.meta.sha && !found.meta.stale) return { status: "unchanged", meta: found.meta };
+  return rewrite(store, actor, found, { text: note.text, sha: note.oid, sourceAt: Date.now() });
+}
+
+export type SavedNote = { path: string; /** 保存した本文（UTF-8 を base64 にしたもの） */ content: string; sha: string };
+
+export type ShareSync = {
+  committed(files: SavedNote[]): void;
+  moved(source: string, destination: string, folder: boolean): void;
+  deleted(path: string): void;
+};
+
+/**
+ * 保存・移動・削除のあと、公開中のノートの写しを合わせる。結果は待たない（defer に渡す）。
+ * 失敗してもノートの保存は成功のままで、公開ページに「古い」印を残して次の機会にやり直す。
+ * report には、種類だけを渡す（リンクの ID やノート名は送らない）
+ */
+export function createShareSync(opts: {
+  store: ShareStore;
+  actor: Actor;
+  defer: (job: Promise<unknown>) => void;
+  report: (kind: "update" | "move" | "delete", error: unknown) => void;
+}): ShareSync {
+  const { store, actor } = opts;
+  const key = repoKey(actor.repo);
+  // 保存の返事に影響しないよう、ここで起きたことは何も外に出さない
+  const run = (kind: "update" | "move" | "delete", job: () => Promise<void>) => {
+    try {
+      opts.defer(job().catch((e) => opts.report(kind, e)));
+    } catch (e) {
+      opts.report(kind, e);
+    }
+  };
+
+  return {
+    committed(files) {
+      const notes = files.filter((f) => isSharablePath(f.path));
+      if (notes.length === 0) return;
+      const sourceAt = Date.now();
+      run("update", async () => {
+        const shared = await store.findByPaths(key, notes.map((n) => n.path));
+        for (const found of shared) {
+          const note = notes.find((n) => n.path === found.meta.path)!;
+          try {
+            if (!AUTO_PUBLISH) {
+              await store.markStale(found.meta.id);
+              continue;
+            }
+            const bytes = Uint8Array.from(atob(note.content), (c) => c.charCodeAt(0));
+            const result = await rewrite(store, actor, found, { text: new TextDecoder().decode(bytes), sha: note.sha, sourceAt });
+            if (result.status === "too_large") await store.markStale(found.meta.id);
+          } catch (e) {
+            await store.markStale(found.meta.id).catch(() => {});
+            opts.report("update", e);
+          }
+        }
+      });
+    },
+
+    moved(source, destination, folder) {
+      run("move", async () => {
+        if (!folder) {
+          const found = await store.findByNote(key, source);
+          if (found && !(await store.relocate(found, destination))) {
+            const again = await store.findByNote(key, source);
+            if (again) await store.relocate(again, destination);
+          }
+          return;
+        }
+        // フォルダごとの移動。中の公開中のノートの場所を付け替える
+        for (const meta of await store.listRepo(key)) {
+          if (!meta.path.startsWith(source + "/")) continue;
+          const found = await store.find(meta.id);
+          if (found) await store.relocate(found, destination + meta.path.slice(source.length));
+        }
+      });
+    },
+
+    deleted(path) {
+      run("delete", async () => {
+        const found = await store.findByNote(key, path);
+        if (found) await store.turnOff(found.meta.id);
+      });
+    },
+  };
+}
+

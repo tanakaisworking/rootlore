@@ -4,6 +4,7 @@
 import { isEditablePath, parseObsidianConfig } from "./file_rules";
 import { ApiError, editTree, readJsonRequest } from "./tree_edit";
 import type { Repo } from "./proxy";
+import type { ShareSync } from "./share_sync";
 
 export type DeleteRequest = { path: string; baseSha: string };
 
@@ -27,16 +28,16 @@ export function deleteFile(token: string, repo: Repo, branch: string, request: D
   });
 }
 
-export async function handleDelete(request: Request, token: string, repo: Repo, branch: string): Promise<Response> {
+export async function handleDelete(request: Request, token: string, repo: Repo, branch: string, sync?: ShareSync): Promise<Response> {
   const headers = { "Cache-Control": "no-store" };
   const read = await readJsonRequest(request);
   if (read instanceof Response) return read;
   const target = parseDeleteRequest(read.body);
   if (!target) return new Response("Bad Request", { status: 400, headers });
   try {
-    return await deleteFile(token, repo, branch, target)
-      ? Response.json({ deleted: true }, { headers })
-      : Response.json({ error: "conflict" }, { status: 409, headers });
+    if (!(await deleteFile(token, repo, branch, target))) return Response.json({ error: "conflict" }, { status: 409, headers });
+    sync?.deleted(target.path);
+    return Response.json({ deleted: true }, { headers });
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) return Response.json({ error: "refresh" }, { status: 401, headers });
     throw e;

@@ -6,9 +6,10 @@
 // 消す・名前を変えるコマンドは置かない（AI の取り違えで戻しにくい）。
 
 import { z } from "zod";
-import { NothingSaved } from "./commit";
+import { base64Of, NothingSaved } from "./commit";
 import { READ_SCOPE, WRITE_SCOPE } from "./mcp_auth";
 import { noteWebUrl } from "./note_link";
+import type { ShareSync } from "./share_sync";
 import { GitHubUnauthorized, listNotes, NotesError, readNote, searchNotes, WriteUnknown, writeNote, type NotesRepo } from "./notes";
 
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -19,6 +20,8 @@ export type CommandContext = {
   report: (e: unknown) => void;
   /** Web 版の URL の基準（Env の WEB_URL）。無ければ本番 */
   webUrl?: string;
+  /** 書いたノートが公開中なら、公開ページも合わせる（worker/share_sync.ts）。公開機能が無効なら無い */
+  shareSync?: ShareSync;
 };
 
 /** 返すノートに、Web 版で開く URL（web）を添える。リンクにできない名前には付けない */
@@ -86,7 +89,11 @@ const commands: Record<string, Command> = {
         .describe("The sha from read. Leave out to create a new note."),
     }),
     example: { path: "Inbox/idea.md", text: "# Idea\n\nWrite things down.", sha: "<sha from read>" },
-    run: async (ctx, params) => withWeb(ctx, await writeNote(ctx.token, ctx.repo, params)),
+    run: async (ctx, params) => {
+      const written = await writeNote(ctx.token, ctx.repo, params);
+      ctx.shareSync?.committed([{ path: written.path, content: base64Of(params.text), sha: written.sha }]);
+      return withWeb(ctx, written);
+    },
   },
 };
 
