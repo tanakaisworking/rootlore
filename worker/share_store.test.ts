@@ -118,6 +118,26 @@ describe("公開する", () => {
     expect((await bucket.head(bucket.keys("x/")[0]!)).customMetadata.id).toBe("z".repeat(22));
   });
 
+  test("一覧の掃除が遅れて届いても、そのあいだに同じ場所で始まった新しい公開の索引を消さない", async () => {
+    const old = await create("Plan.md");
+    await bucket.put("s/" + old.meta.id + "/meta.json", JSON.stringify({ v: 1, id: old.meta.id, state: "off", ownerId: "42", offAt: new Date().toISOString() }));
+    let fresh: Awaited<ReturnType<typeof create>> | undefined;
+    for (const op of ["put", "delete"] as const) {
+      const real = (bucket[op] as (...args: any[]) => Promise<any>).bind(bucket);
+      (bucket as any)[op] = async (key: any, ...rest: any[]) => {
+        // 掃除が索引に手を付ける直前に、新しい公開が始まって終わる
+        if (typeof key === "string" && key.startsWith("x/") && !fresh && (op === "delete" || rest[0].length === 0)) {
+          fresh = {} as never;
+          fresh = await create("Plan.md");
+        }
+        return real(key, ...rest);
+      };
+    }
+    await store.listRepo(REPO);
+    expect(fresh?.status).toBe("created");
+    expect((await store.findByNote(REPO, "Plan.md"))?.meta.id).toBe(fresh!.meta.id);
+  });
+
   test("放棄された claim（meta が無く、十分古い）は、一覧を引くときに、残った本文・画像と一緒に片付く", async () => {
     const realDelete = bucket.delete.bind(bucket);
     // 落ちたあとは、後片付けの書き込みも届かない
@@ -141,7 +161,7 @@ describe("公開する", () => {
     } finally {
       vi.useRealTimers();
     }
-    expect(bucket.keys("x/")).toEqual([]);
+    expect(bucket.noteIndexes()).toEqual([]);
     expect(bucket.keys("s/")).toEqual([]);
   });
 
@@ -508,7 +528,7 @@ describe("後始末の失敗", () => {
     expect(await store.listRepo(REPO)).toEqual([]);
     expect(pages()).toEqual([]);
     expect(bucket.keys("u/")).toEqual([]);
-    expect(bucket.keys("x/")).toEqual([]);
+    expect(bucket.noteIndexes()).toEqual([]);
   });
 
   test("オフに負けた更新の後始末が1回失敗しても、写しは残らない", async () => {

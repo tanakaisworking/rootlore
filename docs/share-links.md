@@ -41,7 +41,7 @@ Every change to `meta.json` is a conditional write (If-Match on the etag it read
 
 Turning a note on first claims the note's index entry (`x/…`, only if it does not exist yet) with a body that holds the new id, so two people turning on the same note at once end up with one link. The new share becomes visible only if the claim is still the one it made when it writes the index (a conditional write on the claim's etag). A claim that has no `meta.json` and is older than two minutes counts as abandoned and is taken over or cleaned up.
 
-An index entry in `x/…` is never deleted by turning off or moving. It is emptied with a conditional write that applies only while it still holds the id of that share. R2 cannot delete conditionally, and a delete whose answer is slow could land after someone has shared a new note at the same place and remove the entry of the new share.
+An index entry in `x/…` is never deleted, whether a share is turned off, a note moves, or a list cleans up after a turn-off that stopped halfway. It is emptied with a conditional write that applies only while it still holds the id of that share. R2 cannot delete conditionally, and a delete whose answer is slow could land after someone has shared a new note at the same place and remove the entry of the new share.
 
 ## Who can do what
 

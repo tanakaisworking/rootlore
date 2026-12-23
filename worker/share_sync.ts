@@ -361,7 +361,8 @@ export function createShareSync(opts: {
   };
 
   // その場所にファイルが無いと分かった時刻。これより前に作られた公開は前のノートのもので、あとに作られた公開は、保存や移動のあとで
-  // 共有を押された新しいもの。返事のあとに動く処理は、この時刻で見分けて、新しい公開を止めない
+  // 共有を押された新しいもの。返事のあとに動く処理は、この時刻で見分けて、新しい公開を止めない。
+  // 新しい公開は、GitHub への送信が済んでからでないと作れないので、時刻は重ならない。同じ時刻なら、漏れないように前のものとして扱う
   const emptyAt = new Map<string, number>();
   const madeBefore = (meta: ShareMeta, time: number) => Date.parse(meta.createdAt) <= time;
 

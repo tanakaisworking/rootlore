@@ -314,7 +314,7 @@ export class ShareStore {
         // 作っている最中の索引（meta がまだ無く、claim が新しい）は消さない。古くなった claim は放棄されたものとして消す
         if (!stored && freshClaim(info.claimedAt)) return null;
         // オフになったあとで索引だけ残ったもの、または放棄された claim。読むついでに消す。一覧を取ってからの間に、同じキーが
-        // 別の ID に取り直されていたら消さない（R2 の削除は条件付きにできないので、消す直前に確かめる）
+        // 別の ID に取り直されていたら消さない
         const key = await keyOf(info);
         const current = await this.bucket.head(key).catch(() => null);
         if (current?.customMetadata?.id !== info.id || current.customMetadata.claimedAt !== info.claimedAt) return null;
@@ -331,7 +331,10 @@ export class ShareStore {
             return null;
           }
         }
-        await this.bucket.delete(key).catch(() => {});
+        // ノートの索引は、確かめたときのままなら空にする（releaseIndex と同じ理由で、削除しない）。持ち主の索引は、キーに ID が入っていて
+        // 取り直されないので、消してよい
+        if (key.startsWith("x/")) await this.bucket.put(key, new Uint8Array(0), { onlyIf: { etagMatches: current.etag } }).catch(() => {});
+        else await this.bucket.delete(key).catch(() => {});
         return null;
       }),
     );
