@@ -9,8 +9,11 @@ import { newToken, repoKey, type Content, type Found, type NewAsset, type ShareM
 export const AUTO_PUBLISH = true;
 
 export const LIMITS = {
-  /** ノート本文（file_rules の上限と同じ） */
-  sourceBytes: 1024 * 1024,
+  /**
+   * ノート本文。Markdown を HTML にする処理は、本文の大きさに（表や箇条書きが多いと、それ以上に）時間がかかる。
+   * 手元の計測（Node）で、表のある 300KB が約1.5秒、500KB が約4秒の CPU 時間。256KB で止めて、1回の処理を数秒以内に収める
+   */
+  sourceBytes: 256 * 1024,
   /** 1ページの画像の数、1枚の大きさ、合計の大きさ */
   images: 20,
   imageBytes: 5 * 1024 * 1024,
@@ -227,6 +230,8 @@ export function createShareSync(opts: {
   actor: Actor;
   defer: (job: Promise<unknown>) => void;
   report: (kind: "update" | "move" | "delete", error: unknown) => void;
+  /** 保存で公開ページも自動で更新するか。既定は AUTO_PUBLISH（テストで切り替える） */
+  auto?: boolean;
 }): ShareSync {
   const { store, actor } = opts;
   const key = repoKey(actor.repo);
@@ -249,7 +254,7 @@ export function createShareSync(opts: {
         for (const found of shared) {
           const note = notes.find((n) => n.path === found.meta.path)!;
           try {
-            if (!AUTO_PUBLISH) {
+            if (!(opts.auto ?? AUTO_PUBLISH)) {
               await store.markStale(found.meta.id);
               continue;
             }

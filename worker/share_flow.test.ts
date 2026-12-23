@@ -289,7 +289,7 @@ test("見つからない・公開できないパス・大きすぎるノート�
   expect((await enable("Docs/chart.png")).status).toBe(400);
   expect((await enable(".hidden/a.md")).status).toBe(400);
   expect((await enable("Library/a.md")).status).toBe(400);
-  gh.setNote("Big.md", "x".repeat(1024 * 1024 + 1));
+  gh.setNote("Big.md", "x".repeat(256 * 1024 + 1));
   expect((await enable("Big.md")).status).toBe(413);
   expect(bucket.keys("s/")).toEqual([]);
 });

@@ -1,0 +1,148 @@
+// 保存・移動・削除のあとの公開ページの追従（ShareSync）。GitHub は偽物（画像の確認だけ答える）、R2 はメモリ
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { FakeBucket } from "./share_fake_bucket";
+import { createShareSync, type SavedNote } from "./share_sync";
+import { repoKey, ShareStore } from "./share_store";
+
+const repo = { owner: "Acme", repo: "Docs", branch: "main" };
+const KEY = repoKey(repo);
+const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+const saved = (path: string, text: string): SavedNote => ({ path, content: b64(text), sha: "e".repeat(40) });
+
+let bucket: FakeBucket;
+let store: ShareStore;
+let jobs: Promise<unknown>[];
+let reports: { kind: string; error: unknown }[];
+
+beforeEach(() => {
+  bucket = new FakeBucket();
+  store = new ShareStore(bucket);
+  jobs = [];
+  reports = [];
+  // 画像の確認（GraphQL）には「何も無い」と答える
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: { repository: {} } })));
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const sync = (extra: { auto?: boolean } = {}) =>
+  createShareSync({ store, actor: { token: "t", repo }, defer: (job) => void jobs.push(job), report: (kind, error) => reports.push({ kind, error }), ...extra });
+const settle = async () => {
+  await Promise.all(jobs.splice(0));
+};
+async function share(path: string, text = "# Old\n\nold body") {
+  const result = await store.create({
+    ownerId: "1",
+    ownerLogin: "alice",
+    repo: KEY,
+    path,
+    content: { sha: "a".repeat(40), sourceAt: 1000, title: "Old", lang: "en", skipped: {} },
+    html: () => "<p>old body</p>",
+    assets: () => [],
+  });
+  if (result.status === "busy") throw new Error("busy");
+  void text;
+  return result.meta;
+}
+
+test("保存すると、公開中のノートだけ公開ページが新しくなる（日本語も崩れない）", async () => {
+  const meta = await share("Docs/Plan.md");
+  await share("Docs/Other.md");
+  const writes = bucket.puts.length;
+  sync().committed([saved("Docs/Plan.md", "# 計画\n\n新しい本文です。"), saved("Docs/Unshared.md", "# x")]);
+  await settle();
+  const found = (await store.find(meta.id))!;
+  expect(await store.page(found.meta)).toContain("新しい本文です。");
+  expect(found.meta.title).toBe("計画");
+  expect(found.meta.lang).toBe("ja");
+  expect(found.meta.sha).toBe("e".repeat(40));
+  // 共有していないノートでは、何も書かない
+  expect(bucket.puts.length).toBeGreaterThan(writes);
+  expect(bucket.dump()).not.toContain("Unshared");
+  expect(reports).toEqual([]);
+});
+
+test(".md 以外・公開できないパスの保存は、R2 を読みも書きもしない", async () => {
+  await share("Docs/Plan.md");
+  bucket.puts = [];
+  bucket.lists = 0;
+  const get = vi.spyOn(bucket, "head");
+  sync().committed([saved("Docs/pic.png", "x"), saved(".obsidian/app.json", "{}"), saved("Library/a.md", "x")]);
+  await settle();
+  expect(bucket.puts).toEqual([]);
+  expect(get).not.toHaveBeenCalled();
+});
+
+test("更新に失敗しても例外は外に出ず、公開ページに古い印が付き、種類だけが報告される。次の保存で直る", async () => {
+  const meta = await share("Docs/Plan.md");
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("down", { status: 502 })));
+  sync().committed([saved("Docs/Plan.md", "# T\n\n![a](a.png)")]);
+  await settle();
+  expect((await store.find(meta.id))!.meta.stale).toBe(true);
+  expect(await store.page((await store.find(meta.id))!.meta)).toBe("<p>old body</p>");
+  expect(reports.map((r) => r.kind)).toEqual(["update"]);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: { repository: {} } })));
+  sync().committed([saved("Docs/Plan.md", "# T2\n\nfixed")]);
+  await settle();
+  const after = (await store.find(meta.id))!.meta;
+  expect(after.stale).toBe(false);
+  expect(await store.page(after)).toContain("fixed");
+});
+
+test("R2 が落ちていても、保存の側に例外を返さない", async () => {
+  await share("Docs/Plan.md");
+  bucket.head = async () => {
+    throw new Error("r2 down");
+  };
+  expect(() => sync().committed([saved("Docs/Plan.md", "# x")])).not.toThrow();
+  await settle();
+  expect(reports.map((r) => r.kind)).toEqual(["update"]);
+});
+
+test("手動の設定（auto: false）では、保存しても公開ページは変えず、古い印だけ付ける", async () => {
+  const meta = await share("Docs/Plan.md");
+  sync({ auto: false }).committed([saved("Docs/Plan.md", "# New\n\nnew body")]);
+  await settle();
+  const found = (await store.find(meta.id))!;
+  expect(found.meta.stale).toBe(true);
+  expect(await store.page(found.meta)).toBe("<p>old body</p>");
+});
+
+test("名前の変更・移動ではリンクが同じ。フォルダごとの移動も追従する", async () => {
+  const a = await share("Old/A.md");
+  const b = await share("Old/Sub/B.md");
+  const c = await share("Keep/C.md");
+  sync().moved("Old/A.md", "New/A2.md", false);
+  await settle();
+  expect((await store.findByNote(KEY, "New/A2.md"))?.meta.id).toBe(a.id);
+  expect(await store.findByNote(KEY, "Old/A.md")).toBeNull();
+  sync().moved("Old", "Moved", true);
+  await settle();
+  expect((await store.findByNote(KEY, "Moved/Sub/B.md"))?.meta.id).toBe(b.id);
+  expect((await store.findByNote(KEY, "Keep/C.md"))?.meta.id).toBe(c.id);
+  expect(reports).toEqual([]);
+});
+
+test("消したノートは、公開をやめる。本文は残らない", async () => {
+  const meta = await share("Docs/Plan.md");
+  sync().deleted("Docs/Plan.md");
+  await settle();
+  expect(await store.find(meta.id)).toBeNull();
+  expect(bucket.dump()).not.toContain("old body");
+  // 公開していないノートを消しても何も起きない
+  sync().deleted("Docs/Nothing.md");
+  await settle();
+  expect(reports).toEqual([]);
+});
+
+test("別のリポジトリの同じ名前のノートには触れない", async () => {
+  const other = await store.create({
+    ownerId: "1", ownerLogin: "alice", repo: repoKey({ owner: "acme", repo: "other" }), path: "Docs/Plan.md",
+    content: { sha: "a".repeat(40), sourceAt: 1000, title: "Other", lang: "en", skipped: {} }, html: () => "<p>other repo</p>", assets: () => [],
+  });
+  if (other.status === "busy") throw new Error("busy");
+  sync().committed([saved("Docs/Plan.md", "# Mine")]);
+  sync().deleted("Docs/Plan.md");
+  await settle();
+  expect(await store.page((await store.find(other.meta.id))!.meta)).toBe("<p>other repo</p>");
+});
+

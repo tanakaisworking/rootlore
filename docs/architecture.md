@@ -53,7 +53,7 @@ Measurement (2026-11-02, a vault of about 3,300 notes): one GraphQL query fetche
 - If a file exceeds 512 KB and GraphQL truncates it (`isTruncated`), fetch it over REST.
 - Indexing and tags depend on the standard `Library/Std` plug-ins. Bundle them with the client and serve them from the same read-only location as the UI.
 
-All note bodies live in the browser because backlinks, the graph, tags, and full-text search need them. Obsidian similarly reads every file at startup to build its `metadataCache`. Bodies stay in the browser and never persist on the Cloudflare side.
+All note bodies live in the browser because backlinks, the graph, tags, and full-text search need them. Obsidian similarly reads every file at startup to build its `metadataCache`. Bodies stay in the browser and never persist on the Cloudflare side, with one exception: a note the owner shares with a link keeps a copy in R2 for as long as it is shared (see [share-links.md](share-links.md)).
 
 ### Writing
 
@@ -140,6 +140,7 @@ Added on 2026-12-08 so AI tools on other computers and in the cloud can read not
   - Do not load `space-style` or `.plug.js` from notes (`disableSpaceStyle` and `disablePlugs` in `/.config`). `space-style` is injected through `innerHTML`, so `</style>` could inject JavaScript.
   - CSP (written to `dist/_headers` by `scripts/build.mjs`) restricts network and asset loading to our own origin. GitHub traffic goes through the Worker at `/api/gh`. External images in notes are blocked because their URLs could carry data out.
   - CSP cannot stop navigation-based exfiltration (`location` changes). Reaching that point requires bypassing the Lua restrictions above.
+- Notes shared with a link are the one place where the Worker keeps note text. Shared pages are served from `/s/<id>` under a CSP `sandbox` (no `allow-same-origin`) with `default-src 'none'`, read no cookies, and live outside `/v/`, so page content cannot reach the signed-in session. See [share-links.md](share-links.md).
 - Keep visual preferences (theme, presets) outside the vault. They will be stored in the browser or as a user profile in D1, keyed to the GitHub account, and applied at startup. Themes may touch only CSS variables (`styles/theme.scss`, `colors.scss`).
 - Keep URL escape hatches such as `?disableSpaceStyle=1` for broken layouts.
 

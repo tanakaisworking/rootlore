@@ -23,7 +23,7 @@ export const IMAGE_TYPES: Record<string, string> = {
 };
 
 /** 整形後の HTML の大きさの上限（バイト） */
-export const MAX_HTML_BYTES = 3 * 1024 * 1024;
+export const MAX_HTML_BYTES = 1024 * 1024;
 
 /** 公開できる大きさを超えた。what は html（整形後の本文）か source（元のノート） */
 export class ShareTooLarge extends Error {

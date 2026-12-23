@@ -44,6 +44,19 @@ When an app connects, Rootlore first asks whether to allow it. The app can read 
 
 The Mac app also has a built-in MCP server for AI apps on the same computer. It runs only while the app is open, reads only, and still has the three earlier tools (`search_notes`, `read_note`, `list_notes`). Settings shows where its connection file is. Use `https://rootlore.app/mcp` from other computers, from AI services in the cloud, and whenever the app should write notes.
 
+## Share a note with a link
+
+Open a note on the web and choose **Share with a link** (the link icon in the top bar, or under the ⋯ menu on a phone). Turn it on to get a `https://rootlore.app/s/…` link. Anyone with the link can read the note in a browser with no GitHub or Rootlore account. Turn it off and the link stops working.
+
+- Only that note is shared: its text and the images it shows. Frontmatter, comments, other notes, and links to other notes are left out (a link to another note shows as plain text).
+- The link is a random string with no note name, repository name, or your name in it. Shared pages ask search engines not to index them, and links followed from a shared page do not send the page's address.
+- Saving a shared note updates the shared page. If an update fails, the page is marked out of date in Rootlore and you can update it there. Changes made outside Rootlore appear after you next open Rootlore in a browser.
+- You need write access to the repository. You can share up to 50 notes, with text up to 256 KB and up to 20 images per page (PNG, JPEG, GIF, WebP, or AVIF; 5 MB each, 10 MB in all).
+- **Account → Shared notes** lists what you share. You can copy a link, open the page, or stop sharing there. Turning sharing back on makes a new link, so an old link stays dead.
+- The Mac app does not have this yet. The CLI and MCP cannot turn sharing on or off.
+
+How it works and how to turn it on: [docs/share-links.md](docs/share-links.md).
+
 ## Why Rootlore
 
 **Zero sync.** Obsidian Sync is a paid service that copies your vault between devices. Git plugins ask you to commit, pull, and resolve conflicts yourself. Rootlore skips the copying: every device opens the same repository, so there is no sync service to pay for, no conflicted copies, and no vault to keep in step.
@@ -179,17 +192,17 @@ The log records only counts and kinds of events, never file names or note text.
 
 ## Data and permissions
 
-- Rootlore does not store note bodies on its servers. Notes travel only between GitHub and your browser.
+- Rootlore does not store note bodies on its servers, with one exception: a note you share with a link (see [Share a note with a link](#share-a-note-with-a-link)). While a note is shared, Rootlore keeps a copy of that note and the images it shows, and deletes the copy when you turn sharing off. Every other note travels only between GitHub and your browser.
 - Rootlore keeps only what it needs for sign-in, and the name of the repository you chose, inside your encrypted session cookie. There is no note database.
 - When you connect an AI app over MCP, Rootlore's server keeps that connection so the app can keep working: your GitHub login name and an encrypted copy of your sign-in and repository choice. Tokens are stored only as hashes. Note bodies pass between GitHub and the app and are not stored.
-- On the web version, the operator can technically access the repository you connect. We minimize permissions and do not store notes server-side. If you prefer that no server is involved, use the Mac app with your own token.
+- On the web version, the operator can technically access the repository you connect. We minimize permissions and store only the notes you choose to share. If you prefer that no server is involved, use the Mac app with your own token.
 - You can revoke access from GitHub at any time.
 - The app sends error reports (the error type, the stack trace, and browser error messages) to help fix problems. Note contents, file names, and page locations are removed before they leave Rootlore's server. Turn it off in Settings → Error reports. Self-hosted instances send nothing unless they set their own Sentry DSN.
 
 ## How it works
 
 - The interface and editor are built on a fork of SilverBullet (MIT).
-- The server runs on Cloudflare Workers. Its only jobs are GitHub sign-in and relaying GitHub API requests.
+- The server runs on Cloudflare Workers. Its jobs are GitHub sign-in, relaying GitHub API requests, and serving the notes you share with a link.
 - Notes are read and written through a GitHub App. The browser keeps note bodies in IndexedDB for search and the knowledge map.
 - Rootlore talks to GitHub only when you open it, refresh, or save. If you prefer a plain folder for Obsidian, the CLI can keep one in step with GitHub in the background (`rootlore sync init`, then `rootlore sync install`); it is off unless you set it up.
 
