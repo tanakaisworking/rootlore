@@ -214,6 +214,23 @@ describe("解析の前の上限", () => {
     expect(() => parseNote("<div>\n" + lines(300) + "\n</div>", "t")).not.toThrow();
   });
 
+  test("引用の中で開いた HTML ブロックは、引用が終わると終わる（そのあとの段落は普通に数える）", () => {
+    const paragraph = Array.from({ length: 300 }, () => "text *with* **marks** [a](b) _x_").join("\n");
+    for (const open of ["> <!--", "> <?", "> <script>", "> <div>"]) {
+      expect(() => parseNote(open + "\n" + paragraph, "t")).toThrow(ShareTooLarge);
+    }
+    // 引用の外で開いた HTML ブロックも、引用の行が来ると終わる
+    expect(() => parseNote("<!--\n> x\n" + paragraph, "t")).toThrow(ShareTooLarge);
+  });
+
+  test("見出しやフェンスのあとの1行だけのタグは、HTML ブロックとして読む（段落ではない）", () => {
+    const paragraph = Array.from({ length: 300 }, () => "text *with* **marks** [a](b) _x_").join("\n");
+    expect(() => parseNote("# T\n<br>\n" + paragraph, "t")).not.toThrow();
+    expect(() => parseNote("```\nx\n```\n<my-el>\n" + paragraph, "t")).not.toThrow();
+    // 段落の途中の1行だけのタグは、HTML ブロックではない
+    expect(() => parseNote("text\n<br>\n" + paragraph, "t")).toThrow(ShareTooLarge);
+  });
+
   test("閉じていない引用の中のフェンスは、引用が終わると終わる", () => {
     expect(() => parseNote("> ```\n> x\n\n" + lines(300), "t")).toThrow(ShareTooLarge);
   });

@@ -362,8 +362,8 @@ function htmlBlockStart(rest: string, afterBlank: boolean): RegExp | "blank" | n
 export function checkShape(text: string): void {
   let marks = 0;
   let fence: { char: string; size: number; quoted: boolean } | null = null;
-  /** 開いている HTML ブロックの終わり（空行で終わるときは "blank"） */
-  let html: RegExp | "blank" | null = null;
+  /** 開いている HTML ブロックの終わり（空行で終わるときは "blank"）と、引用の中で開いたか */
+  let html: { end: RegExp | "blank"; quoted: boolean } | null = null;
   let afterBlank = true;
   for (const line of text.split("\n")) {
     const head = /^[ \t>]*/.exec(line)![0];
@@ -382,9 +382,10 @@ export function checkShape(text: string): void {
     const rest = line.slice(head.length);
     const quoted = depth > 0;
     const blank = rest.trim() === "";
-    // 引用の中で開いたフェンス・HTML ブロックは、引用が終わると終わる
-    if (!quoted && fence?.quoted) {
-      fence = null;
+    // 引用の中で開いたフェンス・HTML ブロックは、引用が終わると終わる（引用の外で開いたものは、引用の行が来ると終わる）
+    if ((!quoted && fence?.quoted) || (!quoted && html?.quoted) || (quoted && html && !html.quoted)) {
+      if (!quoted && fence?.quoted) fence = null;
+      if (html && html.quoted !== quoted) html = null;
       marks = 0;
     }
     const fenceable = after <= (quoted ? 4 : 3);
@@ -395,12 +396,13 @@ export function checkShape(text: string): void {
       if (fenceable && close && close[1]![0] === fence.char && close[1]!.length >= fence.size) {
         fence = null;
         marks = 0;
-        afterBlank = false;
+        // フェンスのあとは、新しい段落が始まる
+        afterBlank = true;
         continue;
       }
     } else if (html) {
       lenient = true;
-      if (html === "blank" ? blank : html.test(rest)) {
+      if (html.end === "blank" ? blank : html.end.test(rest)) {
         html = null;
         marks = 0;
       }
@@ -417,7 +419,7 @@ export function checkShape(text: string): void {
       if (start) {
         // 終わりが同じ行にあれば、その行だけで終わる
         const endsHere = start !== "blank" && start.test(rest.slice(1));
-        if (!endsHere) html = start;
+        if (!endsHere) html = { end: start, quoted };
         lenient = true;
         marks = 0;
       }
@@ -429,7 +431,8 @@ export function checkShape(text: string): void {
       afterBlank = true;
       continue;
     }
-    afterBlank = false;
+    // 見出しと区切り線のあとは、新しい段落が始まる
+    afterBlank = /^#{1,6}([ \t]|$)|^([-*_])([ \t]*\2){2,}[ \t]*$/.test(rest);
     if (!lenient && /^([-*+]|\d{1,9}[.)])[ \t]|^#{1,6}[ \t]|^\|/.test(rest)) marks = 0;
     const limit = lenient ? SHAPE.lenientMarks : SHAPE.marks;
     for (let i = head.length; i < line.length; i++) {
