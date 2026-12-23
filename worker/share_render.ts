@@ -299,8 +299,8 @@ export const SHAPE = {
   nodes: 15000,
 };
 
-/** 解析が遅くなる記号。* _ ~ = [ ] ( ) ! バッククォート < */
-const SLOW_MARKS = new Set([42, 95, 126, 61, 91, 93, 40, 41, 33, 96, 60]);
+/** 解析が遅くなる記号。* _ ~ = [ ] ( ) ! バッククォート < & バックスラッシュ（& は文字参照、バックスラッシュは打ち消しで、どちらも解析器が先読みして、空の並びの形で遅くなった） */
+const SLOW_MARKS = new Set([42, 95, 126, 61, 91, 93, 40, 41, 33, 96, 60, 38, 92]);
 const PIPE = 124;
 
 export function checkShape(text: string): void {

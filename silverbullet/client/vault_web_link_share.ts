@@ -108,8 +108,8 @@ export function blockedMessage(blocked: SharedBlocked): string {
     );
   }
   return t(
-    "ノートが大きすぎるか、行・記号・入れ子・字下げが多すぎます（256 KB、2,500 行まで）。長い段落や一覧は空行で区切るか、ノートを分けてください。",
-    "This note is too large, or has too many lines, symbols, nested items, or too much indentation (up to 256 KB and 2,500 lines). Break long runs of text with blank lines, or split the note.",
+    "ノートが大きすぎるか、行・記号・入れ子・字下げが多すぎます（128 KB、2,500 行まで）。長い段落や一覧は空行で区切るか、ノートを分けてください。",
+    "This note is too large, or has too many lines, symbols, nested items, or too much indentation (up to 128 KB and 2,500 lines). Break long runs of text with blank lines, or split the note.",
   );
 }
 
@@ -126,8 +126,8 @@ export function errorMessage(code: ShareErrorCode, line?: number): string {
       return t("このリポジトリに書き込める人だけが共有できます。", "Only people who can write to this repository can share its notes.");
     case "too_large":
       return t(
-        "ノートが大きすぎるか、行・記号・入れ子・字下げが多すぎて共有できません（256 KB、2,500 行まで）。長い段落や一覧は空行で区切るか、ノートを分けてください。",
-        "This note is too large, or has too many lines, symbols, nested items, or too much indentation, to share (up to 256 KB and 2,500 lines). Break long runs of text with blank lines, or split the note.",
+        "ノートが大きすぎるか、行・記号・入れ子・字下げが多すぎて共有できません（128 KB、2,500 行まで）。長い段落や一覧は空行で区切るか、ノートを分けてください。",
+        "This note is too large, or has too many lines, symbols, nested items, or too much indentation, to share (up to 128 KB and 2,500 lines). Break long runs of text with blank lines, or split the note.",
       );
     case "limit":
       return t("共有できるノートは50件までです。使っていないリンクをオフにしてください。", "You can share up to 50 notes. Turn off links you no longer need.");
