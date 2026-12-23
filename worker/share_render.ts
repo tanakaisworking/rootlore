@@ -287,8 +287,8 @@ export const SHAPE = {
   chunkMarks: 5000,
   /** 塊ごとの記号の数の2乗の合計 */
   work: 25_000_000,
-  /** 塊ごとの、"<" の数 × 塊の文字数。閉じない "<?" や "<!A" は、"<" の1つごとに塊の終わりまで読み進むので、この積に比例して遅くなる */
-  chunkLt: 10_000_000,
+  /** 塊ごとの、"<" の数 × 塊の文字数を、ノート全体で足した値。閉じない "<?" や "<!A" は、"<" の1つごとに塊の終わりまで読み進むので、この積に比例して遅くなる */
+  ltWork: 10_000_000,
   /** 空でない行の数 */
   lines: 2500,
   /** 記号、表の区切り、入れ物の印の合計 */
@@ -306,10 +306,12 @@ export function checkShape(text: string): void {
   let nodes = 0;
   let lt = 0;
   let chars = 0;
+  let ltWork = 0;
   const closeChunk = () => {
     work += marks * marks;
+    ltWork += lt * chars;
     marks = 0;
-    if (work > SHAPE.work || lt * chars > SHAPE.chunkLt) throw new ShareTooLarge("source");
+    if (work > SHAPE.work || ltWork > SHAPE.ltWork) throw new ShareTooLarge("source");
     lt = 0;
     chars = 0;
   };
@@ -364,14 +366,21 @@ export function checkShape(text: string): void {
  *     判断のあとの文字には印が1つも残っていないので、置き換えが印をつくることも割ることもない。
  */
 const GFM_SYNTAX = combineExtensions([gfmFootnote(), gfmStrikethrough(), gfmTable(), gfmTaskListItem()]);
-const [AUTOLINK_LITERAL, ...GFM_TREE] = gfmFromMarkdown();
+// 自動リンクの置き換え（transforms を持つ拡張）を、並び順に頼らず選ぶ
+const GFM_FROM_MARKDOWN = gfmFromMarkdown();
+const AUTOLINK_LITERAL = GFM_FROM_MARKDOWN.find((extension) => extension.transforms?.length);
+if (!AUTOLINK_LITERAL) throw new Error("mdast-util-gfm: autolink literal transform not found");
+const AUTOLINK_TRANSFORMS = AUTOLINK_LITERAL.transforms ?? [];
 /** Markdown を木にする設定。テストの基準（コードの位置を、同じ解析器で求める）も、これを使う */
-export const PARSE_OPTIONS = { extensions: [GFM_SYNTAX], mdastExtensions: [{ ...AUTOLINK_LITERAL!, transforms: [] }, ...GFM_TREE] };
+export const PARSE_OPTIONS = {
+  extensions: [GFM_SYNTAX],
+  mdastExtensions: GFM_FROM_MARKDOWN.map((extension) => (extension === AUTOLINK_LITERAL ? { ...extension, transforms: [] } : extension)),
+};
 
 /** 書いただけの URL・メールアドレスをリンクにする（コメントの判断のあとで呼ぶ） */
 function linkifyBareUrls(tree: Root): Root {
   let result = tree;
-  for (const transform of AUTOLINK_LITERAL!.transforms ?? []) result = transform(result) || result;
+  for (const transform of AUTOLINK_TRANSFORMS) result = transform(result) || result;
   return result;
 }
 

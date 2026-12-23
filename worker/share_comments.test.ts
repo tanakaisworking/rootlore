@@ -1,5 +1,8 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 import { describe, expect, test } from "vitest";
+import { pruneComments } from "./share_comments";
 import { PARSE_OPTIONS, parseNote, renderNote, ShareRefused } from "./share_render";
 
 // コメント（%%…%%、<!-- … -->）の扱いを確かめる。方針は「確実に外せる形だけ外し、残りは公開を断る」（worker/share_comments.ts）。
@@ -211,6 +214,47 @@ describe("印そのものが割れる形", () => {
     expect(render("\ufeff---\ntitle: SECRET\n---\nPUB")).not.toContain("SECRET");
     expect(safe("\ufeff%% a\n\nSECRET %%")).toBe(true);
     expect(refusedLine("\ufeff" + T + "a" + T + " %%")).not.toBeNull();
+  });
+});
+
+// 3. の比較は、割れた印を、ほかの検査が見つける前の保険。自動リンクの字句解析を使う木（以前の設定）を渡して、3. だけが断ることを確かめる
+describe("元の文字列との印の並びの比較（保険）", () => {
+  const withScanner = (text: string) => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  const line = (text: string): number | null => {
+    try {
+      pruneComments(withScanner(text), text, 0);
+      return null;
+    } catch (e) {
+      if (e instanceof ShareRefused) return e.line;
+      throw e;
+    }
+  };
+
+  test("印が自動リンクで割れて、どの文字列にも残らない木は、元の文字列の印の数と合わず断る（行番号つき）", () => {
+    const split = "PUB <!--me@example.com S1\n\nS2";
+    // 2. が見つける印は、木のどこにも無い
+    expect(JSON.stringify(withScanner(split)).includes("<!--")).toBe(false);
+    expect(line(split)).toBe(1);
+    expect(line("a\n\nb <!--me@example.com S1\n\nS2")).toBe(3);
+  });
+
+  test("印が割れていない木は断らない。コードの中の印は数えない", () => {
+    expect(line("PUB <!-- S1 --> PUB2")).toBeNull();
+    expect(line("a `<!--` me@example.com `-->` b")).toBeNull();
+  });
+
+  test("コードの位置が無い・範囲がおかしい木は断る", () => {
+    const source = "a `x` b";
+    const code = (tree: ReturnType<typeof fromMarkdown>) => (tree.children[0] as any).children[1];
+    const noPosition = fromMarkdown(source, PARSE_OPTIONS);
+    delete code(noPosition).position;
+    expect(() => pruneComments(noPosition, source, 0)).toThrow(ShareRefused);
+    const outside = fromMarkdown(source, PARSE_OPTIONS);
+    code(outside).position.end.offset = 999;
+    expect(() => pruneComments(outside, source, 0)).toThrow(ShareRefused);
+    const empty = fromMarkdown(source, PARSE_OPTIONS);
+    code(empty).position.end.offset = code(empty).position.start.offset;
+    expect(() => pruneComments(empty, source, 0)).toThrow(ShareRefused);
   });
 });
 

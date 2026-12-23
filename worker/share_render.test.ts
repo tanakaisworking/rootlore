@@ -218,6 +218,8 @@ describe("解析の前の上限（構造を読まず、行の見た目だけで�
     refused("x " + ("<?" + F).repeat(5000));
     refused("x " + ("<!A" + F).repeat(2500));
     refused("x " + ("<" + F).repeat(2500));
+    // 塊ごとの積は、ノート全体で足す（塊を並べても、時間は積み上がる）
+    refused(Array.from({ length: 12 }, () => ("<?" + F).repeat(460)).join("\n\n"));
     // 小さい塊に区切れば、< がたくさんあっても通る
     accepted(Array.from({ length: 300 }, () => ("<?" + F).repeat(20)).join("\n\n"));
     // 普通の文章や、HTML を少し含む文書は通る
