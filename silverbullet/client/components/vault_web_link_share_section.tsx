@@ -6,7 +6,7 @@ import { Button } from "@silverbulletmd/silverbullet/ui";
 import { ExternalLink, Link, RefreshCw, Trash2 } from "preact-feather";
 import type { Client } from "../client.ts";
 import { t } from "../vault_web_i18n.ts";
-import { errorMessage, linkShares, repoKeyOf, type SharedNote, type ShareErrorCode } from "../vault_web_link_share.ts";
+import { blockedMessage, errorMessage, linkShares, repoKeyOf, type SharedNote, type ShareErrorCode } from "../vault_web_link_share.ts";
 import { CopyLinkButton } from "./vault_web_link_share_dialog.tsx";
 import { SettingsSection } from "./vault_web_settings_ui.tsx";
 
@@ -19,7 +19,7 @@ function openHere(client: Client, share: SharedNote): boolean {
 export function LinkShareSection({ client }: { client: Client }) {
   const shares = linkShares(client);
   const [, refresh] = useState(0);
-  const [error, setError] = useState<ShareErrorCode | undefined>();
+  const [error, setError] = useState<{ code: ShareErrorCode; line?: number } | undefined>();
   useEffect(() => shares.subscribe(() => refresh((n) => n + 1)), [shares]);
   useEffect(() => {
     void shares.load();
@@ -36,7 +36,7 @@ export function LinkShareSection({ client }: { client: Client }) {
     if (!confirmed) return;
     setError(undefined);
     const result = await shares.disable(share.id);
-    if (!result.ok) setError(result.error);
+    if (!result.ok) setError({ code: result.error, line: result.line });
   };
 
   const list = [...shares.shares].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -70,7 +70,12 @@ export function LinkShareSection({ client }: { client: Client }) {
                 )}
                 <span className="vw-account-sub">{share.repo}/{share.path}</span>
                 {!share.mine && <span className="vw-account-sub">{t("共有した人: ", "Shared by ")}{share.owner}</span>}
-                {share.stale && <span className="vw-share-item-stale">{t("公開ページが古い可能性があります。", "The shared page may be out of date.")}</span>}
+                {share.blocked && (
+                  <span className="vw-share-item-stale">
+                    {t("公開ページは、いま読めない状態です。", "The shared page can't be opened right now.")} {blockedMessage(share.blocked)}
+                  </span>
+                )}
+                {share.stale && !share.blocked && <span className="vw-share-item-stale">{t("公開ページが古い可能性があります。", "The shared page may be out of date.")}</span>}
               </div>
               <div className="vw-share-item-actions">
                 <CopyLinkButton client={client} url={share.url} />
@@ -78,8 +83,8 @@ export function LinkShareSection({ client }: { client: Client }) {
                   <ExternalLink size={14} aria-hidden="true" />
                   {t("ページを開く", "Open page")}
                 </a>
-                {share.stale && openHere(client, share) && (
-                  <Button disabled={shares.busy.has(share.id)} onClick={() => void shares.refresh(share.id).then((r) => !r.ok && setError(r.error))}>
+                {(share.stale || share.blocked) && openHere(client, share) && (
+                  <Button disabled={shares.busy.has(share.id)} onClick={() => void shares.refresh(share.id).then((r) => !r.ok && setError({ code: r.error, line: r.line }))}>
                     <span className="vw-icon-label">
                       <span className="vw-icon-label-icon" aria-hidden="true"><RefreshCw size={14} /></span>
                       <span>{t("更新", "Update")}</span>
@@ -97,7 +102,7 @@ export function LinkShareSection({ client }: { client: Client }) {
           ))}
         </ul>
       )}
-      {error && <p className="vw-share-error" role="alert">{errorMessage(error)}</p>}
+      {error && <p className="vw-share-error" role="alert">{errorMessage(error.code, error.line)}</p>}
     </SettingsSection>
   );
 }

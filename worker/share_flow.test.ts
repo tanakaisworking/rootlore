@@ -609,3 +609,82 @@ test("付加情報を取り除く前に作った写しは、使い回さず、�
   expect(html).toContain("edited");
   expect((await call(/src="(\/s\/[^"]+)"/.exec(html)![1]!)).status).toBe(200);
 });
+
+
+const saveText = async (path: string, text: string) => {
+  const res = await call("/v/api/gh/commit", { method: "POST", cookie: await cookie(), body: JSON.stringify({ files: [{ path, content: b64(text), baseSha: gh.notes.get(path)?.oid ?? null }] }) });
+  expect(res.status).toBe(200);
+  await flush();
+};
+const listShares = async () => ((await (await call("/v/api/share", { cookie: await cookie() })).json()) as { shares: (Entry & { blocked: { reason: string; line?: number } | null })[] }).shares;
+
+test("公開中のノートが、コメントの範囲を判断できない形に直された。公開ページは読めなくなり、直して保存すれば同じリンクでまた読める", async () => {
+  const entry = await share(await enable("Docs/Plan.md"));
+  const id = idOf(entry);
+  const html = await (await call("/s/" + id)).text();
+  const src = /src="(\/s\/[^"]+)"/.exec(html)![1]!;
+  expect(html).toContain("Ship it.");
+
+  // 前の本文を隠すつもりで、コメントで囲んだ（段落をまたぐので、範囲を判断できない）
+  await saveText("Docs/Plan.md", "# Launch plan\n\nSHOWN_LINE\n\n%%\nShip it.\n\nSECOND_PARAGRAPH\n%%\n\n![chart](chart.png)");
+  const hidden = await call("/s/" + id);
+  expect(hidden.status).toBe(404);
+  expect(hidden.headers.get("Cache-Control")).toBe("no-store");
+  expect((await call(src)).status).toBe(404);
+  // 前の本文も、画像の写しも、サーバーに残らない
+  expect(bucket.dump()).not.toMatch(/Ship it|SHOWN_LINE|SECOND_PARAGRAPH/);
+  expect(bucket.keys("s/" + id + "/").filter((k) => k.includes("/a/"))).toEqual([]);
+  // 持ち主の画面には、理由と行番号が出る（古い印ではない）
+  const [blocked] = await listShares();
+  expect(blocked!.id).toBe(id);
+  expect(blocked!.blocked).toEqual({ reason: "comment", line: 5 });
+  expect(blocked!.stale).toBe(false);
+  // 開いたときの照合（更新）でも、同じ状態のまま。GitHub を読み直すだけで、公開は戻らない
+  const refreshed = await call("/v/api/share/" + id + "/refresh", { method: "POST", cookie: await cookie() });
+  expect(refreshed.status).toBe(200);
+  expect(((await refreshed.json()) as { share: { blocked: unknown } }).share.blocked).toEqual({ reason: "comment", line: 5 });
+  expect((await call("/s/" + id)).status).toBe(404);
+
+  // 直して保存すると、同じリンクでまた読める（画像も）
+  await saveText("Docs/Plan.md", "# Launch plan\n\nSHOWN_LINE\n\n%% a private note %%\n\n![chart](chart.png)");
+  const back = await call("/s/" + id);
+  expect(back.status).toBe(200);
+  const backHtml = await back.text();
+  expect(backHtml).toContain("SHOWN_LINE");
+  expect(backHtml).not.toContain("private note");
+  expect((await call(/src="(\/s\/[^"]+)"/.exec(backHtml)![1]!)).status).toBe(200);
+  expect((await listShares())[0]!.blocked).toBeNull();
+});
+
+test("大きすぎる・重すぎる形に直されたときも、前の内容を出し続けない", async () => {
+  const id = idOf(await share(await enable("Docs/Plan.md")));
+  await saveText("Docs/Plan.md", "# Launch plan\n\n" + Array.from({ length: 4000 }, () => "- line").join("\n"));
+  expect((await call("/s/" + id)).status).toBe(404);
+  expect((await listShares())[0]!.blocked).toEqual({ reason: "too_large" });
+  expect(bucket.dump()).not.toContain("Ship it");
+});
+
+test("GitHub に届かないなどの一時的な失敗では、前の内容を残し、古い印だけ付く", async () => {
+  const id = idOf(await share(await enable("Docs/Plan.md")));
+  gh.failLookups = true;
+  await saveText("Docs/Plan.md", "# Launch plan\n\nTEMP_EDIT\n\n![chart](chart.png)");
+  gh.failLookups = false;
+  const page = await call("/s/" + id);
+  expect(page.status).toBe(200);
+  expect(await page.text()).toContain("Ship it.");
+  const [entry] = await listShares();
+  expect(entry!.stale).toBe(true);
+  expect(entry!.blocked).toBeNull();
+});
+
+test("コメントの範囲を判断できないノートは、オンにできない（行番号つきの断り）", async () => {
+  gh.setNote("Docs/Unclear.md", "# T\n\nfine\n\n50%% growth\n\nmore");
+  const res = await enable("Docs/Unclear.md");
+  expect(res.status).toBe(422);
+  expect(await res.json()).toEqual({ error: "comment_unclear", line: 5 });
+  expect(bucket.keys("")).toEqual([]);
+  gh.setNote("Docs/Heavy.md", Array.from({ length: 3000 }, () => "> a").join("\n\n"));
+  const heavy = await enable("Docs/Heavy.md");
+  expect(heavy.status).toBe(413);
+  expect(((await heavy.json()) as { error: string }).error).toBe("too_large");
+});

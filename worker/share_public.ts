@@ -53,7 +53,7 @@ sharePublic.get("/s/:id", async (c) => {
     const store = shareStore(c.env)!;
     // 更新と重なって、読んだ meta の本文がもう無いことがある。1回だけ読み直す
     for (let attempt = 0; attempt < 2; attempt++) {
-      const found = await store.find(id);
+      const found = await store.findReadable(id);
       if (!found) return gone(language);
       const body = await store.page(found.meta);
       if (body === null) continue;
@@ -77,7 +77,7 @@ sharePublic.get("/s/:id/a/:asset", async (c) => {
   try {
     const store = shareStore(c.env)!;
     // 画像も、まず meta で公開中かを確かめる（オフにしたら読めない）
-    const found = await store.find(id);
+    const found = await store.findReadable(id);
     const asset = found ? await store.asset(found.meta, c.req.param("asset")) : null;
     if (!asset) return gone(language);
     return new Response(asset.body, {

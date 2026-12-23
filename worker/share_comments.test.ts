@@ -1,51 +1,58 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 import { describe, expect, test } from "vitest";
-import { parseNote, renderNote } from "./share_render";
+import { parseNote, renderNote, ShareRefused } from "./share_render";
 
-// コメント（%%…%%、<!-- … -->）の中身が、公開ページに一度も出ないことを確かめる。
-// コメントの中にコードブロック・インラインコード・引用・表・リンクなどが入る形を、機械的に組み合わせて作る。
-// 出してよいのは「コメントの外」の PUBLIC だけ。SECRET は、どの形でも出てはいけない。
+// コメント（%%…%%、<!-- … -->）の扱いを確かめる。方針は「確実に外せる形だけ外し、残りは公開を断る」（worker/share_comments.ts）。
+// 確かめる性質は、公開ページに出た場合に、コメントの中の印（SECRET）が1つも出ないこと。断られる（ShareRefused）のは、その性質を守る側。
 const render = (text: string) => renderNote(parseNote(text, "fallback"), new Map(), "/s/abc/a/");
+const refusedLine = (text: string): number | null => {
+  try {
+    parseNote(text, "fallback");
+    return null;
+  } catch (e) {
+    if (e instanceof ShareRefused) return e.line;
+    throw e;
+  }
+};
+/** 出る（公開できる）なら SECRET が無い。断られるなら、それでよい */
+const safe = (text: string): boolean => {
+  try {
+    const html = render(text);
+    return !html.includes("SECRET") && !html.includes("secret.example");
+  } catch (e) {
+    if (e instanceof ShareRefused) return true;
+    throw e;
+  }
+};
 
 const T = "\x60"; // バッククォート
 const F = T + T + T;
 
-describe("報告された5つの形", () => {
-  test("コメントの中のコードブロック", () => {
-    const html = render("# Public\n\n%%\nSECRET_A\n" + F + "\nSECRET_B\n" + F + "\nSECRET_C\n%%\n\nPUBLIC_AFTER");
+describe("確実に外せる形は外す", () => {
+  test("1つの文字の中で、開きと閉じが揃っているコメント", () => {
+    const html = render("before %%SECRET1%% after\n\n<!-- SECRET2 --> tail\n\nline %%a%% and %%b%% end");
     expect(html).not.toContain("SECRET");
-    expect(html).toContain("PUBLIC_AFTER");
+    expect(html).toContain("before");
+    expect(html).toContain("after");
+    expect(html).toContain("line");
+    expect(html).toContain("end");
   });
 
-  test("HTML コメントの中のコードブロック", () => {
-    const html = render("# Public\n\n<!--\nSECRET_A\n" + F + "\nSECRET_B\n" + F + "\nSECRET_C\n-->\n\nPUBLIC_AFTER");
+  test("段落の中の複数行のコメント（1つの文字の中に収まる）", () => {
+    const html = render("PUBLIC_A\n%%\nSECRET_A\nSECRET_B\n%%\nPUBLIC_B");
     expect(html).not.toContain("SECRET");
-    expect(html).toContain("PUBLIC_AFTER");
+    expect(html).toContain("PUBLIC_B");
   });
 
-  test("~~~ のコードブロック", () => {
-    const html = render("%%\nSECRET_A\n~~~\nSECRET_B\n~~~\nSECRET_C\n%%\n\nPUBLIC_AFTER");
+  test("HTML コメントだけの行（HTML の部品。部品ごと出ない）", () => {
+    const html = render("PUBLIC_A\n\n<!-- SECRET_A -->\n\nPUBLIC_B");
     expect(html).not.toContain("SECRET");
-    expect(html).toContain("PUBLIC_AFTER");
+    expect(html).toContain("PUBLIC_B");
   });
 
-  test("閉じていないコメントのあとのコードブロックと、その後ろの本文", () => {
-    const html = render("PUBLIC_BEFORE\n\n%% SECRET_A\n\n" + F + "\nSECRET_B\n" + F + "\n\nSECRET_C");
-    expect(html).not.toContain("SECRET");
-    expect(html).toContain("PUBLIC_BEFORE");
-  });
-
-  test("別々の段落に1つずつあるバッククォートに挟まれた %%…%%（\x60 も含む）", () => {
-    for (const tick of [T, T + T, "\\" + T]) {
-      const html = render("it" + tick + "s open\n\n%%SECRET_A%%\n\nthat" + tick + "s closed");
-      expect(html).not.toContain("SECRET");
-    }
-    expect(render("it" + T + "s\n\n<!-- SECRET_A -->\n\nthat" + T + "s")).not.toContain("SECRET");
-    expect(render("it" + T + "s\n\ntext <!-- SECRET_A --> more\n\nthat" + T + "s")).not.toContain("SECRET");
-  });
-});
-
-describe("コードの中の印は、コメントの印と数えない", () => {
-  test("インラインコードとコードブロックの %% は残り、そのあとのコメントは外れる", () => {
+  test("コードの中の印は印と数えず、そのまま出る。コードの外の揃ったコメントは外れる", () => {
     const html = render("PUBLIC_A " + T + "%%" + T + " b\n\n" + F + "\n%%\n" + F + "\n\n%%SECRET_A%% PUBLIC_B");
     expect(html).toContain("PUBLIC_A");
     expect(html).toContain("%%");
@@ -53,41 +60,80 @@ describe("コードの中の印は、コメントの印と数えない", () => {
     expect(html).not.toContain("SECRET");
   });
 
-  test("コメントの外のコードブロックの中身は、そのまま出る", () => {
-    expect(render(F + "\nCODE_TEXT\n" + F)).toContain("CODE_TEXT");
+  test("中身がコメントだけの段落は、空の段落として残らない", () => {
+    expect(render("PUBLIC_A\n\n%%SECRET%%\n\nPUBLIC_B")).not.toContain("<p></p>");
+  });
+
+  test("HTML コメントの中のコードブロックは、HTML の1つの部品（まるごと出ない）", () => {
+    const html = render("PUBLIC_A\n\n<!--\nSECRET_A\n" + F + "\nSECRET_B\n" + F + "\nSECRET_C\n-->\n\nPUBLIC_B");
+    expect(html).not.toContain("SECRET");
+    expect(html).toContain("PUBLIC_B");
   });
 });
 
-describe("コメントの中のさまざまな形", () => {
+describe("判断できない形は断る（行番号つき）", () => {
   const cases: Record<string, string> = {
+    "コメントの中のコードブロック": "# Public\n\n%%\nSECRET_A\n" + F + "\nSECRET_B\n" + F + "\nSECRET_C\n%%\n\nPUBLIC_AFTER",
+    "~~~ のコードブロック": "%%\nSECRET_A\n~~~\nSECRET_B\n~~~\nSECRET_C\n%%\n\nPUBLIC_AFTER",
+    "閉じていないコメントのあと": "PUBLIC_BEFORE\n\n%% SECRET_A\n\n" + F + "\nSECRET_B\n" + F + "\n\nSECRET_C",
     "段落をまたぐ": "%%\nSECRET_A\n\nSECRET_B\n%%",
     "見出し": "%%\n# SECRET_A\n%%",
     "リンクと画像": "%%\n[SECRET_A](https://secret.example/SECRET_B) ![SECRET_C](secret.png)\n%%",
     "リンクの中で開く": "[a %%SECRET_A](https://secret.example/SECRET_B) hidden %%",
     "強調の中で開く": "*a %%SECRET_A* b%%",
-    "引用の中": "> %%\n> SECRET_A\n> %%",
     "引用の中で開いて外で閉じる": "> %%SECRET_A\n\nSECRET_B %%",
     "箇条書きの中": "- a\n- %%SECRET_A\n- SECRET_B\n- %%",
     "表の中": "| a | b |\n|---|---|\n| %%SECRET_A | SECRET_B%% | c |",
-    "インラインコードをはさんだ開きと閉じ": "%% " + T + "SECRET_A" + T + " %%",
+    "インラインコードをはさむ": "%% " + T + "SECRET_A" + T + " %%",
     "HTML ブロック": "<div>\nSECRET_A\n</div>\n\n%%\n<div>SECRET_B</div>\n%%",
     "定義": "%%\n[r]: https://secret.example/SECRET_A\n%%\n\n[x][r]",
-    "ウィキリンクと埋め込み": "%%[[SECRET_A]] ![[SECRET_B.png]] ![](SECRET_C.png)%%",
-    "水平線とsetext": "%%\nSECRET_A\n---\nSECRET_B\n===\n%%",
-    "HTML コメントが段落の途中で閉じない": "a <!-- SECRET_A\n\nSECRET_B",
+    "ウィキリンクと埋め込み": "%%[[SECRET_A]] ![[SECRET_B.png]] ![](SECRET_C.png)%%\n\n%%",
     "frontmatter 風": "%%\n---\nowner: SECRET_A\n---\n%%",
+    "HTML コメントが閉じない": "a <!-- SECRET_A\n\nSECRET_B",
+    // 検証役の報告（2回目）の形
+    "details の中で開き、空行をはさんで続ける": "<details>\n<summary>open</summary>\n%% SECRET_1\n\nSECRET_2\n\n# SECRET_3\n%%\n</details>",
+    "HTML コメントと同じ行で %% を開く": "<!-- a --> %% SECRET_1\n\nSECRET_2\n%%",
+    "画像の説明の %%": "![図 %%SECRET_1%%](a.png)",
+    "画像の説明の HTML コメント": "![図 <!-- SECRET_1 -->](a.png)",
+    "画像の説明（参照）": "![a %%SECRET_1%% b][r]\n\n[r]: a.png",
+    "URL に続くコメント": "https://example.com/a%%SECRET_1%%",
+    "www に続くコメント": "www.example.com/%%SECRET_1%%",
+    "リンクの行き先": "[x](https://example.com/%%SECRET_1%%)",
+    "リンクの題名": '[x](https://example.com "%%SECRET_1%%")',
+    "山かっこの URL": "<https://example.com/%%SECRET_1%%>",
+    "定義の題名で開く": '[r]: https://example.com "%% x"\n\n[x][r] SECRET_1 %%',
+    "脚注": "PUBLIC[^1]\n\n[^1]: %% SECRET_1\n\n    SECRET_2\n\nSECRET_3 %%",
+    "コメントの中の矢印だけ": "a --> b",
+    "空の HTML コメント": "<!-->\n\nSECRET_1",
+    "本文の %%": "売上は50%%伸びた。\n\nSECRET_1",
+    "外した部分が前後の印をつくる": "<!%%x%%-- SECRET_1 -->",
+    // ノートに書かれていない印を、文字参照や打ち消しがつくる。数えると、本物のコメントの組み合わせがずれる
+    "文字参照の印": "a &#37;&#37;SECRET_1&#37;&#37; b",
+    "打ち消しの印": "a \\%\\%SECRET_1\\%\\% b",
+    "文字参照の印が、本物の印の組み合わせをずらす": "%%\n&#37;&#37; SECRET_1\n&#37;&#37; SECRET_2\n%%",
   };
   for (const [name, body] of Object.entries(cases)) {
     test(name, () => {
-      const html = render("PUBLIC_BEFORE\n\n" + body + "\n\nPUBLIC_AFTER");
-      expect(html).not.toContain("SECRET");
-      expect(html).toContain("PUBLIC_BEFORE");
+      expect(refusedLine("PUBLIC_BEFORE\n\n" + body + "\n\nPUBLIC_AFTER")).not.toBeNull();
     });
   }
+
+  test("行番号は、ノートの先頭（frontmatter を含む）から数える", () => {
+    expect(refusedLine("a\n\nb\n\n%% c")).toBe(5);
+    expect(refusedLine("---\ntitle: x\n---\nline4\n\n%% open")).toBe(6);
+    expect(refusedLine("a\r\n\r\n<details>\r\n%% x")).toBe(4);
+    // 1つの文字が複数行のとき、印のある行
+    expect(refusedLine("a\nb\nc %% d")).toBe(3);
+    expect(refusedLine("a\n\n![x](u \"t %%\")")).toBe(3);
+  });
+
+  test("コードの中の印だけなら断らない", () => {
+    expect(refusedLine(F + "\n%% <!-- -->\n" + F + "\n\n" + T + "-->" + T)).toBeNull();
+  });
 });
 
 // 組み合わせを機械的に作る。中身の部品を1〜3個つなげ、4種類のコメント（%%、HTML、どちらも閉じ無し）と、
-// 外側の入れ物（そのまま、引用、箇条書き、段落の途中）に入れる
+// 外側の入れ物（そのまま、引用、箇条書き、段落の途中）に入れる。基準は「公開された場合に SECRET が1つも出ない」
 describe("組み合わせの網羅", () => {
   const pieces = [
     "SECRET_p",
@@ -105,6 +151,9 @@ describe("組み合わせの網羅", () => {
     "![SECRET_m](SECRET_img.png)",
     "[[SECRET_w/*x*/n]]",
     "---",
+    "[r]: https://secret.example/SECRET_r",
+    "[^1]: SECRET_n",
+    "&#37;&#37; SECRET_e",
     "",
   ];
   const kinds: [string, string, boolean][] = [
@@ -119,51 +168,180 @@ describe("組み合わせの網羅", () => {
     (s) => s.replace(/^/gm, "> "),
     (s) => "- item\n- " + s.replace(/\n/g, "\n  "),
     (s) => "text " + s,
+    (s) => "<details>\n\n" + s + "\n\n</details>",
   ];
   const bodies: string[] = [];
   for (const a of pieces) {
     bodies.push(a);
-    for (const b of pieces) {
-      for (const j of joiners) {
-        bodies.push(a + j + b);
-      }
-    }
+    for (const b of pieces) for (const j of joiners) bodies.push(a + j + b);
   }
-  // 3つ組は、部品を絞って作る
-  const core = [pieces[1]!, pieces[3]!, pieces[4]!, pieces[5]!, pieces[6]!, pieces[13]!];
+  const core = [pieces[1]!, pieces[3]!, pieces[4]!, pieces[5]!, pieces[6]!, pieces[13]!, pieces[17]!];
   for (const a of core) for (const b of core) for (const c of core) bodies.push(a + "\n" + b + "\n\n" + c);
 
-  test("コメントの中の印は、どの組み合わせでも公開ページに出ない（" + bodies.length * kinds.length * wrappers.length + " 通り）", () => {
+  test("どの組み合わせでも、公開されれば SECRET は出ない（" + bodies.length * kinds.length * wrappers.length + " 通り）", () => {
     let count = 0;
+    let published = 0;
     const leaks: string[] = [];
-    const errors: string[] = [];
     for (const [open, close, closed] of kinds) {
       for (const wrap of wrappers) {
         for (const body of bodies) {
           const source = "PUBLIC_BEFORE\n\n" + wrap(open + "\n" + body + "\n" + close) + (closed ? "\n\nPUBLIC_AFTER" : "\n\nSECRET_after");
           count++;
-          let html: string;
-          try {
-            html = render(source);
-          } catch (e) {
-            errors.push(JSON.stringify(source));
-            continue;
-          }
-          if (html.includes("SECRET") || html.includes("secret.example")) leaks.push(JSON.stringify(source));
+          if (!safe(source)) leaks.push(JSON.stringify(source));
+          else if (refusedLine(source) === null) published++;
         }
       }
     }
-    expect(count).toBeGreaterThan(5000);
+    expect(count).toBeGreaterThan(10000);
     expect(leaks.slice(0, 5)).toEqual([]);
-    expect(errors.slice(0, 5)).toEqual([]);
+    // 外せる形（コメントの中身が1つの文字の中に収まる）は、公開される
+    expect(published).toBeGreaterThan(0);
   }, 120_000);
-
-  test("閉じたコメントのあとの本文は、普通の入れ物なら出る", () => {
-    for (const [open, close] of [["%%", "%%"], ["<!--", "-->"]] as const) {
-      for (const body of [pieces[0]!, pieces[1]!, pieces[2]!, pieces[4]!]) {
-        expect(render("PUBLIC_BEFORE\n\n" + open + "\n" + body + "\n" + close + "\n\nPUBLIC_AFTER")).toContain("PUBLIC_AFTER");
-      }
-    }
-  });
 });
 
+// 作り方の違う2つの自動生成で、基準と照らす。基準は製品と別に作る。解析器の位置情報でコードの範囲を除き、
+// 元の文字列を先頭から走査して、コメントの中の語を決める。公開された場合に、その語が1つも出ないこと
+describe("自動生成", () => {
+  let seed = 1;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const pick = <V>(a: V[]): V => a[Math.floor(rnd() * a.length)]!;
+  const int = (n: number) => Math.floor(rnd() * n);
+  let n = 0;
+  const w = () => "W" + ++n + "x";
+  const eols = ["\n", "\n", "\n", "\r\n", "\r"];
+  const odd = ["", "", "", "", "\u200b", "\u00a0", "\u3000", "\u2028", "\ufeff", "\t", "\u200d", "\v", "\f"];
+  const inline = (d = 0): string =>
+    pick<() => string>([
+      w, w, w,
+      () => "**" + w() + "**",
+      () => "*" + w() + " " + w() + "*",
+      () => "~~" + w() + "~~",
+      () => T + w() + T,
+      () => T + T + " " + w() + " " + T + " " + T + T,
+      () => "[" + w() + "](https://e.example/" + w() + ")",
+      () => "https://e.example/" + w(),
+      () => "![" + w() + "](a.png)",
+      () => "[[" + w() + "|" + w() + "]]",
+      () => "<b>" + w() + "</b>",
+      () => "==" + w() + "==",
+      () => "\\" + T + w(),
+      () => T + w(),
+      () => w() + "[^1]",
+      ...(d < 2 ? [() => pick(["%%", "<!--"]) + pick(["", " "]) + inline(d + 1) + " " + inline(d + 1) + pick(["", " "]) + pick(["%%", "-->"])] : []),
+    ])() + pick(odd);
+  const line = () => Array.from({ length: 1 + int(3) }, () => inline()).join(pick([" ", " ", ""]));
+  const indent = (t: string, p: string) => t.split("\n").map((l, i) => (i ? p : "") + l).join("\n");
+  const block = (d = 0): string =>
+    pick<() => string>([
+      line, line, line,
+      () => "#".repeat(1 + int(3)) + " " + line(),
+      () => F + pick(["", "js", " " + w()]) + "\n" + w() + "\n" + pick(["%%\n", "", "\n"]) + w() + "\n" + F,
+      () => "~~~\n" + w() + "\n~~~",
+      () => "    " + w(),
+      () => "| " + line() + " | " + line() + " |\n|---|---|\n| " + line() + " | " + line() + " |",
+      () => "<div>\n" + line() + pick(["\n", "\n\n"]) + line() + "\n</div>",
+      () => "<details><summary>" + w() + "</summary>\n\n" + line() + "\n\n</details>",
+      () => "[^1]: " + line(),
+      () => "[r" + int(9) + "]: https://e.example/" + w(),
+      () => "---",
+      () => pick(["%%", "<!--", "-->", "%% " + w(), w() + " %%"]),
+      ...(d < 3
+        ? [
+            () => "- " + indent(blocks(d + 1), "  "),
+            () => "1. " + indent(blocks(d + 1), "   "),
+            () => "- [ ] " + line(),
+            () => blocks(d + 1).split("\n").map((l) => "> " + l).join("\n"),
+            () => {
+              const c = pick([["%%", "%%"], ["<!--", "-->"]]);
+              return c[0] + pick(["\n", "\n\n", " "]) + blocks(d + 1) + pick(["\n", "\n\n", " "]) + c[1];
+            },
+          ]
+        : []),
+    ])();
+  const blocks = (d = 0): string => Array.from({ length: 1 + int(d ? 3 : 5) }, () => block(d)).join(pick(["\n", "\n\n", "\n\n"]));
+  const toks = ["%%", "%%", "%%", "<!--", "-->", F + "\n", "~~~\n", T, T + T, "\n", "\n", "\n\n", "\n> ", "\n- ", "\n  ", "\n    ", "\n1. ", "\n# ", "|", "\n|---|\n", "*", "**", "_", "~~", "[", "](", "](https://e.example/", ")", "![", "[[", "]]", "<div>", "</div>", "<b>", "<pre>", "<script>", "</script>", "<", ">", "\\", "[^1]", "\n[^1]: ", "\n[r]: ", "https://e.example/", "==", "---", " ", " ", "%"];
+  const soup = () => Array.from({ length: 6 + int(40) }, () => (rnd() < 0.45 ? pick(["", " "]) + w() + pick(["", " "]) : pick(toks) + pick(odd))).join("");
+
+  // 基準: 元の文字列から、コメントの中の語（W<数>x）を決める。コードの範囲は解析器の位置情報で除く
+  const hiddenWords = (src: string): Set<string> => {
+    const tree = fromMarkdown(src, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+    const code: [number, number][] = [];
+    const go = (x: any) => {
+      if ((x.type === "code" || x.type === "inlineCode") && x.position) code.push([x.position.start.offset, x.position.end.offset]);
+      (x.children ?? []).forEach(go);
+    };
+    go(tree);
+    code.sort((a, b) => a[0] - b[0]);
+    const hidden = new Set<string>();
+    let mode: string | null = null;
+    let ci = 0;
+    for (let i = 0; i < src.length; ) {
+      while (ci < code.length && code[ci]![1] <= i) ci++;
+      const inCode = ci < code.length && i >= code[ci]![0];
+      if (!inCode || mode === "-->") {
+        if (mode === null) {
+          const m = src.startsWith("%%", i) ? "%%" : src.startsWith("<!--", i) ? "-->" : null;
+          if (m) {
+            mode = m;
+            i += m === "%%" ? 2 : 4;
+            continue;
+          }
+        } else if (src.startsWith(mode, i)) {
+          i += mode.length;
+          mode = null;
+          continue;
+        }
+      }
+      if (src[i] === "W") {
+        const m = /^W\d+x/.exec(src.slice(i, i + 12));
+        if (m) {
+          if (mode) hidden.add(m[0]);
+          i += m[0].length;
+          continue;
+        }
+      }
+      i++;
+    }
+    return hidden;
+  };
+
+  const run = (make: () => string, count: number) => {
+    let documents = 0;
+    let published = 0;
+    const leaks: string[] = [];
+    for (let k = 0; k < count; k++) {
+      n = 0;
+      const text = make().replace(/\n/g, pick(eols));
+      const norm = text.replace(/\r\n?/g, "\n");
+      if (/^\ufeff?---/.test(norm)) continue;
+      documents++;
+      let html: string;
+      try {
+        const prepared = parseNote(text, "Stem");
+        html = renderNote(prepared, new Map(prepared.imageRefs.map((r) => [r, "IMG"])), "/s/ID/a/");
+      } catch (e) {
+        if (e instanceof ShareRefused) continue;
+        throw e;
+      }
+      published++;
+      const shown = new Set(html.match(/W\d+x/g) ?? []);
+      for (const word of hiddenWords(norm)) if (shown.has(word)) leaks.push(JSON.stringify(text).slice(0, 300));
+    }
+    return { documents, published, leaks };
+  };
+
+  test("入れ物を入れ子に組み立て、どこかにコメントを差し込む", () => {
+    const result = run(() => blocks(), 6000);
+    expect(result.leaks.slice(0, 3)).toEqual([]);
+    expect(result.published).toBeGreaterThan(result.documents * 0.1);
+  }, 120_000);
+
+  test("記号と語を、構造を考えずに並べる", () => {
+    const result = run(soup, 6000);
+    expect(result.leaks.slice(0, 3)).toEqual([]);
+    expect(result.published).toBeGreaterThan(result.documents * 0.1);
+  }, 120_000);
+});

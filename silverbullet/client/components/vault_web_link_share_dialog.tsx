@@ -9,6 +9,7 @@ import { copyToClipboard } from "../clipboard.ts";
 import { t } from "../vault_web_i18n.ts";
 import { inlineEditor } from "../vault_web_inline_edit.ts";
 import {
+  blockedMessage,
   errorMessage,
   isSharablePath,
   linkShares,
@@ -53,7 +54,7 @@ export function CopyLinkButton({ client, url, variant }: { client: Client; url: 
 export function LinkShareDialog({ client }: { client: Client }) {
   const shares = linkShares(client);
   const [, refresh] = useState(0);
-  const [error, setError] = useState<ShareErrorCode | undefined>();
+  const [error, setError] = useState<{ code: ShareErrorCode; line?: number } | undefined>();
   const [notice, setNotice] = useState<string[]>([]);
   const opener = useRef<Element | null>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -91,13 +92,13 @@ export function LinkShareDialog({ client }: { client: Client }) {
     setNotice([]);
     if (on) {
       const result = await shares.enable(path);
-      if (!result.ok) return setError(result.error);
+      if (!result.ok) return setError({ code: result.error, line: result.line });
       setNotice(skippedMessages(result.share?.skipped ?? {}));
       return;
     }
     if (!share) return;
     const result = await shares.disable(share.id);
-    if (!result.ok) setError(result.error);
+    if (!result.ok) setError({ code: result.error, line: result.line });
   };
 
   return (
@@ -160,10 +161,17 @@ export function LinkShareDialog({ client }: { client: Client }) {
                 {unsaved && (
                   <p className="vw-dialog-note">{t("未保存の変更は、保存すると反映されます。", "Unsaved changes appear after you save.")}</p>
                 )}
-                {share.stale && (
+                {share.blocked && (
+                  <div className="vw-share-blocked" role="alert">
+                    <p>{t("公開ページは、いま読めない状態です。", "The shared page can't be opened right now.")}</p>
+                    <p>{blockedMessage(share.blocked)}</p>
+                    <p>{t("ノートを直して保存すると、同じリンクでまた読めるようになります。", "Fix the note and save it, and the same link works again.")}</p>
+                  </div>
+                )}
+                {share.stale && !share.blocked && (
                   <div className="vw-share-stale" role="status">
                     <span>{t("公開ページが古い可能性があります。", "The shared page may be out of date.")}</span>
-                    <Button disabled={busy} onClick={() => void shares.refresh(share.id).then((r) => !r.ok && setError(r.error))}>
+                    <Button disabled={busy} onClick={() => void shares.refresh(share.id).then((r) => !r.ok && setError({ code: r.error, line: r.line }))}>
                       <span className="vw-icon-label">
                         <span className="vw-icon-label-icon" aria-hidden="true"><RefreshCw size={14} /></span>
                         <span>{t("更新", "Update")}</span>
@@ -186,7 +194,7 @@ export function LinkShareDialog({ client }: { client: Client }) {
                 )}
               </p>
             )}
-            {error && <p className="vw-share-error" role="alert">{errorMessage(error)}</p>}
+            {error && <p className="vw-share-error" role="alert">{errorMessage(error.code, error.line)}</p>}
           </>
         )}
       </div>

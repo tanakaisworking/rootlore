@@ -28,13 +28,18 @@ export type SharedNote = {
   /** 公開ページが古いままになっている（自動の更新に失敗した） */
   stale: boolean;
   sha: string;
+  /** 今のノートが公開できない形のとき、その理由。公開ページは読めない状態になっている。直して保存すると、同じリンクでまた読める */
+  blocked?: SharedBlocked | null;
   /** 入れられなかった画像の数。理由ごと */
   skipped: Record<string, number>;
 };
 
+export type SharedBlocked = { reason: "comment" | "too_large"; line?: number };
+
 export type ShareErrorCode =
   | "permission"
   | "too_large"
+  | "comment_unclear"
   | "limit"
   | "rate_limited"
   | "not_found"
@@ -47,7 +52,7 @@ export type ShareErrorCode =
   | "network"
   | "server";
 
-export type ShareResult = { ok: true; share?: SharedNote; gone?: boolean } | { ok: false; error: ShareErrorCode };
+export type ShareResult = { ok: true; share?: SharedNote; gone?: boolean } | { ok: false; error: ShareErrorCode; line?: number };
 
 type Repo = { owner: string; repo: string };
 type FetchApi = typeof githubApiFetch;
@@ -88,12 +93,32 @@ export function skippedMessages(skipped: Record<string, number>): string[] {
   return reasons.filter(([key]) => (skipped[key] ?? 0) > 0).map(([key, text]) => text(skipped[key]!));
 }
 
-export function errorMessage(code: ShareErrorCode): string {
+/** コメントの範囲を判断できないときの説明（どの行か分かるときは行番号つき） */
+function commentMessage(line: number | undefined): string {
+  const near = line ? t(`（${line}行目付近）`, ` (near line ${line})`) : "";
+  return t(
+    `コメントの範囲を判断できないため、共有できません${near}。コメント（%% … %% や <!-- … -->）は同じ段落の中で開いて閉じるか、余分な印を取り除いてください。`,
+    `Can't share this note because Rootlore can't tell where a comment ends${near}. Open and close each comment (%% … %% or <!-- … -->) in the same paragraph, or remove the stray marks.`,
+  );
+}
+
+/** 公開中のノートが公開できない形になっているときの、理由の説明 */
+export function blockedMessage(blocked: SharedBlocked): string {
+  if (blocked.reason === "comment") return commentMessage(blocked.line);
+  return errorMessage("too_large");
+}
+
+export function errorMessage(code: ShareErrorCode, line?: number): string {
   switch (code) {
+    case "comment_unclear":
+      return commentMessage(line);
     case "permission":
       return t("このリポジトリに書き込める人だけが共有できます。", "Only people who can write to this repository can share its notes.");
     case "too_large":
-      return t("ノートが大きすぎるか、引用や記号が多すぎて共有できません（256 KB まで）。", "This note is too large, or has too many nested quotes or symbols, to share (256 KB limit).");
+      return t(
+        "ノートが大きすぎるか、行や記号や入れ子が多すぎて共有できません（256 KB、2,500 行まで）。長い段落や一覧は空行で区切るか、ノートを分けてください。",
+        "This note is too large or has too many lines, symbols, or nested items to share (up to 256 KB and 2,500 lines). Break long runs of text with blank lines, or split the note.",
+      );
     case "limit":
       return t("共有できるノートは50件までです。使っていないリンクをオフにしてください。", "You can share up to 50 notes. Turn off links you no longer need.");
     case "rate_limited":
@@ -118,13 +143,13 @@ export function errorMessage(code: ShareErrorCode): string {
   }
 }
 
-const KNOWN: ShareErrorCode[] = ["permission", "too_large", "limit", "rate_limited", "not_found", "bad_path", "busy", "repo", "login", "refresh", "disabled"];
+const KNOWN: ShareErrorCode[] = ["permission", "too_large", "comment_unclear", "limit", "rate_limited", "not_found", "bad_path", "busy", "repo", "login", "refresh", "disabled"];
 
 async function answer(res: Response): Promise<ShareResult> {
-  const body = (await res.json().catch(() => ({}))) as { share?: SharedNote; gone?: boolean; error?: string };
+  const body = (await res.json().catch(() => ({}))) as { share?: SharedNote; gone?: boolean; error?: string; line?: unknown };
   if (res.ok) return { ok: true, share: body.share, gone: body.gone };
   const code = KNOWN.find((known) => known === body.error);
-  return { ok: false, error: code ?? "server" };
+  return { ok: false, error: code ?? "server", ...(typeof body.line === "number" ? { line: body.line } : {}) };
 }
 
 /** 同期のあと、1回に作り直しを頼む件数の上限 */

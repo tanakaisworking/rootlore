@@ -54,7 +54,15 @@ export type ShareMeta = {
   updatedAt: string;
   /** 写しの更新に失敗して、公開側が古いままのとき true */
   stale: boolean;
+  /**
+   * いまのノートが公開できない形のとき、その理由。公開ページは読めない（404 と同じ）で、本文と画像の写しも消してある。
+   * ノートを直して保存すると、同じリンクでまた読める。一時的な失敗（GitHub に届かないなど）では付かず、stale になる
+   */
+  blocked?: Blocked;
 };
+
+/** 公開できない理由。comment はコメントの範囲を判断できない（line は何行目か）、too_large は大きすぎる・重すぎる */
+export type Blocked = { reason: "comment" | "too_large"; line?: number };
 
 /** index は、ノートの索引のキー（名前を含まない）。オフにしたあと削除が途中で止まっても、続きでその索引を消せるように持つ */
 export type ShareOff = { v: 1; id: string; state: "off"; ownerId: string; offAt: string; index?: string };
@@ -213,6 +221,12 @@ export class ShareStore {
     } catch {
       return null;
     }
+  }
+
+  /** 読める公開だけ返す（公開側では、オフ・墓標・無い・公開できない形になっているものは、どれも同じ「無い」） */
+  async findReadable(id: string): Promise<Found | null> {
+    const found = await this.find(id);
+    return found && !found.meta.blocked ? found : null;
   }
 
   /** 公開中の meta だけ返す（公開側では、オフ・墓標・無いものはどれも同じ「無い」） */
@@ -466,6 +480,8 @@ export class ShareStore {
       updatedAt: new Date().toISOString(),
       stale: false,
     };
+    // 公開できない形で止めていたのが直った。同じリンクでまた読める
+    delete meta.blocked;
     const newKeys = [pageKey(old.id, version), ...next.added.map((a) => assetKey(old.id, a.id))];
     try {
       await this.putAssets(old.id, next.added);
@@ -488,6 +504,23 @@ export class ShareStore {
     await this.dropKeys([pageKey(old.id, old.version), ...dropped.map((assetId) => assetKey(old.id, assetId))]);
     await this.touchIndexes(meta).catch(() => {});
     return { status: "updated", meta };
+  }
+
+  /**
+   * いまのノートが公開できない形になった。公開ページを読めない状態にして（meta に理由を書く。ここで読めなくなる）、
+   * 本文と画像の写しを消す。直して保存すれば、update が同じリンクで作り直す。
+   * gone はオフ、newer はもっと新しい内容がすでに入っている、retry は別の更新に先を越された
+   */
+  async block(found: Found, note: { sha: string; sourceAt: number }, blocked: Blocked): Promise<{ status: "blocked"; meta: ShareMeta } | { status: "gone" | "newer" | "retry" }> {
+    const old = found.meta;
+    if (note.sourceAt < old.sourceAt) return { status: "newer" };
+    const meta: ShareMeta = { ...old, sha: note.sha, sourceAt: note.sourceAt, assets: {}, skipped: {}, stale: false, blocked, updatedAt: new Date().toISOString() };
+    const written = await this.bucket.put(metaKey(old.id), JSON.stringify(meta), { onlyIf: { etagMatches: found.etag }, httpMetadata: json });
+    if (!written) return (await this.find(old.id)) ? { status: "retry" } : { status: "gone" };
+    // 読めなくなったあとの片付け。消せなくても、meta が参照しないので読めない（記録には残す。オフにするとき、残りも消える）
+    await this.dropKeys([pageKey(old.id, old.version), ...Object.keys(old.assets).map((assetId) => assetKey(old.id, assetId))]);
+    await this.touchIndexes(meta).catch(() => {});
+    return { status: "blocked", meta };
   }
 
   /** 公開側が古いままであることを残す（次の機会にやり直す）。すでにオフなら何もしない */

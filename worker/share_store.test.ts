@@ -504,3 +504,64 @@ describe("更新の索引書きが遅れても、1ノート2リンクになら�
     expect((await Promise.all(live.map(async (k) => (await bucket.get(k) as any).json()))).filter((m: any) => m.state === "on")).toHaveLength(1);
   });
 });
+
+
+describe("公開できない形になったとき（block）", () => {
+  const note = { sha: "c".repeat(40), sourceAt: 2000 };
+
+  test("公開ページを読めない状態にし、本文と画像の写しを消す。同じ ID で、直して保存すればまた読める", async () => {
+    const { meta } = await create("Plan.md", { assets: [png("A".repeat(16))], html: "<p>OLD_BODY</p>" });
+    const found = (await store.find(meta.id))!;
+    const result = await store.block(found, note, { reason: "comment", line: 7 });
+    expect(result.status).toBe("blocked");
+    // 公開側は読めない（findReadable は無し）。持ち主の画面のための meta は残り、理由を持つ
+    expect(await store.findReadable(meta.id)).toBeNull();
+    expect((await store.find(meta.id))?.meta.blocked).toEqual({ reason: "comment", line: 7 });
+    expect((await store.find(meta.id))?.meta.stale).toBe(false);
+    expect(bucket.dump()).not.toContain("OLD_BODY");
+    expect(bucket.keys("s/" + meta.id + "/").filter((k) => !k.endsWith("meta.json"))).toEqual([]);
+    // 一覧には、理由つきで出る
+    expect((await store.listOwner("42"))[0]?.blocked).toEqual({ reason: "comment", line: 7 });
+    // 直して保存すると、同じ ID で読める。理由は消える
+    const again = await store.update((await store.find(meta.id))!, { ...content({ sha: "d".repeat(40), sourceAt: 3000 }), html: "<p>NEW_BODY</p>", keep: [], added: [] });
+    expect(again.status).toBe("updated");
+    const readable = await store.findReadable(meta.id);
+    expect(readable?.meta.blocked).toBeUndefined();
+    expect(await store.page(readable!.meta)).toBe("<p>NEW_BODY</p>");
+  });
+
+  test("オフに負ける。止めたあとの block は、公開を復活させない", async () => {
+    const { meta } = await create();
+    const found = (await store.find(meta.id))!;
+    await store.turnOff(meta.id);
+    const result = await store.block(found, note, { reason: "too_large" });
+    expect(["gone", "retry"]).toContain(result.status);
+    expect(await store.find(meta.id)).toBeNull();
+    expect(await store.findReadable(meta.id)).toBeNull();
+  });
+
+  test("もっと新しい内容がすでに入っているときは、古い内容では止めない", async () => {
+    const { meta } = await create();
+    const found = (await store.find(meta.id))!;
+    expect(await store.block(found, { sha: "e".repeat(40), sourceAt: 1 }, { reason: "comment", line: 1 })).toEqual({ status: "newer" });
+    expect((await store.findReadable(meta.id))?.meta.id).toBe(meta.id);
+  });
+
+  test("片付けに失敗しても、すでに読めない。失敗は記録に残る", async () => {
+    const failures: unknown[] = [];
+    const failing = new ShareStore(bucket, (e) => failures.push(e));
+    const { meta } = await create("Plan.md", { assets: [png("A".repeat(16))], html: "<p>OLD_BODY</p>" });
+    const realDelete = bucket.delete.bind(bucket);
+    bucket.delete = async () => {
+      throw new Error("r2 down");
+    };
+    const result = await failing.block((await failing.find(meta.id))!, note, { reason: "comment", line: 2 });
+    bucket.delete = realDelete;
+    expect(result.status).toBe("blocked");
+    expect(await failing.findReadable(meta.id)).toBeNull();
+    expect(failures.length).toBeGreaterThan(0);
+    // オフにすると、残った写しも消える
+    await failing.turnOff(meta.id);
+    expect(bucket.dump()).not.toContain("OLD_BODY");
+  });
+});

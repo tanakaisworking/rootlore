@@ -4,8 +4,8 @@
 import { GitHubUnauthorized } from "./commit";
 import { readBlobBytes, lookupBlobs, readNoteAt, type RepoAt } from "./share_github";
 import { cleanImage } from "./share_image";
-import { IMAGE_TYPES, imageCandidates, imageExtension, parseNote, renderNote, ShareTooLarge } from "./share_render";
-import { newToken, repoKey, type Content, type Found, type NewAsset, type ShareMeta, type ShareStore, MAX_PATH_BYTES } from "./share_store";
+import { IMAGE_TYPES, imageCandidates, imageExtension, parseNote, renderNote, ShareRefused, ShareTooLarge } from "./share_render";
+import { newToken, repoKey, type Blocked, type Content, type Found, type NewAsset, type ShareMeta, type ShareStore, MAX_PATH_BYTES } from "./share_store";
 
 /** 保存したら公開ページも自動で更新するか。false なら、保存では公開ページを変えず、持ち主が更新ボタンを押したときに反映する */
 export const AUTO_PUBLISH = true;
@@ -156,7 +156,8 @@ export function isSharablePath(path: string): boolean {
 
 export type CreateResult =
   | { status: "created" | "exists"; meta: ShareMeta }
-  | { status: "bad_path" | "not_found" | "too_large" | "limit" | "busy" };
+  | { status: "bad_path" | "not_found" | "too_large" | "limit" | "busy" }
+  | { status: "comment_unclear"; line: number };
 
 /** ノートを公開する。すでに公開中なら、そのリンクを返す */
 export async function createShare(store: ShareStore, actor: Actor, owner: Owner, path: string): Promise<CreateResult> {
@@ -173,6 +174,7 @@ export async function createShare(store: ShareStore, actor: Actor, owner: Owner,
   try {
     built = await buildShare({ actor, path, text: note.text, sha: note.oid, sourceAt });
   } catch (e) {
+    if (e instanceof ShareRefused) return { status: "comment_unclear", line: e.line };
     if (e instanceof ShareTooLarge) return { status: "too_large" };
     throw e;
   }
@@ -198,8 +200,8 @@ export async function createShare(store: ShareStore, actor: Actor, owner: Owner,
       const found = await store.find(result.meta.id);
       if (found) {
         const again = await rewrite(store, actor, found, { text: latest.text, sha: latest.oid, sourceAt: checkedAt });
-        if (again.status === "updated") return { status: "created", meta: again.meta };
-        if (again.status === "too_large") await store.markStale(result.meta.id);
+        // 保存のあとの版が公開できない形になっていたら、公開ページは読めない状態（blocked）で返る
+        if (again.status === "updated" || again.status === "blocked") return { status: "created", meta: again.meta };
       }
     }
   } catch (e) {
@@ -210,7 +212,15 @@ export async function createShare(store: ShareStore, actor: Actor, owner: Owner,
   return result;
 }
 
-export type RefreshResult = { status: "updated" | "unchanged"; meta: ShareMeta } | { status: "gone" | "newer" | "too_large" };
+/** blocked は、今の内容が公開できない形（コメントの範囲を判断できない、重すぎる）で、公開ページを読めない状態にした */
+export type RefreshResult = { status: "updated" | "unchanged" | "blocked"; meta: ShareMeta } | { status: "gone" | "newer" };
+
+/** 公開を断る理由なら、その内容を返す（一時的な失敗は null。呼び出し側は投げ直す） */
+function refusal(error: unknown): Blocked | null {
+  if (error instanceof ShareRefused) return { reason: error.reason, line: error.line };
+  if (error instanceof ShareTooLarge) return { reason: "too_large" };
+  return null;
+}
 
 /** 内容を作り直して差し替える。別の更新に先を越されたら、読み直してやり直す（3回まで） */
 async function rewrite(store: ShareStore, actor: Actor, found: Found, note: { text: string; sha: string; sourceAt: number }): Promise<RefreshResult> {
@@ -220,8 +230,15 @@ async function rewrite(store: ShareStore, actor: Actor, found: Found, note: { te
     try {
       built = await buildShare({ actor, path: current.meta.path, text: note.text, sha: note.sha, sourceAt: note.sourceAt, existing: current.meta });
     } catch (e) {
-      if (e instanceof ShareTooLarge) return { status: "too_large" };
-      throw e;
+      // 公開できない形になった。前の内容を出し続けると、隠すつもりで直した人の前の本文が見えてしまうので、公開ページを読めなくする
+      // （直して保存すれば、同じリンクでまた読める）。GitHub に届かないなどの一時的な失敗は、ここに来ず、前の内容のまま「古い」印になる
+      const why = refusal(e);
+      if (!why) throw e;
+      const blocked = await store.block(current, { sha: note.sha, sourceAt: note.sourceAt }, why);
+      if (blocked.status === "blocked") return blocked;
+      if (blocked.status !== "retry") return { status: blocked.status };
+      current = await store.find(current.meta.id);
+      continue;
     }
     const result = await store.update(current, {
       ...built.content,
@@ -309,8 +326,7 @@ export function createShareSync(opts: {
               continue;
             }
             const bytes = Uint8Array.from(atob(note.content), (c) => c.charCodeAt(0));
-            const result = await rewrite(store, actor, found, { text: new TextDecoder().decode(bytes), sha: note.sha, sourceAt });
-            if (result.status === "too_large") await store.markStale(found.meta.id);
+            await rewrite(store, actor, found, { text: new TextDecoder().decode(bytes), sha: note.sha, sourceAt });
           } catch (e) {
             await store.markStale(found.meta.id).catch(() => {});
             opts.report("update", e);

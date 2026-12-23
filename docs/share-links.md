@@ -6,7 +6,7 @@ Decided on 2026-12-23. A note can be shared with anyone who has its link. The li
 
 - A read-only page with the note's text and the images it shows. Nothing else from the repository.
 - Left out: frontmatter, comments (`%%…%%` and HTML comments), links to other notes (shown as plain text), embedded notes, backlinks, tags as links, footnotes, raw HTML, and images from other sites. An image appears only if the note shows it and it is a PNG, JPEG, GIF, or WebP file. SVG, PDF, and AVIF are not shared.
-- Comments are removed after the note is parsed, in one pass over the whole note, which keeps three states: text, inside a comment, and inside code. Whatever is inside a comment (code blocks, links, images, headings, tables) is dropped, and a marker inside code is not a marker. A comment that is never closed hides everything after it. A comment that starts in one block (a quote, a list item, a link) and ends in another drops the block it crosses. When a shape is unclear, it is left out rather than shown. `worker/share_comments.test.ts` builds thousands of combinations and checks that nothing from inside a comment ever reaches the page.
+- Comments are handled by one rule: **remove only what can be removed for certain, and refuse to share the rest.** After the note is parsed into a tree, a comment is removed only if its opening mark (`%%` or `<!--`) and its closing mark (`%%` or `-->`) are in the same part of the tree (one piece of text, or one raw HTML part, which is never shown anyway). Then every string in the tree is checked, except code (code blocks and inline code): text, HTML, image descriptions, link and definition targets and titles, footnote names, and the strings of part types the code does not know. If a `%%`, `<!--`, or `-->` is still there, the note is **not shared** and the owner is told which line to look at. Notes that use `%%` for something else (`50%%`) or write `-->` as an arrow in plain text are refused the same way. Marks inside code are not comment marks and are shown as written. Why this is enough is written in the header of `worker/share_comments.ts`: a comment that crosses parts leaves its opening mark unmatched in some part, and an unmatched mark is always found and refused, so nothing from inside a comment can be shown. The same goes for marks in image descriptions or link targets, which are never removed, only refused. Character references (`&#37;&#37;`) and backslash escapes (`\%\%`) turn into mark characters in the tree; when the marks in the tree differ from the marks written in the note, the note is refused, because such marks can shift which marks pair up. `worker/share_comments.test.ts` checks this with about 21,000 mechanical combinations and 12,000 generated notes against an independent reference: whenever a note is shared, nothing from inside a comment is on the page.
 - Names of other notes are not shown even in odd forms. `[[Folder/*x*/Note]]` (a marker inside the name splits it into several parts), `[label](name with spaces.md)` (not read as a link), and the like show only the label, or nothing.
 - Images are copied without location and other details (EXIF, XMP, IPTC, comments, thumbnails, text chunks, trailing data). The photo's orientation is kept as a small EXIF that holds only the orientation. JPEG, PNG, GIF, and WebP are handled (`worker/share_image.ts`). If an image is damaged or cannot be cleaned safely, it is not shared and the dialog says so. AVIF cannot be cleaned safely, so it is not shared, and the dialog says why.
 - The id is 128 random bits (22 characters). The URL has no note name, repository name, or owner name. Turning sharing off and on again makes a new id, so an old link stays dead.
@@ -46,8 +46,25 @@ Turning a note on first claims the note's index entry (`x/…`, only if it does 
 - Turn sharing off: the person who turned it on (also after they disconnect Rootlore from the repository or lose access), or anyone who can write to the same repository. Account → Shared notes lists the person's own shares, and, for people who can write to the open repository, the shares of that repository with who shared each one.
 - Admins (`ADMIN_LOGINS`) can stop a page at `/v/admin/share` by pasting its link.
 - All changes need the signed-in session, the repository header (`X-Rootlore-Repo`), and the same site as origin. They are rate limited per person. Reads of shared pages are rate limited per address.
-- Limits: 50 shared notes per person, 256 KB of text, 20 images per page (5 MB each, 10 MB in total). The dialog says which images were left out and why.
-- Shape limits, checked before the note is parsed (`SHAPE` in `worker/share_render.ts`): quotes nested more than 12 deep, a line indented more than 80 columns, and more than 500 emphasis, bracket, or backtick marks in one paragraph (or list item, heading, or table row) are refused as too large. Inside a fenced code block and an HTML block the limit is 10,000 per run of lines without a blank line, and indentation is not limited there (a line that Markdown does not read as a fence, such as one whose info text has a backtick, or one inside an HTML block, is not counted as a fence). Code indented by four spaces, and fences indented four or more columns (for example inside a nested list), count like text. Parsing time grows much faster than the size for such notes (a 250 KB note of nested quotes took 20 seconds), and the Worker would be busy for everyone meanwhile. A 256 KB note of ordinary text, lists, and tables takes about 0.4–2 seconds in Node.
+- Limits: 50 shared notes per person, 256 KB of text, 2,500 non-empty lines, 20 images per page (5 MB each, 10 MB in total). The dialog says which images were left out and why.
+- Shape limits, checked before the note is parsed (`SHAPE` and `checkShape` in `worker/share_render.ts`). They do not read Markdown. They count what a line looks like, whether or not it is inside code, so a shape the counter misreads cannot get past it. A note over any limit is refused as too large, and the dialog suggests breaking long runs with blank lines or splitting the note. Parsing time grows much faster than the size for some shapes (a 250 KB note of nested quotes took 20 seconds, a tight list of 33,000 items 3.5 seconds, 20,000 quotes separated by blank lines 23 seconds), and the Worker would be busy for everyone meanwhile.
+  - A *chunk* is a run of lines separated by lines of only spaces and tabs. Nothing else ends a chunk, so a line of only a full-width space or only `>` does not. Marks that slow the parser (`* _ ~ = [ ] ( ) !` backtick and `<`) are counted per chunk, at most 5,000 in one chunk. The squares of the chunk counts are added up for the whole note, at most 25,000,000 (the time for a run of emphasis marks grows with the square of the count).
+  - At most 2,500 non-empty lines (the time for quotes, headings with an underline, and list items grows with the square of the line count).
+  - At most 15,000 parts in total: the marks above, table separators (`|`), and the container marks at the start of lines.
+  - At most 16 container marks (`>`, a bullet, or a number, mixed or not) at the start of one line, and at most 120 columns of leading indent (a tab is 4).
+- How the values were chosen (Mac mini, a real workerd with R2): each limit is about 1.2 to 2.5 times the largest value in 551 real Markdown files, and with all limits at their maximum the slowest note that is accepted takes under half a second. Shapes that are accepted at the limit, from slowest: a chunk of 5,000 emphasis marks (about 0.5 s), 2,500 quotes separated by blank lines with emphasis (0.36 s), a 2,400-row table (0.33 s), a 3-level loose list with emphasis (0.2 s), a table of 7,000 columns (0.17 s), and 250 KB of plain text (0.12 s). A table of what each limit would refuse:
+
+  | Limit | Value | Largest in 551 real files | Refused of 551 |
+  | --- | --- | --- | --- |
+  | Marks in one chunk | 5,000 | 3,950 | 0 |
+  | Sum of squares | 25,000,000 | 15,655,125 | 0 |
+  | Non-empty lines | 2,500 | 2,072 | 0 |
+  | Parts in total | 15,000 | 7,430 | 0 |
+  | Container marks per line | 16 | 2 | 0 |
+  | Leading indent | 120 | 84 | 0 |
+  | Text size | 256 KB | 112 KB | 0 |
+
+  Pasting 30, 100, and 400 lines of source code into a note (60 files each, in a fence, in a list item, in a nested list item, and indented by four spaces) was never refused. Of the 551 files, one is refused, for a comment (a diagram file that uses `-->` as an arrow in plain text).
 
 ### When a note's place is reused
 
@@ -56,6 +73,15 @@ A shared note can disappear outside Rootlore (on GitHub, in the Mac app, with gi
 - A save that creates a new note (no previous version) at a shared note's path turns that share off instead of updating it.
 - A rename or move onto a path that has a share turns that share off first (the destination had no file when the move was made, so the share is left over). The same goes for any share under a destination folder.
 - Limit: if a note is deleted and a note with the same name is created, both outside Rootlore, Rootlore cannot tell it from an edit and updates the page when the owner next opens the app. The page then shows the new note's text under the old link.
+
+## When a shared note can no longer be shared
+
+An edit can turn a shared note into one that is refused: Rootlore cannot tell where a comment ends, or the note is over a limit. Showing the previous copy would be wrong, because the person who edited may have meant to hide that text (they put it inside a comment, for example). So the page stops being readable:
+
+- The page answers 404, like a link that was never shared. The saved page and images are deleted from the bucket after `meta.json` is switched (a conditional write, like every other change), so a failure while deleting leaves nothing readable. Turning sharing off later deletes whatever is left.
+- The dialog and Account → Shared notes say that the page cannot be opened, why, and which line to look at. The link and the Stop button stay. Saving a note that is fine again rebuilds the page at the same link, with the same id.
+- A temporary failure (GitHub cannot be reached, a rate limit) is different. Nobody changed what may be shown, so the previous copy stays and the page is marked out of date, as before.
+- Turning sharing on for a note that is refused fails with the same reason and creates nothing.
 
 ## Keeping the page up to date
 

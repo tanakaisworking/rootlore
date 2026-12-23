@@ -1,7 +1,7 @@
 // 公開ページの本文を作る。ノートの Markdown を、許可したものだけの HTML にする（スクリプト・フォーム・生の HTML は通さない）。
 // 流れは Markdown → mdast（GFM）→ 私たちの整形（ウィキリンク・コメント・画像・リンクの扱い）→ hast → hast-util-sanitize（許可リスト）。
 // 画像は parseNote が参照を集め、取れたものだけ renderNote が /s/<ID>/a/<画像ID> に置き換える（worker/share_sync.ts）。
-// 出さないもの: frontmatter、コメント（%%…%% と HTML コメント。木にしたあとで外す。pruneComments）、ほかのノートへのリンク先、ノートの埋め込み、外部画像、脚注、生の HTML
+// 出さないもの: frontmatter、コメント（%%…%% と HTML コメント。外せる形だけ外し、判断できなければ公開を断る。worker/share_comments.ts）、ほかのノートへのリンク先、ノートの埋め込み、外部画像、脚注、生の HTML
 
 import type { Element, ElementContent, Root as HastRoot } from "hast";
 import { toHtml } from "hast-util-to-html";
@@ -11,6 +11,9 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toHast } from "mdast-util-to-hast";
 import { gfm } from "micromark-extension-gfm";
+import { pruneComments, ShareRefused } from "./share_comments";
+
+export { ShareRefused };
 
 /** 画像として出せる種類（SVG と PDF は出さない） */
 export const IMAGE_TYPES: Record<string, string> = {
@@ -48,72 +51,6 @@ export function imageExtension(target: string): string | null {
 export function stripFrontmatter(text: string): string {
   const match = /^\uFEFF?---[ \t]*\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(text);
   return match ? text.slice(match[0].length) : text;
-}
-
-/**
- * コメント（%%…%%、<!-- … -->）を、木にしたあとで外す。
- * 文章を切り分けてから外すと、コメントの中のコードブロックなどで切れ目が合わなくなり、隠したはずの中身が出る。
- * そこで、ノート全体を Markdown の解析に任せ、できた木を文書の順に1回だけ歩く。歩きながら「本文」「コメントの中」の
- * 2つの状態を持ち、コードブロックやインラインコードの中の印は（解析がコードと見たものなので）印と数えない。
- * コメントの中にあるものは、コードブロック・リンク・画像・見出しなども含め、まるごと捨てる。
- * 閉じが無いコメントは、そこから後ろをすべて捨てる。コメントの開始と終了が別の入れ物にまたがる形は、またがった入れ物ごと捨てる。
- * 迷う形は、出さない側に倒す
- */
-type CommentMode = "%%" | "-->" | null;
-
-function pruneComments(tree: Root): void {
-  let mode: CommentMode = null;
-  /** 文字の中の印を読み、コメントの外の文字だけ返す */
-  const visible = (value: string, rawHtml = false): string => {
-    let out = "";
-    let i = 0;
-    while (i < value.length) {
-      if (mode === null) {
-        // 生の HTML（出さない）の中では、%% は印と数えない。<!-- だけ見る
-        const percent = rawHtml ? -1 : value.indexOf("%%", i);
-        const html = value.indexOf("<!--", i);
-        const at = percent < 0 ? html : html < 0 ? percent : Math.min(percent, html);
-        if (at < 0) {
-          out += value.slice(i);
-          break;
-        }
-        out += value.slice(i, at);
-        mode = at === percent ? "%%" : "-->";
-        i = at + (mode === "%%" ? 2 : 4);
-      } else {
-        const end = value.indexOf(mode, i);
-        if (end < 0) break;
-        i = end + mode.length;
-        mode = null;
-      }
-    }
-    return out;
-  };
-  const walk = (parent: Parents): void => {
-    const kept: Nodes[] = [];
-    for (const child of parent.children as Nodes[]) {
-      const before = mode;
-      if (child.type === "text") {
-        const value = visible(child.value);
-        if (value) kept.push({ ...child, value });
-        continue;
-      }
-      if (!("children" in child)) {
-        // 生の HTML は出さない。ただし中の <!-- と --> は読む（閉じの無い HTML コメントが、入れ物の終わりで切れても、そこから後ろを捨てるため）
-        if (child.type === "html") visible(child.value, true);
-        else if (mode === null) kept.push(child);
-        continue;
-      }
-      const hadChildren = (child as Parents).children.length > 0;
-      walk(child as Parents);
-      // リンクは、行き先がコメントの中にあるかもしれないので、またがったら捨てる
-      const straddles = (child.type === "link" || child.type === "linkReference") && (before !== null || mode !== before);
-      if (straddles || (hadChildren && (child as Parents).children.length === 0)) continue;
-      kept.push(child);
-    }
-    (parent.children as Nodes[]) = kept;
-  };
-  walk(tree);
 }
 
 function lastSegment(target: string): string {
@@ -325,135 +262,95 @@ function tidy(parent: Parents, definitions: Map<string, string>, imageRefs: Set<
 }
 
 /**
- * 解析の前に、形の偏ったノートを断る。Markdown の解析は、入れ子や記号の並びによっては、大きさのわりに何十秒もかかり、
- * その間ほかの人の要求も待たされる。普通のノートに出てくる量より十分大きい上限を置き、超えたら ShareTooLarge("source")
+ * 解析の前に、形の偏ったノートを断る。Markdown の解析は、記号の並びや入れ子、行の数によっては、大きさのわりに何十秒もかかり、
+ * その間ほかの人の要求も待たされる。ここでは Markdown の構造（コード・引用・箇条書き・表・HTML ブロック・見出し）を読まず、
+ * 行の見た目だけで数える。構造を読んで数え方を変えると、読み違えた形がすり抜けた。コードの中かどうかも問わない。
+ *   - 半角空白とタブだけの行で区切った塊ごとに、解析が遅くなる記号（強調・かっこ・バッククォート・<）の数を数える（chunkMarks）。
+ *     塊の途中で数を戻すのは、その空白だけの行だけ。
+ *   - 塊ごとの記号の数の2乗を、ノート全体で足す（work）。強調の記号を並べた形は、記号の数の2乗に近い時間がかかる。
+ *     小さい塊がたくさんあっても時間が積み上がらないようにするため。
+ *   - 空でない行の数（lines）。引用・見出し（下線つき）・箇条書きを並べた形は、行の数の2乗に近い時間がかかる。
+ *   - 記号、表の区切り（|）、入れ物の印の合計（nodes）。1つ1つが解析結果の1つの部品になり、数に比例して時間がかかる。
+ *   - 1行の先頭に並ぶ入れ物の印（>、箇条書き、番号。混在も）の数と、字下げの幅（containers、indent）。
+ * 超えたら ShareTooLarge("source")。値の決め方と測った時間は docs/share-links.md
  */
 export const SHAPE = {
-  /** 引用（>）の入れ子の深さ */
-  quoteDepth: 12,
-  /** 1行の先頭の空白（箇条書きの入れ子の深さ）。タブは4つと数える */
-  indent: 80,
-  /** 1つの段落（空行か、箇条書き・見出し・表の行の始まりで区切った塊）の中の、強調（* _ ~ =）・かっこ（[ ] ( ) !）・バッククォートの記号の数 */
-  marks: 500,
-  /**
-   * コードブロック（フェンス）と HTML ブロックの中の塊の上限。どちらも解析が安いので、ゆるくする（数百行のコードが通る）。
-   * ここで取り違えて、実際は段落の行にゆるい上限を使っても、時間が数倍で済むよう、上限は置く
-   */
-  lenientMarks: 10000,
+  /** 1行の先頭に並ぶ入れ物の印の数 */
+  containers: 16,
+  /** 1行の先頭の字下げの幅（タブは4）。入れ物の印のあいだの空白も数える */
+  indent: 120,
+  /** 1つの塊の中の、記号の数 */
+  chunkMarks: 5000,
+  /** 塊ごとの記号の数の2乗の合計 */
+  work: 25_000_000,
+  /** 空でない行の数 */
+  lines: 2500,
+  /** 記号、表の区切り、入れ物の印の合計 */
+  nodes: 15000,
 };
 
-const HTML_BLOCK_NAMES =
-  "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul";
-
-/** HTML ブロックの始まりの行か（CommonMark の 1〜7）。終わりの印があるものは、その正規表現を返す。空行で終わるものは "blank" */
-function htmlBlockStart(rest: string, afterBlank: boolean): RegExp | "blank" | null {
-  if (!rest.startsWith("<")) return null;
-  if (/^<(script|pre|style|textarea)(\s|>|$)/i.test(rest)) return /<\/(script|pre|style|textarea)>/i;
-  if (rest.startsWith("<!--")) return /-->/;
-  if (rest.startsWith("<?")) return /\?>/;
-  if (rest.startsWith("<![CDATA[")) return /\]\]>/;
-  if (/^<![A-Za-z]/.test(rest)) return />/;
-  if (new RegExp("^</?(" + HTML_BLOCK_NAMES + ")(\\s|/?>|$)", "i").test(rest)) return "blank";
-  // 7: 1つのタグだけの行。段落の途中からは始められない
-  if (afterBlank && /^(<[A-Za-z][A-Za-z0-9-]*(\s[^>]*)?\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>)\s*$/.test(rest)) return "blank";
-  return null;
-}
-
-const HEADING = /^#{1,6}([ \t]|$)/;
-const THEMATIC_BREAK = /^(?:\*[ \t]*){3,}$|^(?:-[ \t]*){3,}$|^(?:_[ \t]*){3,}$/;
+/** 解析が遅くなる記号。* _ ~ = [ ] ( ) ! バッククォート < */
+const SLOW_MARKS = new Set([42, 95, 126, 61, 91, 93, 40, 41, 33, 96, 60]);
+const PIPE = 124;
 
 export function checkShape(text: string): void {
   let marks = 0;
-  let fence: { char: string; size: number; quoted: boolean } | null = null;
-  /** 開いている HTML ブロックの終わり（空行で終わるときは "blank"）と、引用の中で開いたか */
-  let html: { end: RegExp | "blank"; quoted: boolean } | null = null;
-  let afterBlank = true;
+  let work = 0;
+  let lines = 0;
+  let nodes = 0;
+  const closeChunk = () => {
+    work += marks * marks;
+    marks = 0;
+    if (work > SHAPE.work) throw new ShareTooLarge("source");
+  };
   for (const line of text.split("\n")) {
-    const head = /^[ \t>]*/.exec(line)![0];
-    let width = 0;
-    let depth = 0;
-    let after = 0;
-    for (const ch of head) {
-      if (ch === ">") {
-        depth++;
-        after = 0;
-      } else {
-        width += ch === "\t" ? 4 : 1;
-        after += ch === "\t" ? 4 : 1;
-      }
+    // 先頭の入れ物の印と字下げ
+    let i = 0;
+    let containers = 0;
+    let indent = 0;
+    for (;;) {
+      while (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9) indent += line.charCodeAt(i++) === 9 ? 4 : 1;
+      const ch = line[i];
+      const next = line.charCodeAt(i + 1);
+      const spaced = next === 32 || next === 9;
+      if (ch === ">") i += 1;
+      else if ((ch === "-" || ch === "*" || ch === "+") && spaced) i += 1;
+      else if (ch !== undefined && ch >= "0" && ch <= "9") {
+        let j = i;
+        while (j < line.length && j - i < 10 && line[j]! >= "0" && line[j]! <= "9") j++;
+        const after = line.charCodeAt(j + 1);
+        if (!((line[j] === "." || line[j] === ")") && (after === 32 || after === 9))) break;
+        i = j + 1;
+      } else break;
+      containers++;
     }
-    const rest = line.slice(head.length);
-    const quoted = depth > 0;
-    const blank = rest.trim() === "";
-    // 引用の中で開いたフェンス・HTML ブロックは、引用が終わると終わる。引用の外で開いた HTML ブロックは、引用の行が来ると終わる（フェンスは、閉じる行まで続く）
-    if ((!quoted && fence?.quoted) || (!quoted && html?.quoted) || (quoted && html && !html.quoted)) {
-      if (!quoted && fence?.quoted) fence = null;
-      if (html && html.quoted !== quoted) html = null;
-      marks = 0;
-    }
-    const fenceable = after <= (quoted ? 4 : 3);
-    let lenient = false;
-    if (fence) {
-      lenient = true;
-      const close = /^(`{3,}|~{3,})[ \t]*$/.exec(rest);
-      if (fenceable && close && close[1]![0] === fence.char && close[1]!.length >= fence.size) {
-        fence = null;
-        marks = 0;
-        // フェンスのあとは、新しい段落が始まる
-        afterBlank = true;
-        continue;
-      }
-    } else if (html) {
-      lenient = true;
-      if (html.end === "blank" ? blank : html.end.test(rest)) {
-        html = null;
-        marks = 0;
-      }
-    } else if (fenceable) {
-      const open = /^(`{3,}|~{3,})/.exec(rest);
-      // バッククォートのフェンスは、同じ行（情報の文字）にバッククォートがあるとフェンスにならない（インラインコードになる）
-      if (open && !(open[1]![0] === "`" && rest.slice(open[0].length).includes("`"))) {
-        fence = { char: open[1]![0]!, size: open[1]!.length, quoted };
-        marks = 0;
-        afterBlank = false;
-        continue;
-      }
-      const start = htmlBlockStart(rest, afterBlank);
-      if (start) {
-        // 終わりが同じ行にあれば、その行だけで終わる
-        const endsHere = start !== "blank" && start.test(rest.slice(1));
-        if (!endsHere) html = { end: start, quoted };
-        lenient = true;
-        marks = 0;
-      }
-    }
-    // 引用の深さは、HTML ブロックなどの取り違えがあっても守る。字下げは、コードや HTML の中では守るものが無い
-    if (depth > SHAPE.quoteDepth || (!lenient && width > SHAPE.indent)) throw new ShareTooLarge("source");
-    if (blank) {
-      marks = 0;
-      afterBlank = true;
+    if (containers > SHAPE.containers || indent > SHAPE.indent) throw new ShareTooLarge("source");
+    if (i >= line.length && containers === 0) {
+      // 半角空白とタブだけの行。ここで塊が変わる
+      closeChunk();
       continue;
     }
-    // 見出しと区切り線のあとは、新しい段落が始まる
-    afterBlank = HEADING.test(rest) || THEMATIC_BREAK.test(rest);
-    if (!lenient && /^([-*+]|\d{1,9}[.)])[ \t]|^#{1,6}[ \t]|^\|/.test(rest)) marks = 0;
-    const limit = lenient ? SHAPE.lenientMarks : SHAPE.marks;
-    for (let i = head.length; i < line.length; i++) {
-      const ch = line.charCodeAt(i);
-      // * _ ~ = [ ] ( ) ! `
-      if (ch === 42 || ch === 95 || ch === 126 || ch === 61 || ch === 91 || ch === 93 || ch === 40 || ch === 41 || ch === 33 || ch === 96) {
-        if (++marks > limit) throw new ShareTooLarge("source");
-      }
+    if (++lines > SHAPE.lines) throw new ShareTooLarge("source");
+    // 入れ物の印も、解析結果の部品になる
+    if ((nodes += containers) > SHAPE.nodes) throw new ShareTooLarge("source");
+    for (; i < line.length; i++) {
+      const code = line.charCodeAt(i);
+      if (SLOW_MARKS.has(code)) {
+        if (++marks > SHAPE.chunkMarks || ++nodes > SHAPE.nodes) throw new ShareTooLarge("source");
+      } else if (code === PIPE && ++nodes > SHAPE.nodes) throw new ShareTooLarge("source");
     }
   }
+  closeChunk();
 }
 
 /** frontmatter とコメントを外し、Markdown を木にする。画像の参照を集める。fallbackTitle は見出しが無いときの題名（ファイル名） */
 export function parseNote(text: string, fallbackTitle: string): PreparedNote {
-  const source = stripFrontmatter(text.replace(/\r\n?/g, "\n"));
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const source = stripFrontmatter(normalized);
   checkShape(source);
   const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
-  pruneComments(tree);
+  // 取り除いた frontmatter の行数（行番号を、ノートの先頭から数えるため）
+  pruneComments(tree, source, (normalized.match(/\n/g)?.length ?? 0) - (source.match(/\n/g)?.length ?? 0));
   const definitions = new Map<string, string>();
   collectDefinitions(tree, definitions);
   const imageRefs = new Set<string>();

@@ -3288,6 +3288,18 @@ html[data-theme="dark"] .sb-notifications > div {
   font-size: 13px;
 }
 
+.vw-share-blocked {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger-color);
+  border-radius: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+
+  p { margin: 0 0 4px !important; }
+  p:last-child { margin-bottom: 0 !important; }
+}
+
 .vw-share-skipped {
   margin-top: 10px;
   color: var(--subtle-color);

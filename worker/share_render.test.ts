@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { checkShape, imageCandidates, parseNote, renderNote, ShareTooLarge, stripFrontmatter } from "./share_render";
+import { checkShape, imageCandidates, parseNote, renderNote, SHAPE, ShareRefused, ShareTooLarge, stripFrontmatter } from "./share_render";
 
 const BASE = "/s/abc/a/";
 const render = (text: string, images: Record<string, string> = {}) =>
@@ -19,10 +19,10 @@ describe("frontmatter とコメント", () => {
     expect(html).toContain("%%fenced%%");
   });
 
-  test("閉じの無いコメントは、そこから後ろを出さない", () => {
-    expect(render("public\n\n%% private\n\nmore private")).not.toMatch(/private/);
-    expect(render("public <!-- private")).not.toContain("private");
-    expect(render("# T\n\nvisible\n\n%% never closed\n\nhidden")).not.toContain("hidden");
+  test("閉じの無いコメントは、公開を断る（範囲を判断できない）", () => {
+    expect(() => render("public\n\n%% private\n\nmore private")).toThrow(ShareRefused);
+    expect(() => render("public <!-- private")).toThrow(ShareRefused);
+    expect(() => render("# T\n\nvisible\n\n%% never closed\n\nhidden")).toThrow(ShareRefused);
   });
 });
 
@@ -157,93 +157,104 @@ describe("ほかのノートの名前が出ない書き方", () => {
   });
 });
 
-describe("解析の前の上限", () => {
-  test("引用の入れ子が深すぎるノートは断る", () => {
-    expect(() => parseNote(">".repeat(200) + " a", "t")).toThrow(ShareTooLarge);
-    expect(() => parseNote("> ".repeat(8) + "a", "t")).not.toThrow();
+describe("解析の前の上限（構造を読まず、行の見た目だけで数える）", () => {
+  const T = "\x60";
+  const refused = (text: string) => expect(() => parseNote(text, "t")).toThrow(ShareTooLarge);
+  const accepted = (text: string) => expect(() => parseNote(text, "t")).not.toThrow();
+  const marks = (n: number) => "*a_ ".repeat(n / 2);
+
+  test("1行の先頭に並ぶ入れ物の印の数。引用・箇条書き・番号・混在のどれも数える", () => {
+    refused(">".repeat(200) + " a");
+    refused("- ".repeat(SHAPE.containers + 1) + "a");
+    refused("1. ".repeat(SHAPE.containers + 1) + "a");
+    refused("- > 1. ".repeat(10) + "a");
+    refused("> - ".repeat(10) + "a");
+    accepted("> ".repeat(8) + "a");
+    accepted("- ".repeat(SHAPE.containers) + "a");
+    // 箇条書きの印でない * や - は数えない
+    accepted("*a* **b** -c 1.d");
   });
 
-  test("箇条書きの入れ子が深すぎるノートは断る", () => {
-    expect(() => parseNote(" ".repeat(200) + "- a", "t")).toThrow(ShareTooLarge);
+  test("字下げの幅。空白もタブも数える", () => {
+    refused(" ".repeat(200) + "- a");
+    refused("\t".repeat(40) + "a");
+    refused("- " + " ".repeat(SHAPE.indent) + "- a");
+    accepted(" ".repeat(60) + "- a");
   });
 
-  test("1つの段落に強調やかっこの記号が並びすぎるノートは断る。段落や箇条書きを分ければ通る", () => {
-    expect(() => parseNote("*a_ ".repeat(2000), "t")).toThrow(ShareTooLarge);
-    expect(() => parseNote("![[".repeat(2000), "t")).toThrow(ShareTooLarge);
-    expect(() => parseNote("*a_ ".repeat(100) + "\n\n" + "*a_ ".repeat(100), "t")).not.toThrow();
-    expect(() => parseNote(Array.from({ length: 3000 }, () => "- **a** [b](c)").join("\n"), "t")).not.toThrow();
+  test("空白だけの行で区切った塊ごとに、記号の数を数える。コードの中も同じ", () => {
+    refused(marks(SHAPE.chunkMarks + 2));
+    refused(marks(SHAPE.chunkMarks + 2).replace(/ /g, "\n"));
+    refused("![[".repeat(2000));
+    refused("<!-- ".repeat(SHAPE.chunkMarks + 1));
+    // 空白だけの行で区切れば通る（半角空白とタブだけの行も）
+    accepted(marks(1000) + "\n\n" + marks(1000));
+    accepted(marks(1000) + "\n \t\n" + marks(1000));
+    // コードブロックの中も、塊の記号の数は同じ。空行で区切ったコードは通る
+    const code = "if (a[i] == (b)) { f(x_y, [1, 2]); }";
+    accepted("# T\n\n" + T.repeat(3) + "js\n" + Array.from({ length: 300 }, (_, i) => code + (i % 20 === 19 ? "\n" : "")).join("\n").replace(/\n\n/g, "\n\n") + "\n" + T.repeat(3));
+    refused(T.repeat(3) + "\n" + Array.from({ length: 1000 }, () => code).join("\n") + "\n" + T.repeat(3));
+  });
+
+  test("空白だけでない行（全角空白・入れ物の印だけの行）は、塊を区切らない", () => {
+    refused(marks(2600) + "\n\u3000\n" + marks(2600));
+    refused(marks(2600) + "\n\u00a0\n" + marks(2600));
+    refused(marks(2600) + "\n>\n" + marks(2600));
+    refused(marks(2600) + "\n-\n" + marks(2600));
+  });
+
+  test("塊ごとの記号の数の2乗の合計に上限がある。小さい塊なら、たくさんあっても通る", () => {
+    const big = marks(SHAPE.chunkMarks);
+    accepted(big);
+    refused([big, big].join("\n\n"));
+    accepted(Array.from({ length: 30 }, () => marks(100)).join("\n\n"));
+  });
+
+  test("空でない行の数に上限がある。引用・見出し・箇条書きを大量に並べた形は、行の数の2乗に近い時間がかかる", () => {
+    refused(Array.from({ length: SHAPE.lines + 1 }, () => "> a").join("\n\n"));
+    refused(Array.from({ length: SHAPE.lines + 1 }, () => "a\n===").join("\n\n"));
+    refused(Array.from({ length: SHAPE.lines + 1 }, () => "- a").join("\n"));
+    accepted(Array.from({ length: 1000 }, () => "- a").join("\n"));
+    accepted(Array.from({ length: SHAPE.lines }, () => "text").join("\n"));
+  });
+
+  test("記号・表の区切り・入れ物の印の合計に上限がある。表の列を並べた形も数える", () => {
+    refused(Array.from({ length: 2000 }, () => "| a | b | c | d | e | f | g |").join("\n"));
+    refused("|" + "a|".repeat(SHAPE.nodes));
+    refused(Array.from({ length: 1000 }, () => "> ".repeat(16) + "a").join("\n\n"));
+    accepted(Array.from({ length: 100 }, () => "| a | b | c | d |").join("\n"));
+  });
+
+  test("普通のノートは通る（見出し、段落、リスト、表、コード、リンク）", () => {
+    accepted(
+      [
+        "# Title",
+        "",
+        "Some **bold**, *italic*, `code` and a [link](https://example.com).",
+        "",
+        "- one",
+        "- two",
+        "  - nested",
+        "",
+        "| a | b |",
+        "|---|---|",
+        "| 1 | 2 |",
+        "",
+        "> quote",
+        "",
+        T.repeat(3),
+        "code",
+        T.repeat(3),
+      ].join("\n"),
+    );
     expect(() => checkShape("# Title\n\nplain text only")).not.toThrow();
   });
 
-  const line = "if (a[i] == (b)) { f(x_y, [1, 2]); }";
-  const lines = (n: number, prefix = "") => Array.from({ length: n }, () => prefix + line).join("\n");
-
-  test("コードブロックの中は、ゆるい上限で数える（数百行のコードは通る）", () => {
-    expect(() => parseNote("# T\n\n```js\n" + lines(300) + "\n```\n\nafter", "t")).not.toThrow();
-    expect(() => parseNote("~~~\n" + lines(300) + "\n~~~", "t")).not.toThrow();
-    // 引用の中のフェンスも同じ。抜けたあとの段落に、コードの記号を持ち越さない
-    expect(() => parseNote("> ```js\n" + lines(300, "> ") + "\n> ```\n\nafter *x*", "t")).not.toThrow();
-    expect(() => parseNote("> ```js\n" + lines(39, "> ") + "\nparagraph *with* **marks** [a](b)", "t")).not.toThrow();
-    // 段落の中なら断る
-    expect(() => parseNote(lines(300), "t")).toThrow(ShareTooLarge);
-    // コードの中でも、極端に多ければ断る
-    expect(() => parseNote("```\n" + lines(1000), "t")).toThrow(ShareTooLarge);
-  });
-
-  test("コードブロックの中の字下げは、上限に入れない。引用記号の並びは入れる", () => {
-    expect(() => parseNote("```xml\n" + " ".repeat(120) + "<a/>\n```", "t")).not.toThrow();
-    expect(() => parseNote("```\n" + ">".repeat(40) + " x\n```", "t")).toThrow(ShareTooLarge);
-  });
-
-  test("情報の文字にバッククォートがある行は、フェンスではない（インラインコードの段落になる）", () => {
-    expect(() => parseNote("``` js `x`\n" + lines(300), "t")).toThrow(ShareTooLarge);
-    expect(() => parseNote("```code fence```\n" + lines(300), "t")).toThrow(ShareTooLarge);
-    // ~ のフェンスは、情報にバッククォートがあってもフェンス
-    expect(() => parseNote("~~~ `x`\n" + lines(100) + "\n~~~", "t")).not.toThrow();
-  });
-
-  test("HTML ブロックの中のフェンスらしい行は、フェンスの始まりではない", () => {
-    // HTML ブロック（空行まで）の中のフェンスらしい行のあとが、実際は段落
-    expect(() => parseNote("<div>\n```\n</div>\n\n" + lines(300), "t")).toThrow(ShareTooLarge);
-    // HTML コメントは、空行をはさんでも --> まで続く。そのあとが段落
-    expect(() => parseNote("<!--\n\n```\n-->\n" + lines(300), "t")).toThrow(ShareTooLarge);
-    expect(() => parseNote("<pre>\n\n```\n</pre>\n" + lines(300), "t")).toThrow(ShareTooLarge);
-    // 段落の途中の <x> は HTML ブロックではない
-    expect(() => parseNote("text\n<x>\n" + lines(300), "t")).toThrow(ShareTooLarge);
-    // HTML ブロックの中の長い行は、ゆるい上限で通る
-    expect(() => parseNote("<div>\n" + lines(300) + "\n</div>", "t")).not.toThrow();
-  });
-
-  test("引用の中で開いた HTML ブロックは、引用が終わると終わる（そのあとの段落は普通に数える）", () => {
-    const paragraph = Array.from({ length: 300 }, () => "text *with* **marks** [a](b) _x_").join("\n");
-    for (const open of ["> <!--", "> <?", "> <script>", "> <div>"]) {
-      expect(() => parseNote(open + "\n" + paragraph, "t")).toThrow(ShareTooLarge);
-    }
-    // 引用の外で開いた HTML ブロックも、引用の行が来ると終わる
-    expect(() => parseNote("<!--\n> x\n" + paragraph, "t")).toThrow(ShareTooLarge);
-  });
-
-  test("見出しやフェンスのあとの1行だけのタグは、HTML ブロックとして読む（段落ではない）", () => {
-    const paragraph = Array.from({ length: 300 }, () => "text *with* **marks** [a](b) _x_").join("\n");
-    expect(() => parseNote("# T\n<br>\n" + paragraph, "t")).not.toThrow();
-    expect(() => parseNote("```\nx\n```\n<my-el>\n" + paragraph, "t")).not.toThrow();
-    // 段落の途中の1行だけのタグは、HTML ブロックではない
-    expect(() => parseNote("text\n<br>\n" + paragraph, "t")).toThrow(ShareTooLarge);
-    // 区切り線のあとも段落が切れる。「-」だけの行は区切り線ではない
-    expect(() => parseNote("---\n<br>\n" + paragraph, "t")).not.toThrow();
-    expect(() => parseNote("_ _ _\n<br>\n" + paragraph, "t")).not.toThrow();
-    expect(() => parseNote("-\n<br>\n" + paragraph, "t")).toThrow(ShareTooLarge);
-  });
-
-  test("閉じていない引用の中のフェンスは、引用が終わると終わる", () => {
-    expect(() => parseNote("> ```\n> x\n\n" + lines(300), "t")).toThrow(ShareTooLarge);
-  });
-
-  test("開きだけが並ぶノートも、上限の手前なら時間がかからない", () => {
+  test("上限の手前なら時間がかからない（開きだけが並ぶ形）", () => {
     const started = performance.now();
-    parseNote(("==a".repeat(160) + "\n\n").repeat(400), "t");
-    parseNote(("[[a".repeat(160) + "\n\n").repeat(400), "t");
-    parseNote(("![[".repeat(160) + "\n\n").repeat(400), "t");
+    parseNote(("==a".repeat(160) + "\n\n").repeat(30), "t");
+    parseNote(("[[a".repeat(160) + "\n\n").repeat(30), "t");
+    parseNote(("![[".repeat(160) + "\n\n").repeat(30), "t");
     expect(performance.now() - started).toBeLessThan(5000);
   });
 });
