@@ -235,7 +235,11 @@ async function rewrite(store: ShareStore, actor: Actor, found: Found, note: { te
       const why = refusal(e);
       if (!why) throw e;
       const blocked = await store.block(current, { sha: note.sha, sourceAt: note.sourceAt }, why);
-      if (blocked.status === "blocked") return blocked;
+      if (blocked.status === "blocked") {
+        // 公開ページを止めたことを、運用の記録に残す（理由の種類だけ。リンクの ID・ノート名・行番号は書かない）。上限が厳しすぎないかを後から見るため
+        console.log(JSON.stringify({ stage: "share-blocked", reason: why.reason }));
+        return blocked;
+      }
       if (blocked.status !== "retry") return { status: blocked.status };
       current = await store.find(current.meta.id);
       continue;

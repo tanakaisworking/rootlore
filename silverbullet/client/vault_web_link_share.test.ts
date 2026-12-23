@@ -71,9 +71,11 @@ describe("文言", () => {
     const text = errorMessage("comment_unclear", 12);
     expect(text).toContain("12");
     expect(text).toMatch(/%%/);
-    expect(blockedMessage({ reason: "comment", line: 12 })).toBe(text);
+    // 公開中のノートの説明は、「共有できません」とは言わない（リンクはオンのまま、読めないだけ）
+    expect(blockedMessage({ reason: "comment", line: 12 })).toContain("12");
+    expect(blockedMessage({ reason: "comment", line: 12 })).not.toBe(text);
     expect(errorMessage("comment_unclear")).not.toContain("undefined");
-    expect(blockedMessage({ reason: "too_large" })).toBe(errorMessage("too_large"));
+    expect(blockedMessage({ reason: "too_large" })).toMatch(/2,500/);
   });
 
   test("どの失敗にも、次にすることが分かる文がある", () => {

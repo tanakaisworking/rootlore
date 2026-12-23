@@ -216,6 +216,10 @@ describe("解析の前の上限（構造を読まず、行の見た目だけで�
     refused(Array.from({ length: SHAPE.lines + 1 }, () => "- a").join("\n"));
     accepted(Array.from({ length: 1000 }, () => "- a").join("\n"));
     accepted(Array.from({ length: SHAPE.lines }, () => "text").join("\n"));
+    // 上限の手前の、長い一覧（1行1項目）は通る。書式つきなら、1つの塊の記号の数（5,000）まで
+    accepted(Array.from({ length: SHAPE.lines }, () => "- [ ] task").join("\n"));
+    accepted(Array.from({ length: 600 }, () => "- **a** [b](c)").join("\n"));
+    accepted(Array.from({ length: 1200 }, (_, i) => "- **a** [b](c)" + (i % 100 === 99 ? "\n" : "")).join("\n"));
   });
 
   test("記号・表の区切り・入れ物の印の合計に上限がある。表の列を並べた形も数える", () => {

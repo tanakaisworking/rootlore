@@ -93,31 +93,41 @@ export function skippedMessages(skipped: Record<string, number>): string[] {
   return reasons.filter(([key]) => (skipped[key] ?? 0) > 0).map(([key, text]) => text(skipped[key]!));
 }
 
-/** コメントの範囲を判断できないときの説明（どの行か分かるときは行番号つき） */
-function commentMessage(line: number | undefined): string {
-  const near = line ? t(`（${line}行目付近）`, ` (near line ${line})`) : "";
-  return t(
-    `コメントの範囲を判断できないため、共有できません${near}。コメント（%% … %% や <!-- … -->）は同じ段落の中で開いて閉じるか、余分な印を取り除いてください。`,
-    `Can't share this note because Rootlore can't tell where a comment ends${near}. Open and close each comment (%% … %% or <!-- … -->) in the same paragraph, or remove the stray marks.`,
-  );
+/** （N行目付近）。どの行か分かるときだけ */
+function nearLine(line: number | undefined): string {
+  return line ? t(`（${line}行目付近）`, ` (near line ${line})`) : "";
 }
 
-/** 公開中のノートが公開できない形になっているときの、理由の説明 */
+/** 公開中のノートが公開できない形になっているときの、理由と直し方 */
 export function blockedMessage(blocked: SharedBlocked): string {
-  if (blocked.reason === "comment") return commentMessage(blocked.line);
-  return errorMessage("too_large");
+  if (blocked.reason === "comment") {
+    const near = nearLine(blocked.line);
+    return t(
+      `コメントの範囲を判断できません${near}。コメント（%% … %% や <!-- … -->）は、強調・リンク・コード・画像・空行をはさまずに開いて閉じてください。文章の中の %% や --> は取り除いてください。`,
+      `Rootlore can't tell where a comment ends${near}. Open and close each comment (%% … %% or <!-- … -->) without emphasis, links, code, images, or blank lines in between. Remove any %% or --> that is part of normal text.`,
+    );
+  }
+  return t(
+    "ノートが大きすぎるか、行・記号・入れ子・字下げが多すぎます（256 KB、2,500 行まで）。長い段落や一覧は空行で区切るか、ノートを分けてください。",
+    "This note is too large, or has too many lines, symbols, nested items, or too much indentation (up to 256 KB and 2,500 lines). Break long runs of text with blank lines, or split the note.",
+  );
 }
 
 export function errorMessage(code: ShareErrorCode, line?: number): string {
   switch (code) {
-    case "comment_unclear":
-      return commentMessage(line);
+    case "comment_unclear": {
+      const near = nearLine(line);
+      return t(
+        `コメントの範囲を判断できないため、共有できません${near}。コメント（%% … %% や <!-- … -->）は、強調・リンク・コード・画像・空行をはさまずに開いて閉じてください。文章の中の %% や --> は取り除いてください。`,
+        `Can't share this note because Rootlore can't tell where a comment ends${near}. Open and close each comment (%% … %% or <!-- … -->) without emphasis, links, code, images, or blank lines in between. Remove any %% or --> that is part of normal text.`,
+      );
+    }
     case "permission":
       return t("このリポジトリに書き込める人だけが共有できます。", "Only people who can write to this repository can share its notes.");
     case "too_large":
       return t(
-        "ノートが大きすぎるか、行や記号や入れ子が多すぎて共有できません（256 KB、2,500 行まで）。長い段落や一覧は空行で区切るか、ノートを分けてください。",
-        "This note is too large or has too many lines, symbols, or nested items to share (up to 256 KB and 2,500 lines). Break long runs of text with blank lines, or split the note.",
+        "ノートが大きすぎるか、行・記号・入れ子・字下げが多すぎて共有できません（256 KB、2,500 行まで）。長い段落や一覧は空行で区切るか、ノートを分けてください。",
+        "This note is too large, or has too many lines, symbols, nested items, or too much indentation, to share (up to 256 KB and 2,500 lines). Break long runs of text with blank lines, or split the note.",
       );
     case "limit":
       return t("共有できるノートは50件までです。使っていないリンクをオフにしてください。", "You can share up to 50 notes. Turn off links you no longer need.");
