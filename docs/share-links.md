@@ -50,7 +50,7 @@ Turning a note on first claims the note's index entry (`x/…`, only if it does 
 - Limits: 50 shared notes per person, 256 KB of text, 2,500 non-empty lines, 20 images per page (5 MB each, 10 MB in total). The dialog says which images were left out and why.
 - Shape limits, checked before the note is parsed (`SHAPE` and `checkShape` in `worker/share_render.ts`). They do not read Markdown. They count what a line looks like, whether or not it is inside code, so a shape the counter misreads cannot get past it. A note over any limit is refused as too large, and the dialog suggests breaking long runs with blank lines or splitting the note. Parsing time grows much faster than the size for some shapes (a 250 KB note of nested quotes took 20 seconds, a tight list of 33,000 items 3.5 seconds, 20,000 quotes separated by blank lines 23 seconds), and the Worker would be busy for everyone meanwhile.
   - A *chunk* is a run of lines separated by lines of only spaces and tabs. Nothing else ends a chunk, so a line of only a full-width space or only `>` does not. Marks that slow the parser (`* _ ~ = [ ] ( ) !` backtick and `<`) are counted per chunk, at most 5,000 in one chunk. The squares of the chunk counts are added up for the whole note, at most 25,000,000 (the time for a run of emphasis marks grows with the square of the count).
-  - At most 10,000,000 for the sum, over all chunks, of the number of `<` in a chunk times the number of characters in that chunk. An unclosed `<?` or `<!A` makes the parser read to the end of the chunk, once for each `<`, so the time follows this product (a chunk of 2,500 of them in 117 KB took 2.6 seconds; 5,000 in 234 KB took 11.8 seconds).
+  - At most 10,000,000 for the sum, over all chunks, of (the number of `<`, plus the number of backticks right after a backslash) in a chunk times the number of characters in that chunk. An unclosed `<?` or `<!A` makes the parser read to the end of the chunk, once for each `<`, so the time follows this product (a chunk of 2,500 of them in 117 KB took 2.6 seconds; 5,000 in 234 KB took 11.8 seconds). A backtick after a backslash behaves the same way: it opens a code span of length 1, but the search for the end of a code span does not skip the backslash and sees runs of length 2, so no end is found (2,500 of them in 125 KB took 6.5 seconds in the real workerd).
   - At most 2,500 non-empty lines (the time for quotes, headings with an underline, and list items grows with the square of the line count).
   - At most 15,000 parts in total: the marks above, table separators (`|`), and the container marks at the start of lines.
   - At most 16 container marks (`>`, a bullet, or a number, mixed or not) at the start of one line, and at most 120 columns of leading indent (a tab is 4).
@@ -60,7 +60,7 @@ Turning a note on first claims the note's index entry (`x/…`, only if it does 
   | --- | --- | --- | --- |
   | Marks in one chunk | 5,000 | 3,950 | 0 |
   | Sum of squares | 25,000,000 | 15,655,125 | 0 |
-  | Sum of `<` count × chunk length | 10,000,000 | 2,029,011 | 0 |
+  | Sum of (`<` and escaped backtick count) × chunk length | 10,000,000 | 2,029,011 | 0 |
   | Non-empty lines | 2,500 | 2,072 | 0 |
   | Parts in total | 15,000 | 7,430 | 0 |
   | Container marks per line | 16 | 2 | 0 |

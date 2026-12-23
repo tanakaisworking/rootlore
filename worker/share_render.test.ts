@@ -218,6 +218,9 @@ describe("解析の前の上限（構造を読まず、行の見た目だけで�
     refused("x " + ("<?" + F).repeat(5000));
     refused("x " + ("<!A" + F).repeat(2500));
     refused("x " + ("<" + F).repeat(2500));
+    // バックスラッシュの直後のバッククォートも同じ（コードの終わりを探す側と長さが合わず、閉じが見つからない）
+    refused("<> " + ("``xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx word wordword word word xxxxxxxx\\").repeat(2400) + "+ ");
+    accepted("a \`b` and \`c` more text. ".repeat(40));
     // 塊ごとの積は、ノート全体で足す（塊を並べても、時間は積み上がる）
     refused(Array.from({ length: 12 }, () => ("<?" + F).repeat(460)).join("\n\n"));
     // 小さい塊に区切れば、< がたくさんあっても通る

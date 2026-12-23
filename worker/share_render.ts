@@ -287,7 +287,11 @@ export const SHAPE = {
   chunkMarks: 5000,
   /** 塊ごとの記号の数の2乗の合計 */
   work: 25_000_000,
-  /** 塊ごとの、"<" の数 × 塊の文字数を、ノート全体で足した値。閉じない "<?" や "<!A" は、"<" の1つごとに塊の終わりまで読み進むので、この積に比例して遅くなる */
+  /**
+   * 塊ごとの、「"<" と、バックスラッシュの直後のバッククォートの数」× 塊の文字数を、ノート全体で足した値。閉じない "<?" や "<!A" は、"<" の1つごとに
+   * 塊の終わりまで読み進む。バックスラッシュの直後のバッククォート（"\`"）は、字句の上では長さ1の開きだが、コードの終わりを探す側は
+   * バックスラッシュを読み飛ばさず長さ2の並びと見るので、閉じが見つからず、1つごとに塊の終わりまで読み進む。どちらもこの積に比例して遅くなる
+   */
   ltWork: 10_000_000,
   /** 空でない行の数 */
   lines: 2500,
@@ -349,7 +353,7 @@ export function checkShape(text: string): void {
     for (; i < line.length; i++) {
       const code = line.charCodeAt(i);
       if (SLOW_MARKS.has(code)) {
-        if (code === 60) lt++;
+        if (code === 60 || (code === 96 && line.charCodeAt(i - 1) === 92)) lt++;
         if (++marks > SHAPE.chunkMarks || ++nodes > SHAPE.nodes) throw new ShareTooLarge("source");
       } else if (code === PIPE && ++nodes > SHAPE.nodes) throw new ShareTooLarge("source");
     }
