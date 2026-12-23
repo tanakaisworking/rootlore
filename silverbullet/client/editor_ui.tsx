@@ -50,6 +50,7 @@ import {
   vaultWebTitleFor,
   vaultWebTopBarName,
 } from "./components/vault_web_dialogs.tsx";
+import { Onboarding } from "./components/vault_web_onboarding_view.tsx";
 import { SidebarBackdrop } from "./components/vault_web_sidebar_backdrop.tsx";
 import { isNarrowScreen, MOBILE_MEDIA_QUERY } from "./lib/mobile.ts";
 import {
@@ -767,6 +768,7 @@ export class MainUI {
             />
           )}
           <div id="sb-editor" />
+          <Onboarding client={client} />
           {/* vault-web: 画面の枠を描いてから最初のページが開くまで（プラグインの読み込みなど、数秒かかる）、
               本文の場所に読み込み中の印を出す。index.html の起動中の印（scripts/build.mjs）は枠を描いた時点で消える */}
           {!viewState.current && (

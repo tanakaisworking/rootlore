@@ -137,6 +137,9 @@ async function copyAssets(dist: string) {
   await cp("client/images/logo-dock.png", `${dist}/logo-dock.png`);
   // Avoid loading the 405 KB original for a ~26 CSS px wordmark.
   await cp("client/images/logo-dock-96x96.png", `${dist}/logo-dock-96x96.png`);
+  // vault-web: 初回の案内のロゴ（docs/brand を縮小したもの）
+  await cp("client/images/rootlore-logo-horizontal.png", `${dist}/rootlore-logo-horizontal.png`);
+  await cp("client/images/rootlore-logo-horizontal-dark.png", `${dist}/rootlore-logo-horizontal-dark.png`);
   // vault-web: リンクを貼ったときの絵（index.html の og:image）
   await cp("client/images/og-image.png", `${dist}/og-image.png`);
 

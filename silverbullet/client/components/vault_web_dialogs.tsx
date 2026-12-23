@@ -18,6 +18,7 @@ import {
   Github,
   Globe,
   HardDrive,
+  HelpCircle,
   Lock,
   Monitor,
   Moon,
@@ -50,6 +51,7 @@ import { ReleaseNotesView } from "./vault_web_release_notes_view.tsx";
 import { PageFrame as CommonPageFrame } from "./vault_web_page_frame.tsx";
 import { githubApiFetch, loginUrl } from "../vault_web_fetch.ts";
 import { clearLastSync, readLastSync, subscribeLastSync } from "../vault_web_last_sync.ts";
+import { openOnboarding } from "../vault_web_onboarding.ts";
 import { hasDesktopApp, readLinkTarget, saveLinkTarget } from "../vault_web_open_in_app.ts";
 import { clearAllDrafts } from "../vault_web_save.ts";
 import { errorReportsEnabled, saveErrorReportsSetting } from "../vault_web_error_reports.ts";
@@ -499,6 +501,14 @@ function SettingsPage({ client }: { client: Client }) {
       <McpSection client={client} />
       {/* Obsidian で編集する同期フォルダ（デスクトップ版だけ。同期は CLI の常駐が続ける） */}
       {isDesktopApp() && <ObsidianSyncSection client={client} />}
+      <SettingsSection icon={<HelpCircle size={16} />} title={t("使い方", "How it works")}>
+        <p className="vw-dialog-note">
+          {t("Rootlore でできることを、3つの画面でもう一度見られます。", "See what Rootlore does again in three short screens.")}
+        </p>
+        <Button onClick={() => openOnboarding()}>
+          <IconLabel icon={<HelpCircle size={15} />}>{t("使い方を見る", "See how it works")}</IconLabel>
+        </Button>
+      </SettingsSection>
       <SettingsSection icon={<AlertCircle size={16} />} title={t("エラーの報告", "Error reports")}>
         <div className="vw-switch-row">
           <Switch
