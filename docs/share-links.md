@@ -35,6 +35,8 @@ Objects in the bucket:
 
 Every change to `meta.json` is a conditional write (If-Match on the etag it read, or If-None-Match: * to create). An update writes its new page and images first, then switches `meta.json` only if it is unchanged. Turning off first replaces `meta.json` with a tombstone (the page stops being readable at that moment), then deletes the page, images, and indexes. If an update loses the race, it deletes what it wrote and the share stays off. The tombstone is kept, so an id is never reused and a late update cannot bring a page back. If clean-up fails halfway, the page is already unreadable, and the next off or admin stop finishes the delete.
 
+Turning a note on first claims the note's index entry (`x/…`, only if it does not exist yet) with a body that holds the new id, so two people turning on the same note at once end up with one link. The new share becomes visible only if the claim is still the one it made when it writes the index (a conditional write on the claim's etag). A claim that has no `meta.json` and is older than two minutes counts as abandoned and is taken over or cleaned up.
+
 ## Who can do what
 
 - Turn sharing on: someone who can write to the repository they have open (checked with GitHub when they turn it on).

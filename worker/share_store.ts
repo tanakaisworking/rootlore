@@ -265,8 +265,9 @@ export class ShareStore {
       infos.map(async (info) => {
         const stored = await this.read(info.id);
         if (stored?.stored.state === "on") return stored.stored;
-        // 作っている最中（または放棄された）索引は消さない。片付けは create の引き継ぎに任せる
-        if (info.claimedAt) return null;
+        // 作っている最中の索引（meta がまだ無く、claim が新しい）は消さない。古くなった claim は放棄されたものとして消す
+        const claimedAt = Date.parse(info.claimedAt ?? "");
+        if (!stored && Number.isFinite(claimedAt) && Date.now() - claimedAt < CLAIM_TTL_MS) return null;
         // オフになったあとで索引だけ残ったもの。読むついでに消す。一覧を取ってからの間に、同じキーが別の ID に
         // 取り直されていたら消さない（R2 の削除は条件付きにできないので、消す直前に確かめる）
         const key = await keyOf(info);
@@ -281,11 +282,11 @@ export class ShareStore {
   /** 索引を書く。noteEtag を渡すと、ノートの索引は「自分が取った claim のまま」のときだけ書く（奪われていたら false） */
   private async writeIndexes(meta: ShareMeta, noteEtag?: string): Promise<boolean> {
     const customMetadata = indexInfo(meta) as unknown as Record<string, string>;
-    const [note] = await Promise.all([
-      this.bucket.put(await noteKey(meta.repo, meta.path), empty, { customMetadata, ...(noteEtag ? { onlyIf: { etagMatches: noteEtag } } : {}) }),
-      this.bucket.put(ownerKey(meta.ownerId, meta.id), empty, { customMetadata }),
-    ]);
-    return note !== null;
+    // ノートの索引を先に書く。奪われていたら持ち主の一覧には載せない
+    const note = await this.bucket.put(await noteKey(meta.repo, meta.path), empty, { customMetadata, ...(noteEtag ? { onlyIf: { etagMatches: noteEtag } } : {}) });
+    if (note === null) return false;
+    await this.bucket.put(ownerKey(meta.ownerId, meta.id), empty, { customMetadata });
+    return true;
   }
 
   private async putAssets(id: string, assets: NewAsset[]): Promise<void> {
@@ -312,7 +313,10 @@ export class ShareStore {
     const key = await noteKey(input.repo, input.path);
     const now = new Date().toISOString();
     const claim = { customMetadata: { id, path: input.path, repo: clip(input.repo, 200), ownerId: input.ownerId, claimedAt: now } };
-    let claimed = await this.bucket.put(key, empty, { ...claim, ...createOnly() });
+    // claim の本文は ID の文字列にする。R2 の etag は本文から決まるので、本文が同じ（空）だと、claim が別の操作に
+    // 取り替わっても etag が同じになり、下の所有確認（etagMatches）が効かなくなる
+    const claimBody = new TextEncoder().encode(id);
+    let claimed = await this.bucket.put(key, claimBody, { ...claim, ...createOnly() });
     if (!claimed) {
       const existing = await this.bucket.head(key);
       if (!existing) return { status: "busy" };
@@ -327,7 +331,7 @@ export class ShareStore {
         if (Number.isFinite(claimedAt) && Date.now() - claimedAt < CLAIM_TTL_MS) return { status: "busy" };
       }
       // オフ（墓標）になったあとに残った索引、または放棄された索引。いまの etag のときだけ引き継ぐ
-      claimed = await this.bucket.put(key, empty, { ...claim, onlyIf: { etagMatches: existing.etag } });
+      claimed = await this.bucket.put(key, claimBody, { ...claim, onlyIf: { etagMatches: existing.etag } });
       if (!claimed) return { status: "busy" };
     }
     const version = newToken();

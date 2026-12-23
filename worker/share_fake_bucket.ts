@@ -4,9 +4,13 @@ import type { ShareBucket } from "./share_store";
 
 type Stored = { body: Uint8Array; etag: string; customMetadata: Record<string, string>; contentType?: string };
 
+async function etagOf(body: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
+  return [...digest.slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export class FakeBucket implements ShareBucket {
   readonly objects = new Map<string, Stored>();
-  private counter = 0;
   /** put の直前に呼ばれる（条件を確かめる前）。競合を起こすために使う */
   beforePut?: (key: string) => Promise<void>;
   puts: string[] = [];
@@ -31,7 +35,11 @@ export class FakeBucket implements ShareBucket {
     return s ? this.toObject(key, s) : null;
   }
 
+  /** head の直前に呼ばれる。一覧と削除のあいだの入れ替わりを起こすために使う */
+  beforeHead?: (key: string) => Promise<void>;
+
   async head(key: string): Promise<any> {
+    await this.beforeHead?.(key);
     const s = this.objects.get(key);
     return s ? this.toObject(key, s) : null;
   }
@@ -50,7 +58,8 @@ export class FakeBucket implements ShareBucket {
       typeof value === "string" ? new TextEncoder().encode(value) : value instanceof ArrayBuffer ? new Uint8Array(value) : (value as Uint8Array);
     const stored: Stored = {
       body: new Uint8Array(body),
-      etag: "etag-" + ++this.counter,
+      // 本物の R2 と同じく、etag は本文から決まる（同じ本文なら同じ etag）。ただし本文が違えば必ず違う
+      etag: await etagOf(new Uint8Array(body)),
       customMetadata: options.customMetadata ?? {},
       contentType: options.httpMetadata?.contentType,
     };

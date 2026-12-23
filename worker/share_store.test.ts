@@ -100,6 +100,46 @@ describe("公開する", () => {
     for (const key of bucket.keys("s/").filter((k) => k.endsWith("meta.json"))) expect(await bucket.get(key).then((o: any) => o.json())).toMatchObject({ state: "off" });
   });
 
+  test("オフの索引を掃除するとき、一覧を取ってから別の ID に取り直されていたら消さない", async () => {
+    const first = await create("Plan.md");
+    // meta だけをオフの墓標にして、索引が残った状態にする
+    await bucket.put("s/" + first.meta.id + "/meta.json", JSON.stringify({ v: 1, id: first.meta.id, state: "off", ownerId: "42", offAt: new Date().toISOString() }));
+    let swapped = false;
+    bucket.beforeHead = async (key) => {
+      if (key.startsWith("x/") && !swapped) {
+        swapped = true;
+        await bucket.put(key, new TextEncoder().encode("z".repeat(22)), { customMetadata: { id: "z".repeat(22), path: "Plan.md", repo: REPO, ownerId: "43", claimedAt: new Date().toISOString() } });
+      }
+    };
+    expect(await store.listRepo(REPO)).toEqual([]);
+    bucket.beforeHead = undefined;
+    expect(swapped).toBe(true);
+    expect(bucket.keys("x/")).toHaveLength(1);
+    expect((await bucket.head(bucket.keys("x/")[0]!)).customMetadata.id).toBe("z".repeat(22));
+  });
+
+  test("放棄された claim（meta が無く、十分古い）は、一覧を引くときに片付く", async () => {
+    const realDelete = bucket.delete.bind(bucket);
+    bucket.beforePut = async (key) => {
+      if (key.includes("/a/")) throw new Error("crash");
+    };
+    bucket.delete = async () => {};
+    await expect(create("Plan.md", { assets: [png("A".repeat(16))] })).rejects.toThrow("crash");
+    bucket.beforePut = undefined;
+    bucket.delete = realDelete;
+    expect(bucket.keys("x/")).toHaveLength(1);
+    expect(await store.listRepo(REPO)).toEqual([]);
+    expect(bucket.keys("x/")).toHaveLength(1);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 3 * 60_000);
+      expect(await store.listRepo(REPO)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(bucket.keys("x/")).toEqual([]);
+  });
+
   test("止まって放棄された索引（meta が無く、十分古い）は、次のオンで引き継ぐ", async () => {
     // 1つ目が画像のところで落ち、後片付けもできなかった状態（索引だけ残る）
     const realDelete = bucket.delete.bind(bucket);
