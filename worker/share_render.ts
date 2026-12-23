@@ -335,7 +335,8 @@ export function checkShape(text: string): void {
       else if (ch === "[" && line[i + 1] === "^") {
         // 脚注の定義（[^名前]:）も入れ物。解析器は、そのあとも入れ子として読む
         let j = i + 2;
-        while (j < line.length && line[j] !== "]" && line[j] !== " " && line[j] !== "\t") j++;
+        // 名前の中の \] は打ち消し（解析器の labelEscape と同じ）。読み飛ばす
+        while (j < line.length && line[j] !== "]" && line[j] !== " " && line[j] !== "\t") j += line[j] === "\\" ? 2 : 1;
         if (line[j] !== "]" || line[j + 1] !== ":") break;
         i = j + 2;
       }

@@ -69,10 +69,19 @@ export function isSharablePath(path: string | undefined): path is string {
   );
 }
 
-/** 公開機能が使える画面か（Worker が有効にしていて、リポジトリを開いている） */
+/** 公開機能を使える画面か（Worker が有効にしていて、この人が SHARE_LOGINS に載っていて、リポジトリを開いている）。オンにする操作も出す */
 export function shareAvailable(client: Pick<Client, "bootConfig">): boolean {
   const config = client.bootConfig as { shareEnabled?: boolean; githubRepo?: Repo | null; connected?: boolean };
   return config.shareEnabled === true && !!config.githubRepo && config.connected !== false;
+}
+
+/**
+ * 公開中のノートの一覧・オフ・更新を出す画面か。上に加えて、SHARE_LOGINS に載っていないが、前に公開したノートが残っている人
+ * （shareManage）。この人には、オンにする操作は出さない
+ */
+export function shareManageAvailable(client: Pick<Client, "bootConfig">): boolean {
+  const config = client.bootConfig as { shareEnabled?: boolean; shareManage?: boolean; githubRepo?: Repo | null; connected?: boolean };
+  return (config.shareEnabled === true || config.shareManage === true) && !!config.githubRepo && config.connected !== false;
 }
 
 export function repoKeyOf(repo: Repo): string {
@@ -357,19 +366,22 @@ async function localSha(client: Client, path: string): Promise<string | undefine
 }
 
 export function registerLinkShare(client: Client, hook: CommandHook): void {
-  if (!shareAvailable(client)) return;
+  if (!shareManageAvailable(client)) return;
   const shares = linkShares(client);
-  hook.registerCommand({
-    name: shareLinkCommand,
-    run: async () => {
-      if (!isSharablePath(client.currentPath())) {
-        client.ui.flashNotification(t("このページは共有できません。共有できるのは、リポジトリ内のノートのみです。", "This page can't be shared. Only notes in the repository can be shared."), "error");
-        return;
-      }
-      shares.setDialog(true);
-      void shares.load();
-    },
-  });
+  // 共有のダイアログ（オンにする操作を含む）は、オンにできる人だけ
+  if (shareAvailable(client)) {
+    hook.registerCommand({
+      name: shareLinkCommand,
+      run: async () => {
+        if (!isSharablePath(client.currentPath())) {
+          client.ui.flashNotification(t("このページは共有できません。共有できるのは、リポジトリ内のノートのみです。", "This page can't be shared. Only notes in the repository can be shared."), "error");
+          return;
+        }
+        shares.setDialog(true);
+        void shares.load();
+      },
+    });
+  }
   // 同期が終わるたびに（この端末が GitHub の今の内容を読み込んだあと）、一覧を読み直して古い公開を直す。
   // 同期の知らせが届かない環境のために、15秒たっても動いていなければ1度だけ動かす
   const reconcile = () => void shares.load().then(() => shares.reconcile((path) => localSha(client, path)));

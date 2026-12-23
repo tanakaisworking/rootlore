@@ -18,7 +18,7 @@ import { APP_PREFIX, appPaths } from "./paths";
 import { proxyGitHub } from "./proxy";
 import { shareApi } from "./share_api";
 import { adminShareOff, adminSharePage } from "./share_admin";
-import { shareEnabled, shareOpenTo, shareSyncFor } from "./share_env";
+import { shareEnabled, shareOpenTo, shareStore, shareSyncFor } from "./share_env";
 import { githubUser } from "./share_github";
 import { sharePublic } from "./share_public";
 
@@ -69,6 +69,17 @@ async function loginOf(c: Context<{ Bindings: Env }>): Promise<string | null> {
 }
 
 /**
+ * 公開中のノートを持っているか（SHARE_LOGINS に載っていない人にも、一覧とオフを出すため）。機能が有効なときだけ、R2 を1回引く。
+ * 読めなければ false（画面に出さないだけで、API の一覧とオフは使える）
+ */
+async function ownsShares(c: Context<{ Bindings: Env }>): Promise<boolean> {
+  const store = shareStore(c.env);
+  const userId = devToken(c) ? undefined : (await readSession(c))?.userId;
+  if (!store || !userId) return false;
+  return (await store.listOwner(userId).catch(() => [])).length > 0;
+}
+
+/**
  * 画面が開いているつもりのリポジトリ（X-Rootlore-Repo、client/vault_web_fetch.ts）が、セッションのものと違うか。
  * 別のタブで切り替えたあと、古いタブからの書き込みを新しいリポジトリに入れない（412。409 は版の食い違いに使っている）。
  * 付いていなければ見ない
@@ -89,6 +100,7 @@ function mount(prefix: string) {
   app.get(paths.config, async (c) => {
     const repo = await repoFor(c);
     const connected = !!repo;
+    const open = shareEnabled(c.env) && shareOpenTo(c.env, await loginOf(c));
     return c.json(
       {
         connected,
@@ -109,7 +121,9 @@ function mount(prefix: string) {
         spacePrefixes: [],
         githubRepo: repo,
         // この人に公開の操作を出すか（機能が有効で、SHARE_LOGINS に載っている人だけ。worker/share_env.ts）
-        shareEnabled: shareEnabled(c.env) && shareOpenTo(c.env, await loginOf(c)),
+        shareEnabled: open,
+        // 載っていないが、前に公開したノートが残っている人。画面は、一覧・オフ・更新だけを出す（オンにする操作は出さない）
+        shareManage: !open && (await ownsShares(c)),
         // vault の中身で画面を変えさせない。見た目はブラウザで選ぶテーマで変える（予定）
         // space-lua は同梱の標準ライブラリだけ動く（client/vault_web_trust.ts）
         disableSpaceStyle: true,

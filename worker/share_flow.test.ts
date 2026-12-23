@@ -693,6 +693,8 @@ test("コメントの印があるノートは、オンにできない（最初�
 describe("SHARE_LOGINS", () => {
   const configOf = async (login: string) =>
     ((await (await call("/v/.config", { cookie: await cookie(login, { owner: "me", repo: "notes", branch: "main" }, "7") })).json()) as { shareEnabled: boolean }).shareEnabled;
+  const manageOf = async (login: string, userId: string) =>
+    ((await (await call("/v/.config", { cookie: await cookie(login, { owner: "me", repo: "notes", branch: "main" }, userId) })).json()) as { shareManage: boolean }).shareManage;
   const enableAs = async (login: string, path = "Docs/Plan.md") => enable(path, { cookie: await cookie(login, { owner: "me", repo: "notes", branch: "main" }, login === "me" ? "42" : "7") });
 
   test("未設定・空・カンマだけなら、誰にも出さず、オンにできない（SHARE_ENABLED が true でも）", async () => {
@@ -744,6 +746,12 @@ describe("SHARE_LOGINS", () => {
     // 名前が外れた
     env.SHARE_LOGINS = "someone-else";
     expect(await configOf("me")).toBe(false);
+    // 画面には、一覧とオフだけが出る（shareManage）。前に公開したものが無い人や、載っている人には付かない
+    expect(await manageOf("me", "42")).toBe(true);
+    expect(await manageOf("friend", "7")).toBe(false);
+    env.SHARE_LOGINS = "me";
+    expect(await manageOf("me", "42")).toBe(false);
+    env.SHARE_LOGINS = "someone-else";
     // 閲覧できる
     expect((await call("/s/" + idOf(first))).status).toBe(200);
     // 保存すると、公開ページも自動で更新される

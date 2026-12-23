@@ -5,6 +5,7 @@ import {
   isSharablePath,
   LinkShares,
   shareAvailable,
+  shareManageAvailable,
   skippedMessages,
   type SharedNote,
 } from "./vault_web_link_share.ts";
@@ -48,6 +49,16 @@ describe("共有できるか", () => {
     expect(shareAvailable(client({ shareEnabled: false }))).toBe(false);
     expect(shareAvailable(client({ githubRepo: null }))).toBe(false);
     expect(shareAvailable(client({ connected: false }))).toBe(false);
+  });
+
+  test("SHARE_LOGINS に載っていないが公開中のノートが残っている人には、一覧・オフ・更新だけを出す（オンにする操作は出さない）", () => {
+    const manage = client({ shareEnabled: false, shareManage: true });
+    expect(shareAvailable(manage)).toBe(false);
+    expect(shareManageAvailable(manage)).toBe(true);
+    expect(shareManageAvailable(client())).toBe(true);
+    expect(shareManageAvailable(client({ shareEnabled: false }))).toBe(false);
+    expect(shareManageAvailable(client({ shareEnabled: false, shareManage: true, githubRepo: null }))).toBe(false);
+    expect(shareManageAvailable(client({ shareEnabled: false, shareManage: true, connected: false }))).toBe(false);
   });
 
   test("共有できるのは、隠しフォルダと Library/ の外のノート", () => {
