@@ -6,6 +6,18 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.22",
+    date: "2026-12-24",
+    ja: [
+      "リポジトリをまだつないでいないときに、Rootlore でできることを3画面で案内します。途中で閉じられ、設定の「使い方を見る」からいつでも見直せます。",
+      "Windows で、アプリの起動中に開いた Rootlore のリンクが開かないことがある問題を修正しました。起動が終わると、そのノートが開きます。",
+    ],
+    en: [
+      "If you haven't connected a repository yet, a three-screen introduction shows what you can do with Rootlore. You can skip it, and see it again anytime from \"See how it works\" in Settings.",
+      "On Windows, fixed Rootlore links sometimes not opening when you clicked them while the app was starting. The note now opens once the app is ready.",
+    ],
+  },
+  {
     version: "0.0.21",
     date: "2026-12-23",
     ja: [
