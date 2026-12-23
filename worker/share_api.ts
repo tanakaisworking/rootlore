@@ -155,6 +155,11 @@ shareApi.post("/:id/refresh", async (c) => {
     const result = await refreshShare(ctx.store, actorOf(ctx), found);
     if (result.status === "updated" || result.status === "unchanged") return Response.json({ share: entry(result.meta, ctx) }, { headers: noStore });
     if (result.status === "too_large") return fail("too_large", 413);
+    // 読んでいるあいだに、もっと新しい保存が公開側に入っていた（古い内容では上書きしない）。公開は生きているので、今の内容を返す
+    if (result.status === "newer") {
+      const current = await ctx.store.find(id);
+      if (current) return Response.json({ share: entry(current.meta, ctx) }, { headers: noStore });
+    }
     return Response.json({ gone: true }, { headers: noStore });
   });
 });

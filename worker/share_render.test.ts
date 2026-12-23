@@ -175,6 +175,16 @@ describe("解析の前の上限", () => {
     expect(() => checkShape("# Title\n\nplain text only")).not.toThrow();
   });
 
+  test("コードブロックの中は、記号の数に入れない", () => {
+    const code = Array.from({ length: 300 }, () => "if (a[i] == (b)) { f(x_y, [1, 2]); }").join("\n");
+    expect(() => parseNote("# T\n\n```js\n" + code + "\n```\n\nafter", "t")).not.toThrow();
+    expect(() => parseNote("~~~\n" + code + "\n~~~", "t")).not.toThrow();
+    // 段落の中なら断る
+    expect(() => parseNote(code, "t")).toThrow(ShareTooLarge);
+    // 閉じていないフェンスは、最後までコードブロックなので、数えない
+    expect(() => parseNote("```\n" + code, "t")).not.toThrow();
+  });
+
   test("開きだけが並ぶノートも、上限の手前なら時間がかからない", () => {
     const started = performance.now();
     parseNote(("==a".repeat(160) + "\n\n").repeat(400), "t");

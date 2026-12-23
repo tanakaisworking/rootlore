@@ -517,7 +517,9 @@ test("照合の最中に保存があっても、古い本文に戻らない", as
     expect(saved.status).toBe(200);
     await flush();
   };
-  await call("/v/api/share/" + id + "/refresh", { method: "POST", cookie: await cookie() });
+  const refreshed = await call("/v/api/share/" + id + "/refresh", { method: "POST", cookie: await cookie() });
+  // 公開は生きているので、「無くなった」とは返さず、今の内容を返す
+  expect(await refreshed.json()).toMatchObject({ share: { path: "Docs/Plan.md" } });
   await flush();
   const html = await (await call("/s/" + id)).text();
   expect(html).toContain("third");
@@ -584,4 +586,26 @@ test("オフの削除が途中で失敗しても、リンクは読めない。�
   expect(bucket.dump()).not.toMatch(/Launch plan|Docs\/Plan/);
   expect(bucket.keys("x/")).toEqual([]);
   expect(bucket.keys("u/")).toEqual([]);
+});
+
+test("付加情報を取り除く前に作った写しは、使い回さず、保存のときに整え直す", async () => {
+  gh.setNote("Photos.md", "# Photos\n\n![a](a.png)");
+  gh.setImage("a.png", pngWithText("GPS-SECRET"));
+  const entry = await share(await enable("Photos.md"));
+  const id = idOf(entry);
+  // 取り除く前の写し（印が無く、付加情報が残っている）に戻す
+  const metaKey = "s/" + id + "/meta.json";
+  const meta = JSON.parse(await (await bucket.get(metaKey) as any).text());
+  const assetId = Object.keys(meta.assets)[0]!;
+  delete meta.assets[assetId].clean;
+  await bucket.put(metaKey, JSON.stringify(meta));
+  await bucket.put("s/" + id + "/a/" + assetId, pngWithText("GPS-SECRET"));
+  expect(bucket.dump()).toContain("GPS-SECRET");
+  const saved = await saveNote("Photos.md", "# Photos\n\n![a](a.png)\n\nedited", gh.notes.get("Photos.md")!.oid);
+  expect(saved.status).toBe(200);
+  await flush();
+  expect(bucket.dump()).not.toContain("GPS-SECRET");
+  const html = await (await call("/s/" + id)).text();
+  expect(html).toContain("edited");
+  expect((await call(/src="(\/s\/[^"]+)"/.exec(html)![1]!)).status).toBe(200);
 });

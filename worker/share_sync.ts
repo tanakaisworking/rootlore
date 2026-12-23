@@ -80,7 +80,8 @@ export async function buildShare(input: {
   const blobs = await lookupBlobs(input.actor.token, input.actor.repo, [...new Set([...candidates.values()].flat())]);
 
   const reusable = new Map<string, string>();
-  for (const [id, info] of Object.entries(input.existing?.assets ?? {})) reusable.set(info.src + "\0" + info.oid, id);
+  // 付加情報を取り除いた写しだけを使い回す（それ以前の写しは、取り除く前かもしれないので、取り直して整える）
+  for (const [id, info] of Object.entries(input.existing?.assets ?? {})) if (info.clean) reusable.set(info.src + "\0" + info.oid, id);
 
   const assetByPath = new Map<string, string | null>();
   const images = new Map<string, string>();
@@ -100,13 +101,13 @@ export async function buildShare(input: {
       else if (total + blob.size > LIMITS.imagesTotalBytes) addSkipped(skipped, "too_large_total");
       else {
         const reused = reusable.get(path + "\0" + blob.oid);
-        if (reused) {
+        if (imageExtension(path) === "avif") {
+          // AVIF は、撮影場所などの付加情報を安全に取り除けないので、公開しない（取得も、使い回しもしない）
+          addSkipped(skipped, "avif");
+        } else if (reused) {
           id = reused;
           keep.push(reused);
           total += blob.size;
-        } else if (imageExtension(path) === "avif") {
-          // AVIF は、撮影場所などの付加情報を安全に取り除けないので、公開しない（取得もしない）
-          addSkipped(skipped, "avif");
         } else {
           const bytes = await readBlobBytes(input.actor.token, input.actor.repo, blob.oid, LIMITS.imageBytes);
           if (bytes === null) addSkipped(skipped, "not_found");
@@ -120,7 +121,7 @@ export async function buildShare(input: {
               if (!clean) addSkipped(skipped, type === IMAGE_TYPES.avif ? "avif" : "unprocessable");
               else {
                 id = newToken();
-                added.push({ id, type, bytes: clean.length, src: path, oid: blob.oid, data: clean });
+                added.push({ id, type, bytes: clean.length, src: path, oid: blob.oid, clean: true, data: clean });
                 total += clean.length;
               }
             }
@@ -334,11 +335,23 @@ export function createShareSync(opts: {
         }
         // フォルダごとの移動。中の公開中のノートの場所を付け替える
         const shared = await store.listRepo(key);
-        for (const meta of shared) if (meta.path.startsWith(destination + "/")) await store.turnOff(meta.id);
+        // 1件が失敗しても、残りの付け替えは続ける（止めると、名前を変えただけのノートが古いパスのまま残り、リンクが死ぬ）
+        for (const meta of shared) {
+          if (!meta.path.startsWith(destination + "/")) continue;
+          try {
+            await store.turnOff(meta.id);
+          } catch (e) {
+            opts.report("move", e);
+          }
+        }
         for (const meta of shared) {
           if (!meta.path.startsWith(source + "/")) continue;
-          const found = await store.find(meta.id);
-          if (found) await store.relocate(found, destination + meta.path.slice(source.length));
+          try {
+            const found = await store.find(meta.id);
+            if (found) await store.relocate(found, destination + meta.path.slice(source.length));
+          } catch (e) {
+            opts.report("move", e);
+          }
         }
       });
     },

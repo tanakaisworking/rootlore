@@ -339,7 +339,20 @@ export const SHAPE = {
 
 export function checkShape(text: string): void {
   let marks = 0;
+  // 最上位のコードブロック（フェンス）の中は、解析が安いので、数えない
+  let fence: { char: string; size: number } | null = null;
   for (const line of text.split("\n")) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.size) fence = null;
+      continue;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (open) {
+      fence = { char: open[1]![0]!, size: open[1]!.length };
+      marks = 0;
+      continue;
+    }
     if (line.trim() === "") {
       marks = 0;
       continue;

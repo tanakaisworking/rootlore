@@ -136,6 +136,7 @@ describe("組み合わせの網羅", () => {
   test("コメントの中の印は、どの組み合わせでも公開ページに出ない（" + bodies.length * kinds.length * wrappers.length + " 通り）", () => {
     let count = 0;
     const leaks: string[] = [];
+    const errors: string[] = [];
     for (const [open, close, closed] of kinds) {
       for (const wrap of wrappers) {
         for (const body of bodies) {
@@ -145,6 +146,7 @@ describe("組み合わせの網羅", () => {
           try {
             html = render(source);
           } catch (e) {
+            errors.push(JSON.stringify(source));
             continue;
           }
           if (html.includes("SECRET") || html.includes("secret.example")) leaks.push(JSON.stringify(source));
@@ -153,6 +155,7 @@ describe("組み合わせの網羅", () => {
     }
     expect(count).toBeGreaterThan(5000);
     expect(leaks.slice(0, 5)).toEqual([]);
+    expect(errors.slice(0, 5)).toEqual([]);
   }, 120_000);
 
   test("閉じたコメントのあとの本文は、普通の入れ物なら出る", () => {

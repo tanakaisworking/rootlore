@@ -26,6 +26,8 @@ export type AssetInfo = {
   /** 画像があったリポジトリの中のパスと、その blob SHA。更新のとき、変わっていない画像を取り直さないために持つ */
   src: string;
   oid: string;
+  /** 撮影場所などの付加情報を取り除いた写し（worker/share_image.ts）。印の無い画像は、取り除く前の写しかもしれないので、再利用しない */
+  clean?: boolean;
 };
 
 export type ShareMeta = {
@@ -400,7 +402,7 @@ export class ShareStore {
       path: input.path,
       ...input.content,
       version,
-      assets: Object.fromEntries(assets.map((a) => [a.id, { type: a.type, bytes: a.bytes, src: a.src, oid: a.oid }])),
+      assets: Object.fromEntries(assets.map((a) => [a.id, { type: a.type, bytes: a.bytes, src: a.src, oid: a.oid, clean: a.clean }])),
       createdAt: now,
       updatedAt: now,
       stale: false,
@@ -451,7 +453,7 @@ export class ShareStore {
     const keep = new Set(next.keep);
     const assets: Record<string, AssetInfo> = {};
     for (const [assetId, info] of Object.entries(old.assets)) if (keep.has(assetId)) assets[assetId] = info;
-    for (const a of next.added) assets[a.id] = { type: a.type, bytes: a.bytes, src: a.src, oid: a.oid };
+    for (const a of next.added) assets[a.id] = { type: a.type, bytes: a.bytes, src: a.src, oid: a.oid, clean: a.clean };
     const meta: ShareMeta = {
       ...old,
       sha: next.sha,

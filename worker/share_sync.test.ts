@@ -177,6 +177,21 @@ test("公開中のノートを、前の公開が残る場所へ移すと、前�
   expect(bucket.dump()).not.toContain("R5b-old");
 });
 
+test("フォルダごとの移動で、1件の後始末が失敗しても、残りの付け替えは続く", async () => {
+  const stale = await share("New/A.md");
+  const moving = await share("Old/B.md");
+  const realTurnOff = store.turnOff.bind(store);
+  store.turnOff = async (id: string) => {
+    if (id === stale.id) throw new Error("R2 down");
+    return realTurnOff(id);
+  };
+  sync().moved("Old", "New", true);
+  await settle();
+  expect((await store.findByNote(KEY, "New/B.md"))?.meta.id).toBe(moving.id);
+  expect(reports).toHaveLength(1);
+  expect(reports[0]!.kind).toBe("move");
+});
+
 test("フォルダごとの移動でも、移動先の下に残っていた公開は止める", async () => {
   const moving = await share("Old/A.md");
   const stale = await share("New/A.md");

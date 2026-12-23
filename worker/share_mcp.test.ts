@@ -38,6 +38,19 @@ test("write が成功したら、書いたノートを公開ページに合わ�
   expect(new TextDecoder().decode(Uint8Array.from(atob(files[0]!.content), (c) => c.charCodeAt(0)))).toBe("# メモ\n本文\n");
 });
 
+test("新しく作る書き込み（sha を省く・null）は created、版を付けた書き込みは created でない", async () => {
+  for (const sha of [undefined, null]) {
+    stubGitHub(null);
+    const committed = vi.fn();
+    await execute(context(committed), "write", { path: "Inbox/new.md", text: "x", ...(sha === undefined ? {} : { sha }) });
+    expect((committed.mock.calls[0]![0] as { created: boolean }[])[0]!.created).toBe(true);
+  }
+  stubGitHub("d".repeat(40));
+  const committed = vi.fn();
+  await execute(context(committed), "write", { path: "Inbox/old.md", text: "x", sha: "d".repeat(40) });
+  expect((committed.mock.calls[0]![0] as { created: boolean }[])[0]!.created).toBe(false);
+});
+
 test("書けなかった（食い違い）ときは、公開ページを動かさない", async () => {
   stubGitHub("d".repeat(40));
   const committed = vi.fn();
