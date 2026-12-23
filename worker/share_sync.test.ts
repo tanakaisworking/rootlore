@@ -420,3 +420,51 @@ test("送る前に止めた移動先は、移動のあとの処理がもう一�
   await settle();
   expect(await store.find(fresh.id)).not.toBeNull();
 });
+
+test("送る前に止めた移動先に、移動のあとで共有された公開があっても、移動元の公開を付け替えるときは、それを止める（1つのノートに2本のリンクにしない）", async () => {
+  const s = sync();
+  const stale = await share("R4.md");
+  const moving = await share("Private.md");
+  await s.beforeMove("R4.md", false);
+  expect(await store.find(stale.id)).toBeNull();
+  const fresh = await share("R4.md");
+  s.moved("Private.md", "R4.md", false);
+  await settle();
+  expect(await store.find(fresh.id)).toBeNull();
+  expect((await store.findByNote(KEY, "R4.md"))?.meta.id).toBe(moving.id);
+  expect((await store.listRepo(KEY)).map((m) => m.id)).toEqual([moving.id]);
+});
+
+test("フォルダの移動でも同じ。付け替える先に、移動のあとで共有された公開があれば止める。付け替えに関係ない公開は守る", async () => {
+  const s = sync();
+  await share("New/Old.md");
+  const moving = await share("Old/A.md");
+  await s.beforeMove("New", true);
+  const clash = await share("New/A.md");
+  const other = await share("New/Fresh.md");
+  s.moved("Old", "New", true);
+  await settle();
+  expect(await store.find(clash.id)).toBeNull();
+  expect(await store.find(other.id)).not.toBeNull();
+  expect((await store.findByNote(KEY, "New/A.md"))?.meta.id).toBe(moving.id);
+});
+
+test("送る前に止める: 墓標は書けて、後片付けで失敗しても、見つけた公開をやり直す（失敗を見落とさず、索引を残さない）", async () => {
+  const stale = await share("Docs/Plan.md");
+  const realList = bucket.list.bind(bucket);
+  let fail = true;
+  bucket.list = async (options: any) => {
+    if (fail && String(options?.prefix).startsWith("s/" + stale.id + "/")) {
+      fail = false;
+      throw new Error("R2 list down");
+    }
+    return realList(options);
+  };
+  await sync().beforeCommit(["Docs/Plan.md"]);
+  expect(fail).toBe(false);
+  expect(reports).toEqual([]);
+  // 本文・画像・索引まで消えている（次に共有を押すと「もう一度」にならない）
+  expect(bucket.keys("s/" + stale.id + "/").filter((k) => !k.endsWith("meta.json"))).toEqual([]);
+  expect(bucket.keys("x/")).toEqual([]);
+  expect(bucket.keys("u/")).toEqual([]);
+});

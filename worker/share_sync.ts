@@ -363,21 +363,33 @@ export function createShareSync(opts: {
     }
     if (failure) throw failure;
   };
+  /**
+   * 探して止める。やり直しでは、前に見つけた ID に turnOff をもう一度呼ぶ。墓標は書けたが後片付けで失敗した公開は、探し直しでは
+   * 見つからない（オフの扱い）ので、見つけた ID を覚えておき、turnOff に後片付けの続きをさせる
+   */
+  const findAndStop = (find: () => Promise<string[]>): Promise<boolean> => {
+    const ids = new Set<string>();
+    return stopBeforeSend(async () => {
+      for (const id of await find()) ids.add(id);
+      await stopAll([...ids]);
+    });
+  };
 
   return {
     async beforeCommit(createdPaths) {
       const paths = createdPaths.filter(isSharablePath);
       if (paths.length === 0) return;
-      const ok = await stopBeforeSend(async () => stopAll((await store.findByPaths(key, paths)).map((f) => f.meta.id)));
+      const ok = await findAndStop(async () => (await store.findByPaths(key, paths)).map((f) => f.meta.id));
       if (ok) for (const path of paths) stoppedPaths.add(path);
     },
 
     async beforeMove(destination, folder) {
       if (!folder && !isSharablePath(destination)) return;
-      const ok = await stopBeforeSend(async () => {
-        if (!folder) return stopAll((await store.findByPaths(key, [destination])).map((f) => f.meta.id));
-        await stopAll((await store.listRepo(key)).filter((m) => m.path.startsWith(destination + "/")).map((m) => m.id));
-      });
+      const ok = await findAndStop(async () =>
+        folder
+          ? (await store.listRepo(key)).filter((m) => m.path.startsWith(destination + "/")).map((m) => m.id)
+          : (await store.findByPaths(key, [destination])).map((f) => f.meta.id),
+      );
       if (ok) stoppedDestinations.add((folder ? "d:" : "f:") + destination);
     },
 
@@ -420,12 +432,14 @@ export function createShareSync(opts: {
       run("move", async () => {
         // 移動先には、移動の時点でファイルが無かった。そこに公開が残っていたら、前のノートのもの（外で消えたあとだった）なので、
         // 付け替えの前に止める（前のリンクに、別のノートの本文が出たり、1つのノートに2本のリンクができたりしないように）
+        // 送る前に止めてあれば（beforeMove）、移動先にあるのは、移動のあとに共有された新しい公開で、触らない。ただし、移動元の公開を
+        // 付け替えるときは、同じ場所の公開を止める（1つのノートに2本のリンクができないように）
         if (!folder) {
-          if (!stoppedDestinations.has("f:" + destination)) {
+          const found = await store.findByNote(key, source);
+          if (found || !stoppedDestinations.has("f:" + destination)) {
             const stale = await store.findByNote(key, destination);
             if (stale) await store.turnOff(stale.meta.id);
           }
-          const found = await store.findByNote(key, source);
           if (found && !(await store.relocate(found, destination))) {
             const again = await store.findByNote(key, source);
             if (again) await store.relocate(again, destination);
@@ -434,9 +448,11 @@ export function createShareSync(opts: {
         }
         // フォルダごとの移動。中の公開中のノートの場所を付け替える
         const shared = await store.listRepo(key);
+        const takenByMove = new Set(shared.filter((m) => m.path.startsWith(source + "/")).map((m) => destination + m.path.slice(source.length)));
         // 1件が失敗しても、残りの付け替えは続ける（止めると、名前を変えただけのノートが古いパスのまま残り、リンクが死ぬ）
         for (const meta of shared) {
-          if (stoppedDestinations.has("d:" + destination) || !meta.path.startsWith(destination + "/")) continue;
+          if (!meta.path.startsWith(destination + "/")) continue;
+          if (stoppedDestinations.has("d:" + destination) && !takenByMove.has(meta.path)) continue;
           try {
             await store.turnOff(meta.id);
           } catch (e) {
