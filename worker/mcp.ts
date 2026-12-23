@@ -16,6 +16,7 @@ import { reportWorkerError } from "./errors";
 import { refreshToken, TokenRejected } from "./github";
 import { READ_SCOPE } from "./mcp_auth";
 import { canWrite, execDescription, execute, type CommandContext } from "./mcp_commands";
+import { shareSyncFor } from "./share_env";
 import type { Session } from "./session";
 
 /** MCP の口の場所 */
@@ -124,7 +125,8 @@ export const mcpApi = {
       console.error(JSON.stringify({ stage: "mcp-error", name: e instanceof Error ? e.constructor.name : typeof e }));
       ctx.waitUntil(reportWorkerError(e, request, env.SENTRY_DSN));
     };
-    const context: CommandContext = { token: session.accessToken, repo: session.repo, scopes: ctx.auth.scope, report, webUrl: env.WEB_URL };
+    const shareSync = shareSyncFor(env, { token: session.accessToken, repo: session.repo }, (job) => ctx.waitUntil(job));
+    const context: CommandContext = { token: session.accessToken, repo: session.repo, scopes: ctx.auth.scope, report, webUrl: env.WEB_URL, shareSync };
     const handler = createMcpHandler(() => createServer(context), {
       // 形の崩れた要求なども来る。記録だけにして、Sentry にはコマンドの失敗（mcp_commands.ts）だけを送る
       onerror: (e) => console.error(e),

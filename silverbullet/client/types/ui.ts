@@ -181,6 +181,8 @@ export type BootConfig = {
   spacePrefixes?: string[];
   /** vault-web: ノートを置いた GitHub のリポジトリ。まだ繋いでいなければ無い */
   githubRepo?: { owner: string; repo: string; branch: string } | null;
+  /** vault-web: ノートをリンクで公開する機能が有効か（Worker の SHARE_ENABLED。デスクトップ版の画面には無い。client/vault_web_link_share.ts） */
+  shareEnabled?: boolean;
   /** vault-web: GitHub に繋がっているか（繋いでいなくても画面は開ける） */
   connected?: boolean;
   /** vault-web: 画面の言語。同梱の見本（デモ）を、この言語で出す */

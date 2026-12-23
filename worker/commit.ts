@@ -20,6 +20,7 @@ import {
 } from "./file_rules";
 import { githubHeaders } from "./github";
 import type { Repo } from "./proxy";
+import type { ShareSync } from "./share_sync";
 
 export { isConflictCopy, isSkillLinkPath, isSkillLinkTarget, isSkillPath, isWritablePath, MAX_TOTAL_BYTES } from "./file_rules";
 
@@ -277,10 +278,28 @@ async function checkHead(token: string, repo: Repo, branch: string, request: Com
   return conflicts.length ? { status: "conflict", conflicts } : { status: "ok", headOid: target.oid };
 }
 
+/**
+ * コミットを送る前に呼ぶもの。引数は、新しく作るファイル（baseSha が null）のパス。GitHub の今の状態を確かめ、そこにファイルが無いと
+ * 分かったあとだけ呼ぶ（ある場所には呼ばない。ノートの編集で公開を止めない）。公開の「前のノートの残り」を止めるために使う（worker/share_sync.ts）。
+ * 投げても保存は続ける
+ */
+export type BeforeSend = (createdPaths: string[]) => Promise<void>;
+
+async function callBeforeSend(request: CommitRequest, beforeSend: BeforeSend | undefined): Promise<void> {
+  if (!beforeSend) return;
+  const created = request.files.filter((file) => file.baseSha === null).map((file) => file.path);
+  if (created.length === 0) return;
+  try {
+    await beforeSend(created);
+  } catch {
+    // 保存は続ける（失敗の記録は、呼んだ側が済ませている）
+  }
+}
+
 /** 保存する。GitHub が断った（パスがフォルダ、など）ときは例外 */
-export async function commitFiles(token: string, repo: Repo, branch: string, request: CommitRequest): Promise<CommitOutcome> {
+export async function commitFiles(token: string, repo: Repo, branch: string, request: CommitRequest, beforeSend?: BeforeSend): Promise<CommitOutcome> {
   // symlink を含むときだけ、別の道（GraphQL の createCommitOnBranch は symlink を作れない）
-  if ((request.symlinks ?? []).length > 0) return commitWithLinks(token, repo, branch, request);
+  if ((request.symlinks ?? []).length > 0) return commitWithLinks(token, repo, branch, request, beforeSend);
   for (let attempt = 1; ; attempt++) {
     let check: HeadCheck;
     try {
@@ -291,6 +310,7 @@ export async function commitFiles(token: string, repo: Repo, branch: string, req
       throw new NothingSaved(e instanceof Error ? e.message : String(e), { cause: e });
     }
     if (check.status === "conflict") return check;
+    await callBeforeSend(request, beforeSend);
     const result = await graphql(token, commitMutation(repo, branch, check.headOid, request));
     const commit = result.data?.createCommitOnBranch?.commit as { oid?: string } | undefined;
     // コミットができていれば、ほかの欄にエラーが付いていても成功（失敗と返すと、足し直して二重になる）
@@ -357,11 +377,12 @@ async function moveRef(token: string, repoPath: string, branch: string, sha: str
  * symlink を1本だけ作る道。Git Data API は mode を指定できるので、120000（symlink）を置ける。
  * 先頭のコミットを取って、blob → tree → commit → ref の順に進める。使うのはスキルの追加だけ
  */
-async function commitWithLinks(token: string, repo: Repo, branch: string, request: CommitRequest): Promise<CommitOutcome> {
+async function commitWithLinks(token: string, repo: Repo, branch: string, request: CommitRequest, beforeSend?: BeforeSend): Promise<CommitOutcome> {
   const repoPath = `/repos/${repo.owner}/${repo.repo}`;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const check = await checkHead(token, repo, branch, request);
     if (check.status === "conflict") return check;
+    await callBeforeSend(request, beforeSend);
     const head = await rest<{ tree: { sha: string } }>(token, "GET", `${repoPath}/git/commits/${check.headOid}`);
     const tree: { path: string; mode: string; type: "blob"; sha: string }[] = [];
     for (const file of request.files) {
@@ -400,7 +421,8 @@ async function commitWithLinks(token: string, repo: Repo, branch: string, reques
   throw new Error("GitHub: the branch kept moving");
 }
 
-export async function handleCommit(request: Request, token: string, repo: Repo, branch: string): Promise<Response> {
+/** sync は、保存のあとに公開中のノートの写しを合わせる（worker/share_sync.ts）。結果は待たず、失敗しても保存の返事は変わらない */
+export async function handleCommit(request: Request, token: string, repo: Repo, branch: string, sync?: ShareSync): Promise<Response> {
   const noStore = { "Cache-Control": "no-store" };
   if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
   // ほかのサイトのフォームからは送れないようにする（JSON の Content-Type は、フォームでは付けられない）
@@ -419,10 +441,12 @@ export async function handleCommit(request: Request, token: string, repo: Repo, 
   const parsed = parseCommitRequest(body);
   if (!parsed) return new Response("Bad Request", { status: 400 });
   try {
-    const outcome = await commitFiles(token, repo, branch, parsed);
-    return outcome.status === "conflict"
-      ? Response.json({ conflicts: outcome.conflicts }, { status: 409, headers: noStore })
-      : Response.json({ commit: outcome.commit, files: outcome.files }, { headers: noStore });
+    const outcome = await commitFiles(token, repo, branch, parsed, sync && ((created) => sync.beforeCommit(created)));
+    if (outcome.status === "conflict") return Response.json({ conflicts: outcome.conflicts }, { status: 409, headers: noStore });
+    sync?.committed(
+      parsed.files.map((file) => ({ path: file.path, content: file.content, sha: outcome.files.find((f) => f.path === file.path)?.sha ?? "", created: file.baseSha === null })),
+    );
+    return Response.json({ commit: outcome.commit, files: outcome.files }, { headers: noStore });
   } catch (e) {
     if (e instanceof GitHubUnauthorized) return Response.json({ error: "refresh" }, { status: 401, headers: noStore });
     throw e;

@@ -5,6 +5,8 @@ export type SessionRepo = { owner: string; repo: string; branch: string };
 
 export type Session = {
   login: string;
+  /** GitHub のユーザー ID。ログイン名は変えられるので、公開機能の持ち主の見分けにはこちらを使う（古い Cookie には無い） */
+  userId?: string;
   repo?: SessionRepo;
   accessToken: string;
   /** epoch ms */

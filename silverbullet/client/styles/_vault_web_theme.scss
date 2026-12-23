@@ -1269,6 +1269,7 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
 // アプリの中の「押せるもの」は、すべてここか、ここで作った変数を使う
 #sb-main,
 .sb-modal,
+.vw-share-dialog,
 .vw-page {
   .sb-button,
   .sb-button-primary,
@@ -3168,6 +3169,203 @@ html[data-theme="dark"] .sb-notifications > div {
   gap: 8px;
   margin-top: 12px;
 }
+
+// --- ノートをリンクで共有する窓と、アカウントのページの「共有中のノート」（components/vault_web_link_share_*.tsx） ---
+.vw-share-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 600;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: max(24px, 12vh) 16px 16px;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.vw-share-dialog {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 440px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 16px 20px 20px;
+  border: 1px solid var(--panel-border-color);
+  border-radius: 12px;
+  background: var(--modal-background-color);
+  color: var(--root-color);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+
+  p { margin: 0 0 8px; }
+}
+
+.vw-share-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+
+  h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+}
+
+.vw-share-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--subtle-color);
+  cursor: pointer;
+
+  &:hover { background: var(--subtle-background-color); }
+  &:focus-visible { outline: 2px solid var(--ui-accent-color); outline-offset: 2px; }
+}
+
+.vw-share-note-name {
+  margin: 2px 0 14px !important;
+  color: var(--subtle-color);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.vw-share-switch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 12px;
+}
+
+.vw-share-url {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border-color);
+  border-radius: 8px;
+  background: var(--subtle-background-color);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+
+.vw-share-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 10px 0 12px;
+}
+
+.vw-share-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--ui-accent-text-color);
+}
+
+.vw-share-stale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border-color);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.vw-share-blocked {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger-color);
+  border-radius: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+
+  p { margin: 0 0 4px !important; }
+  p:last-child { margin-bottom: 0 !important; }
+}
+
+.vw-share-skipped {
+  margin-top: 10px;
+  color: var(--subtle-color);
+  font-size: 13px;
+
+  p { margin-bottom: 2px !important; }
+  ul { margin: 0; padding-left: 1.4em; }
+}
+
+.vw-share-error {
+  margin-top: 10px !important;
+  color: var(--danger-color);
+  font-size: 13px;
+}
+
+.vw-share-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vw-share-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+
+  + .vw-share-item { border-top: 1px solid var(--panel-border-color); }
+}
+
+.vw-share-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.vw-share-item-title { font-weight: 600; }
+
+.vw-share-item-stale {
+  color: var(--danger-color);
+  font-size: 13px;
+}
+
+.vw-share-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+// 共有中のノートを直しているとき、保存が公開ページにも反映されると伝える（components/vault_web_note_editor.tsx）
+.vw-inline-editor-shared {
+  display: inline-flex;
+  align-items: center;
+  color: var(--subtle-color);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.vw-inline-editor-shared-short { display: none; }
+@media (max-width: 600px) {
+  .vw-inline-editor-shared-long { display: none; }
+  .vw-inline-editor-shared-short { display: inline; max-width: 9em; font-size: 11px; }
+}
+
 
 // 初回の案内（components/vault_web_onboarding_view.tsx）。画面いっぱいの案内で、背景は本文の背景になじませる。
 // 色の意味: アクセント色＝GitHub のリポジトリと、押す所と、AI。加わった履歴の行だけを強調する。灰色＝そのほか。

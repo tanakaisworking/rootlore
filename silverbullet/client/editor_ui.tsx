@@ -16,6 +16,8 @@ import { deleteNoteCommand } from "./vault_web_delete.ts";
 import { renameNoteCommand } from "./vault_web_move.ts";
 import { VaultWebNoteEditor } from "./components/vault_web_note_editor.tsx";
 import { t } from "./vault_web_i18n.ts";
+import { isSharablePath, shareAvailable, shareLinkCommand } from "./vault_web_link_share.ts";
+import { LinkShareDialog } from "./components/vault_web_link_share_dialog.tsx";
 import { copyablePath } from "./vault_web_copy_path.ts";
 import { copyToClipboard } from "./clipboard.ts";
 import {
@@ -610,7 +612,10 @@ export class MainUI {
             })
               .filter(
                 (button) =>
-                  button.command === noteHistoryCommand || button.command === deleteNoteCommand
+                  button.command === shareLinkCommand
+                    ? // 共有は、Worker が公開機能を有効にしていて、リポジトリにあるノートを開いているときだけ
+                      shareAvailable(client) && isSharablePath(viewState.current?.path) && !!client.currentPageMeta()?.lastModified
+                    : button.command === noteHistoryCommand || button.command === deleteNoteCommand
                     ? // 履歴と削除は GitHub にあるノートだけ（下書きだけのノートには、まだ履歴も消すものもない）
                       !!client.bootConfig.githubRepo &&
                       !!viewState.current &&
@@ -647,6 +652,8 @@ export class MainUI {
                       ? t("履歴（GitHub）", "History (GitHub)")
                       : button.command === deleteNoteCommand
                         ? t("削除", "Delete")
+                        : button.command === shareLinkCommand
+                          ? t("リンクで共有", "Share with a link")
                         : button.description || "";
                 if (button.command && !compactActions) {
                   const cmd = viewState.commands.get(button.command);
@@ -703,7 +710,7 @@ export class MainUI {
                 };
               }),
           ]}
-          extraActions={<VaultWebNoteEditor client={client} />}
+          extraActions={<><VaultWebNoteEditor client={client} /><LinkShareDialog client={client} /></>}
           // vault-web: AI などに場所を伝えるための「パスをコピー」
           onCopyPath={vaultPath ? () => {
             copyToClipboard(vaultPath).then(

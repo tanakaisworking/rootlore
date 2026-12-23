@@ -44,6 +44,8 @@ import { ShareView } from "./vault_web_share_view.tsx";
 import { SkillsView } from "./vault_web_skills_view.tsx";
 import { FeedbackView, isDesktopApp } from "./vault_web_feedback_view.tsx";
 import { McpSection } from "./vault_web_mcp_section.tsx";
+import { LinkShareSection } from "./vault_web_link_share_section.tsx";
+import { shareManageAvailable } from "../vault_web_link_share.ts";
 import { ObsidianSyncSection } from "./vault_web_obsidian_sync_section.tsx";
 import { ReleaseNotesView } from "./vault_web_release_notes_view.tsx";
 import { PageFrame as CommonPageFrame } from "./vault_web_page_frame.tsx";
@@ -951,6 +953,7 @@ function AccountPage({ client }: { client: Client }) {
           )}
         </Section>
       )}
+      {shareManageAvailable(client) && <LinkShareSection client={client} />}
       <Section>
         <ConfirmAction
           label={t("ログアウト", "Sign out")}

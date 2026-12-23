@@ -15,7 +15,18 @@
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "^1.4.0",
     "@modelcontextprotocol/server": "^2.4.0",
+    "hast-util-sanitize": "^5.0.2",
+    "hast-util-to-html": "^9.0.7",
     "hono": "^4.13.16",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm": "^3.1.0",
+    "mdast-util-to-hast": "^13.2.2",
+    "micromark-extension-gfm": "^3.0.0",
+    "micromark-extension-gfm-footnote": "^2.1.0",
+    "micromark-extension-gfm-strikethrough": "^2.1.0",
+    "micromark-extension-gfm-table": "^2.1.0",
+    "micromark-extension-gfm-task-list-item": "^2.1.0",
+    "micromark-util-combine-extensions": "^2.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

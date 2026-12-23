@@ -19,7 +19,13 @@ export class ApiError extends Error {
   constructor(readonly status: number) { super(`GitHub tree edit: HTTP ${status}`); }
 }
 
-export async function editTree(token: string, repo: Repo, branch: string, paths: string[], plan: Plan): Promise<boolean> {
+/**
+ * plan が書き換えると決めたあと、送る前に呼ぶ（その時点の GitHub の状態で、書き換えてよいと分かっている）。投げても書き換えは続ける。
+ * 移動で、移動先に残った公開を止めるために使う（worker/share_sync.ts）
+ */
+export type BeforeEdit = () => Promise<void>;
+
+export async function editTree(token: string, repo: Repo, branch: string, paths: string[], plan: Plan, beforeEdit?: BeforeEdit): Promise<boolean> {
   const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}/git`;
   async function api(path: string, method = "GET", body?: unknown): Promise<any> {
     const res = await fetch(base + path, {
@@ -63,6 +69,7 @@ export async function editTree(token: string, repo: Repo, branch: string, paths:
     for (const path of paths) found.push(await entry(path));
     const decided = plan(found);
     if (!decided) return false;
+    if (beforeEdit) await beforeEdit().catch(() => {});
     const tree = await api("/trees", "POST", { base_tree: root, tree: decided.changes });
     const next = await api("/commits", "POST", { message: decided.message, tree: tree.sha, parents: [oid] });
     try {

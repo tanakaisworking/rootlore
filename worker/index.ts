@@ -1,5 +1,5 @@
 // Worker の仕事は、画面のファイルを配ることと、GitHub API への中継だけ。
-// ノートの本文はここに残さない。
+// ノートの本文はここに残さない。例外は、持ち主がリンクで公開したノートだけ（公開中は写しを R2 に置く。worker/share_store.ts、docs/share-links.md）。
 //
 // 画面は /v/ の下に置く（LP は根に別の Worker がある）。CLI とデスクトップ版は根の口を使うので、
 // 同じ口を根と /v の両方に置く。
@@ -16,8 +16,16 @@ import type { Env } from "./env";
 import { messageFor, messages, pageCsp, pageLang } from "./pages";
 import { APP_PREFIX, appPaths } from "./paths";
 import { proxyGitHub } from "./proxy";
+import { shareApi } from "./share_api";
+import { adminShareOff, adminSharePage } from "./share_admin";
+import { shareEnabled, shareOpenTo, shareStore, shareSyncFor } from "./share_env";
+import { githubUser } from "./share_github";
+import { sharePublic } from "./share_public";
 
 const app = new Hono<{ Bindings: Env }>();
+
+// 公開したノートの配信（/s/<ID>）。ログインなしで読める。画面の入口（SPA）に回らないよう、いちばん先に置く（worker/share_public.ts）
+app.route("/", sharePublic);
 
 // ログインの口は根だけ（GitHub App の callback が根を指している）。/v の下からも同じ画面に来られるよう、
 // 画面の中のリンクは根を指す（worker/pages.ts の APP_PREFIX）
@@ -35,6 +43,40 @@ async function repoAccess(c: Context<{ Bindings: Env }>) {
   if ("error" in access) return access;
   if (!access.repo) return { error: "login" as const };
   return { token: access.token, repo: access.repo };
+}
+
+/** 結果を待たずに走らせる（waitUntil）。executionCtx の無い場（テスト）では、待たずに投げっぱなしにする */
+function defer(c: Context<{ Bindings: Env }>): (job: Promise<unknown>) => void {
+  return (job) => {
+    try {
+      c.executionCtx.waitUntil(job);
+    } catch {
+      void job;
+    }
+  };
+}
+
+/** 保存・移動・削除のあとに公開中のノートの写しを合わせるもの。公開機能が無効なら undefined */
+function shareSyncOf(c: Context<{ Bindings: Env }>, access: { token: string; repo: { owner: string; repo: string; branch: string } }) {
+  return shareSyncFor(c.env, { token: access.token, repo: access.repo }, defer(c));
+}
+
+/** いまの人の GitHub のログイン名（セッションから。手元の開発のトークンのときは GitHub に聞く）。ログインしていなければ null */
+async function loginOf(c: Context<{ Bindings: Env }>): Promise<string | null> {
+  const dev = devToken(c);
+  if (dev) return (await githubUser(dev).catch(() => null))?.login ?? null;
+  return (await readSession(c))?.login ?? null;
+}
+
+/**
+ * 公開中のノートを持っているか（SHARE_LOGINS に載っていない人にも、一覧とオフを出すため）。機能が有効なときだけ、R2 を1回引く。
+ * 読めなければ false（画面に出さないだけで、API の一覧とオフは使える）
+ */
+async function ownsShares(c: Context<{ Bindings: Env }>): Promise<boolean> {
+  const store = shareStore(c.env);
+  const userId = devToken(c) ? undefined : (await readSession(c))?.userId;
+  if (!store || !userId) return false;
+  return (await store.listOwner(userId).catch(() => [])).length > 0;
 }
 
 /**
@@ -58,6 +100,7 @@ function mount(prefix: string) {
   app.get(paths.config, async (c) => {
     const repo = await repoFor(c);
     const connected = !!repo;
+    const open = shareEnabled(c.env) && shareOpenTo(c.env, await loginOf(c));
     return c.json(
       {
         connected,
@@ -77,6 +120,10 @@ function mount(prefix: string) {
         revisions: "disabled",
         spacePrefixes: [],
         githubRepo: repo,
+        // この人に公開の操作を出すか（機能が有効で、SHARE_LOGINS に載っている人だけ。worker/share_env.ts）
+        shareEnabled: open,
+        // 載っていないが、前に公開したノートが残っている人。画面は、一覧・オフ・更新だけを出す（オンにする操作は出さない）
+        shareManage: !open && (await ownsShares(c)),
         // vault の中身で画面を変えさせない。見た目はブラウザで選ぶテーマで変える（予定）
         // space-lua は同梱の標準ライブラリだけ動く（client/vault_web_trust.ts）
         disableSpaceStyle: true,
@@ -109,7 +156,7 @@ function mount(prefix: string) {
     if ("error" in access) return c.json({ error: access.error }, 401, { "Cache-Control": "no-store" });
     if (otherRepo(c, access.repo)) return c.json({ error: "repo" }, 412, { "Cache-Control": "no-store" });
     const { owner, repo, branch } = access.repo;
-    return handleCommit(c.req.raw, access.token, { owner, repo }, branch);
+    return handleCommit(c.req.raw, access.token, { owner, repo }, branch, shareSyncOf(c, access));
   });
 
   app.all(paths.move, async (c) => {
@@ -117,7 +164,7 @@ function mount(prefix: string) {
     if ("error" in access) return c.json({ error: access.error }, 401, { "Cache-Control": "no-store" });
     if (otherRepo(c, access.repo)) return c.json({ error: "repo" }, 412, { "Cache-Control": "no-store" });
     const { owner, repo, branch } = access.repo;
-    return handleMove(c.req.raw, access.token, { owner, repo }, branch);
+    return handleMove(c.req.raw, access.token, { owner, repo }, branch, shareSyncOf(c, access));
   });
 
   // ノートの削除（worker/delete.ts）。読んだときの版から変わっていれば消さない
@@ -126,7 +173,7 @@ function mount(prefix: string) {
     if ("error" in access) return c.json({ error: access.error }, 401, { "Cache-Control": "no-store" });
     if (otherRepo(c, access.repo)) return c.json({ error: "repo" }, 412, { "Cache-Control": "no-store" });
     const { owner, repo, branch } = access.repo;
-    return handleDelete(c.req.raw, access.token, { owner, repo }, branch);
+    return handleDelete(c.req.raw, access.token, { owner, repo }, branch, shareSyncOf(c, access));
   });
 
   // 要望のフォーム（worker/feedback.ts）。GitHub には送らず、KV に置く
@@ -171,6 +218,11 @@ app.get(`${APP_PREFIX}/admin`, async (c) => {
     "X-Robots-Tag": "noindex",
   });
 });
+
+// 公開の操作（worker/share_api.ts）と、管理者が悪用されたページを止める画面（worker/share_admin.ts）
+app.route(`${APP_PREFIX}/api/share`, shareApi);
+app.get(`${APP_PREFIX}/admin/share`, adminSharePage);
+app.post(`${APP_PREFIX}/admin/share`, adminShareOff);
 
 // 根は LP（別の Worker）が持つ。ここに来たのは、アプリの場所を直接開いたときだけ
 app.get("/", (c) => c.redirect(`${APP_PREFIX}/`));

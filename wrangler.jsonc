@@ -19,6 +19,9 @@
       "/.auth",
       "/.auth/*",
       "/.config",
+      // 公開したノートのページ（worker/share_public.ts）。画面の入口に回さない
+      "/s",
+      "/s/*",
       "/.fs",
       "/.fs/*",
       "/.ping",
@@ -39,6 +42,9 @@
     // リモートの MCP の許可とトークン（workers-oauth-provider。トークンはハッシュ、ログインのセッションは暗号化して置かれる）
     { "binding": "OAUTH_KV", "id": "86fd6f91b9bc47aeb9630be1cf91c98d" }
   ],
+  // 公開したノートの写し（worker/share_store.ts）。バケットは本番で一度だけ作る（docs/share-links.md）。
+  // 公開機能は vars の SHARE_ENABLED が "true" のときだけ動く
+  "r2_buckets": [{ "binding": "SHARES", "bucket_name": "rootlore-shares" }],
   "workers_dev": true,
   "observability": { "enabled": true },
   // エラーの報告（/api/errors、worker/errors.ts）の回数の上限。接続元の IP ごとに1分30件。
@@ -46,11 +52,20 @@
   // MCP のクライアント登録（worker/main.ts）は、接続元の IP ごとに1分10件
   "ratelimits": [
     { "name": "ERRORS_LIMIT", "namespace_id": "40420", "simple": { "limit": 30, "period": 60 } },
-    { "name": "MCP_REGISTER_LIMIT", "namespace_id": "40427", "simple": { "limit": 10, "period": 60 } }
+    { "name": "MCP_REGISTER_LIMIT", "namespace_id": "40427", "simple": { "limit": 10, "period": 60 } },
+    // 公開の操作（オン・オフ・更新）は持ち主ごとに1分30回、公開ページの閲覧は接続元の IP ごとに1分300回（ページ1つが画像20枚でも収まる）
+    { "name": "SHARE_WRITE_LIMIT", "namespace_id": "40428", "simple": { "limit": 30, "period": 60 } },
+    { "name": "SHARE_VIEW_LIMIT", "namespace_id": "40429", "simple": { "limit": 300, "period": 60 } }
   ],
   // 2026-11-12: 誰でもログインでき、開くリポジトリは各自が選ぶ（worker/repos.ts）。
   // 自分だけに絞るときは "ALLOWED_LOGINS": "your-login" を足す
   "vars": {
+    // 公開機能（ノートをリンクで公開）の全体の切り替え。"true" のときだけ動く。出荷時は false。
+    // 止めるときは "false" に戻して配備するだけ（/s/ はすべて「無い」になり、保存のあとの自動更新も止まる）
+    "SHARE_ENABLED": "false",
+    // 公開をオンにできる人（SHARE_LOGINS。GitHub のログイン名をカンマ区切り。全員に開くときは "*"）は、ここに書かない。未設定なら、SHARE_ENABLED が "true" でも誰にも出ない。
+    // 公開リポジトリに個人のアカウント名を増やさないよう、試す間は npx wrangler secret put SHARE_LOGINS で入れる。全員に開くときだけ、"SHARE_LOGINS": "*" をここに書いて main に入れる
+    // （同じ名前の変数と secret は両立しない。配備で変数が secret に替わる。拒まれたら先に secret を消す。docs/share-links.md）
     // 管理画面（/v/admin）を見てよいアカウント
     "ADMIN_LOGINS": "tanakaisworking"
   }
