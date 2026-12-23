@@ -92,6 +92,11 @@ export class FakeBucket implements ShareBucket {
     return [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
   }
 
+  /** ノートの索引のうち、公開を指しているもの（手放したあとの、空の置き物は数えない） */
+  noteIndexes(): string[] {
+    return this.keys("x/").filter((k) => this.objects.get(k)!.customMetadata.id);
+  }
+
   /** 保存してあるすべての本文を、ひとつの文字列にする（漏れの確認用） */
   dump(): string {
     return [...this.objects.entries()]

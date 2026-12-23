@@ -669,7 +669,7 @@ test("オフの削除が途中で失敗しても、リンクは読めない。�
   const again = await call("/v/api/share/" + id, { method: "DELETE", cookie: await cookie() });
   expect(again.status).toBe(200);
   expect(bucket.dump()).not.toMatch(/Launch plan|Docs\/Plan/);
-  expect(bucket.keys("x/")).toEqual([]);
+  expect(bucket.noteIndexes()).toEqual([]);
   expect(bucket.keys("u/")).toEqual([]);
 });
 

@@ -290,21 +290,32 @@ export type SavedNote = {
 export type ShareSync = {
   /**
    * 新しく作る保存で、コミットを送る前に呼ぶ（GitHub の今の状態を確かめ、その場所にファイルが無いと分かったあと）。
-   * そこに残っていた前のノートの公開を止める。失敗しても投げない（3回試し、だめなら記録して、保存は続ける）
+   * そこに残っていた前のノートの公開を止める。失敗しても投げない（3回試し、だめなら記録して、保存は続ける）。
+   * 置き場の返事を待つのは、1つの要求で合わせて STORE_WAIT_MS まで
    */
   beforeCommit(createdPaths: string[]): Promise<void>;
   /** 移動を送る前に呼ぶ（移動先に何も無いと分かったあと）。移動先に残っていた公開を止める。失敗しても投げない */
   beforeMove(destination: string, folder: boolean): Promise<void>;
   committed(files: SavedNote[]): void;
-  moved(source: string, destination: string, folder: boolean): void;
+  /**
+   * 移動のあと、返事の前に待つ。公開を新しい場所へ付け替える（返事を受けた人が続けて同じ場所を操作しても、順番が入れ替わらない）。
+   * 待つのは beforeMove と合わせて STORE_WAIT_MS まで。過ぎたら、続きは返事のあとに行う。投げない
+   */
+  moved(source: string, destination: string, folder: boolean): Promise<void>;
   deleted(path: string): void;
 };
 
 /** 前の公開を止める書き込みを試す回数。3回とも失敗したら、保存は続けて、失敗を記録する */
 const STOP_ATTEMPTS = 3;
 
+/** 保存や移動の返事の前に、公開用の置き場（R2）を待つ時間の上限。1つの要求の中の、すべての試行と付け替えを合わせた長さ */
+export const STORE_WAIT_MS = 3000;
+
+/** 上限の時間のうちに置き場の返事が無かった（エラー収集に、この名前だけが出る） */
+export class ShareStoreTimeout extends Error {}
+
 /**
- * 保存・移動・削除のあと、公開中のノートの写しを合わせる。結果は待たない（defer に渡す）。
+ * 保存・移動・削除のあと、公開中のノートの写しを合わせる。移動の付け替えのほかは、結果を待たない（defer に渡す）。
  * 失敗してもノートの保存は成功のままで、公開ページに「古い」印を残して次の機会にやり直す。
  * report には、種類だけを渡す（リンクの ID やノート名は送らない）
  */
@@ -315,89 +326,122 @@ export function createShareSync(opts: {
   report: (kind: "update" | "move" | "delete" | "stop", error: unknown) => void;
   /** 保存で公開ページも自動で更新するか。既定は AUTO_PUBLISH（テストで切り替える） */
   auto?: boolean;
+  /** 置き場を待つ時間の上限。既定は STORE_WAIT_MS（テストで短くする） */
+  waitMs?: number;
 }): ShareSync {
   const { store, actor } = opts;
   const key = repoKey(actor.repo);
-  // 保存の返事に影響しないよう、ここで起きたことは何も外に出さない
-  const run = (kind: "update" | "move" | "delete", job: () => Promise<void>) => {
+  const report: typeof opts.report = (kind, error) => {
     try {
-      opts.defer(job().catch((e) => opts.report(kind, e)));
-    } catch (e) {
-      opts.report(kind, e);
-    }
-  };
-
-  // 送る前に止められた場所。保存・移動のあとの処理は、止められた場所をもう一度止めない
-  // （そのあいだに同じ場所で共有を押された、新しい公開を止めてしまうため）
-  const stoppedPaths = new Set<string>();
-  const stoppedDestinations = new Set<string>();
-
-  /**
-   * 止める処理を、3回まで試す。3回とも失敗したら記録して false を返す。投げない
-   * （公開用の置き場の障害で、共有を使っていない人の保存や移動まで止めない）
-   */
-  const stopBeforeSend = async (stop: () => Promise<void>): Promise<boolean> => {
-    let last: unknown;
-    for (let attempt = 0; attempt < STOP_ATTEMPTS; attempt++) {
-      try {
-        await stop();
-        return true;
-      } catch (e) {
-        last = e;
-      }
-    }
-    try {
-      opts.report("stop", last);
+      opts.report(kind, error);
     } catch {}
-    return false;
   };
+  // 保存の返事に影響しないよう、ここで起きたことは何も外に出さない。返す Promise は投げない
+  const run = (kind: "update" | "move" | "delete", job: () => Promise<void>): Promise<void> => {
+    const done = job().catch((e) => report(kind, e));
+    try {
+      opts.defer(done);
+    } catch (e) {
+      report(kind, e);
+    }
+    return done;
+  };
+
+  let remaining = opts.waitMs ?? STORE_WAIT_MS;
+  /** job を、残りの時間だけ待つ。済めば true、時間切れなら false（job は止まらず、裏で続く） */
+  const waitFor = async (job: Promise<unknown>): Promise<boolean> => {
+    const begun = Date.now();
+    let expire = () => {};
+    const expired = new Promise<false>((resolve) => (expire = () => resolve(false)));
+    const timer = setTimeout(expire, remaining);
+    const done = await Promise.race([job.then(() => true), expired]);
+    clearTimeout(timer);
+    remaining = done ? Math.max(0, remaining - (Date.now() - begun)) : 0;
+    return done;
+  };
+
+  // その場所にファイルが無いと分かった時刻。これより前に作られた公開は前のノートのもので、あとに作られた公開は、保存や移動のあとで
+  // 共有を押された新しいもの。返事のあとに動く処理は、この時刻で見分けて、新しい公開を止めない
+  const emptyAt = new Map<string, number>();
+  const madeBefore = (meta: ShareMeta, time: number) => Date.parse(meta.createdAt) <= time;
+
   /** どの件が失敗しても残りは進め、最後に最初の失敗を投げる（やり直しでは、止まっていない件だけが残る） */
   const stopAll = async (ids: string[]) => {
-    let failure: unknown;
-    for (const id of ids) {
-      try {
-        await store.turnOff(id);
-      } catch (e) {
-        failure ??= e;
-      }
-    }
-    if (failure) throw failure;
+    const failed = (await Promise.allSettled(ids.map((id) => store.turnOff(id)))).find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
   };
   /**
-   * 探して止める。やり直しでは、前に見つけた ID に turnOff をもう一度呼ぶ。墓標は書けたが後片付けで失敗した公開は、探し直しでは
+   * 送る前に、places に残った公開を探して止める。3回まで試し、全部の試行を合わせて残りの時間だけ待つ。3回とも失敗したか、時間が
+   * 過ぎたら記録して、保存や移動は続ける（公開用の置き場の障害で、共有を使っていない人の保存や移動まで止めない）。投げない。
+   * やり直しでは、前に見つけた ID に turnOff をもう一度呼ぶ。墓標は書けたが後片付けで失敗した公開は、探し直しでは
    * 見つからない（オフの扱い）ので、見つけた ID を覚えておき、turnOff に後片付けの続きをさせる
    */
-  const findAndStop = (find: () => Promise<string[]>): Promise<boolean> => {
-    const ids = new Set<string>();
-    return stopBeforeSend(async () => {
-      for (const id of await find()) ids.add(id);
-      await stopAll([...ids]);
-    });
+  const stopBeforeSend = async (places: string[], find: () => Promise<string[]>): Promise<void> => {
+    const now = Date.now();
+    for (const place of places) emptyAt.set(place, now);
+    // 前の試行で時間を使い切っている。止めるのは、保存や移動のあとの処理に任せる
+    if (remaining <= 0) return;
+    let expired = false;
+    const attempts = async () => {
+      const ids = new Set<string>();
+      let last: unknown;
+      for (let attempt = 0; attempt < STOP_ATTEMPTS && !expired; attempt++) {
+        try {
+          const found = await find();
+          // 時間が過ぎてから届いた結果には、保存のあとで共有された公開が混ざりうるので使わない。
+          // 過ぎる前に見つけた公開は前のノートのものなので、止め始めていたら最後まで続ける
+          if (expired) return;
+          for (const id of found) ids.add(id);
+          await stopAll([...ids]);
+          return;
+        } catch (e) {
+          last = e;
+        }
+      }
+      if (!expired) report("stop", last);
+    };
+    const job = attempts();
+    if (await waitFor(job)) return;
+    expired = true;
+    report("stop", new ShareStoreTimeout());
+    try {
+      opts.defer(job);
+    } catch {}
+  };
+
+  /** 公開を移動先に付け替える。移動先でほかの公開がすでに始まっていたら、付け替えるほうを止める（1つのノートに2本のリンクにしない） */
+  const relocate = async (found: Found | null, destination: string): Promise<void> => {
+    const source = found?.meta.path;
+    for (let attempt = 0; found && found.meta.path === source && attempt < 3; attempt++) {
+      const result = await store.relocate(found, destination);
+      if (result === "taken") await store.turnOff(found.meta.id);
+      if (result !== "retry") return;
+      found = await store.find(found.meta.id);
+    }
   };
 
   return {
     async beforeCommit(createdPaths) {
       const paths = createdPaths.filter(isSharablePath);
       if (paths.length === 0) return;
-      const ok = await findAndStop(async () => (await store.findByPaths(key, paths)).map((f) => f.meta.id));
-      if (ok) for (const path of paths) stoppedPaths.add(path);
+      await stopBeforeSend(paths, async () => (await store.findByPaths(key, paths)).map((f) => f.meta.id));
     },
 
     async beforeMove(destination, folder) {
       if (!folder && !isSharablePath(destination)) return;
-      const ok = await findAndStop(async () =>
+      await stopBeforeSend([destination], async () =>
         folder
           ? (await store.listRepo(key)).filter((m) => m.path.startsWith(destination + "/")).map((m) => m.id)
           : (await store.findByPaths(key, [destination])).map((f) => f.meta.id),
       );
-      if (ok) stoppedDestinations.add((folder ? "d:" : "f:") + destination);
     },
 
     committed(files) {
       const notes = files.filter((f) => isSharablePath(f.path));
       if (notes.length === 0) return;
       const sourceAt = Date.now();
-      run("update", async () => {
+      const leftover = (meta: ShareMeta) => madeBefore(meta, emptyAt.get(meta.path) ?? sourceAt);
+      void run("update", async () => {
         const isCreated = (f: Found) => notes.find((n) => n.path === f.meta.path)?.created === true;
         // 新しく作られた場所の止める処理を先に回す（あとの件の譲りに巻き込まない）
         const shared = (await store.findByPaths(key, notes.map((n) => n.path))).sort((a, b) => Number(isCreated(b)) - Number(isCreated(a)));
@@ -406,9 +450,9 @@ export function createShareSync(opts: {
           try {
             if (note.created) {
               // 新しく作られたノートの場所に、前のノートの公開が残っていた（GitHub やアプリで消えたあとだった）。
-              // 送る前に止めてあれば（beforeCommit）、ここにある公開は、保存のあとに共有を押されて作られた新しいもので、触らない。
-              // 止められていなければ（3回失敗した、または beforeCommit を通らない道）、ここでもう一度止める。順番を譲る前に済ませる
-              if (!stoppedPaths.has(note.path)) await store.turnOff(found.meta.id);
+              // ふつうは送る前に止めてある（beforeCommit）。止められなかったとき（3回失敗した、時間が過ぎた）は、ここでもう一度止める。
+              // 保存のあとに共有を押されて作られた新しい公開には触らない。順番を譲る前に済ませる
+              if (leftover(found.meta)) await store.turnOff(found.meta.id);
               continue;
             }
             // 1件ごとに、保存の返事や、ほかの人の要求へ順番を譲る（1件の変換は重いことがあり、続けて何件も走らせると、同じ場所で動く
@@ -428,55 +472,40 @@ export function createShareSync(opts: {
       });
     },
 
-    moved(source, destination, folder) {
-      run("move", async () => {
-        // 移動先には、移動の時点でファイルが無かった。そこに公開が残っていたら、前のノートのもの（外で消えたあとだった）なので、
+    async moved(source, destination, folder) {
+      // 画像などの移動では、置き場を見ない（公開があるのはノートの場所だけ）
+      if (!folder && !isSharablePath(source) && !isSharablePath(destination)) return;
+      const since = emptyAt.get(destination) ?? Date.now();
+      const job = run("move", async () => {
+        // 移動先には、移動の時点でファイルが無かった。そこに前からの公開が残っていたら（beforeMove で止められなかった）、
         // 付け替えの前に止める（前のリンクに、別のノートの本文が出たり、1つのノートに2本のリンクができたりしないように）
-        // 送る前に止めてあれば（beforeMove）、移動先にあるのは、移動のあとに共有された新しい公開で、触らない。ただし、移動元の公開を
-        // 付け替えるときは、同じ場所の公開を止める（1つのノートに2本のリンクができないように）
         if (!folder) {
-          const found = await store.findByNote(key, source);
-          if (found || !stoppedDestinations.has("f:" + destination)) {
-            const stale = await store.findByNote(key, destination);
-            if (stale) await store.turnOff(stale.meta.id);
-          }
-          if (found && !(await store.relocate(found, destination))) {
-            const again = await store.findByNote(key, source);
-            if (again) await store.relocate(again, destination);
-          }
+          const [found, there] = await Promise.all([store.findByNote(key, source), store.findByNote(key, destination)]);
+          if (there && madeBefore(there.meta, since)) await store.turnOff(there.meta.id);
+          await relocate(found, destination);
           return;
         }
-        // フォルダごとの移動。中の公開中のノートの場所を付け替える
-        const shared = await store.listRepo(key);
-        const takenByMove = new Set(shared.filter((m) => m.path.startsWith(source + "/")).map((m) => destination + m.path.slice(source.length)));
+        // フォルダごとの移動。中の公開中のノートの場所を付け替える。古い索引が残っていると同じ公開が2回出るので、1つにする
+        const shared = [...new Map((await store.listRepo(key)).map((m) => [m.id, m])).values()];
         // 1件が失敗しても、残りの付け替えは続ける（止めると、名前を変えただけのノートが古いパスのまま残り、リンクが死ぬ）
-        for (const meta of shared) {
-          if (!meta.path.startsWith(destination + "/")) continue;
-          if (stoppedDestinations.has("d:" + destination) && !takenByMove.has(meta.path)) continue;
-          try {
-            await store.turnOff(meta.id);
-          } catch (e) {
-            opts.report("move", e);
-          }
-        }
-        for (const meta of shared) {
-          if (!meta.path.startsWith(source + "/")) continue;
-          try {
-            const found = await store.find(meta.id);
-            if (found) await store.relocate(found, destination + meta.path.slice(source.length));
-          } catch (e) {
-            opts.report("move", e);
-          }
-        }
+        const each = (metas: ShareMeta[], act: (meta: ShareMeta) => Promise<unknown>) =>
+          Promise.all(metas.map((meta) => act(meta).catch((e) => report("move", e))));
+        await each(shared.filter((m) => m.path.startsWith(destination + "/") && madeBefore(m, since)), (m) => store.turnOff(m.id));
+        await each(shared.filter((m) => m.path.startsWith(source + "/")), async (m) => {
+          const found = await store.find(m.id);
+          if (found?.meta.path === m.path) await relocate(found, destination + m.path.slice(source.length));
+        });
       });
+      if (remaining > 0 && !(await waitFor(job))) report("move", new ShareStoreTimeout());
     },
 
     deleted(path) {
-      run("delete", async () => {
+      const deletedAt = Date.now();
+      void run("delete", async () => {
         const found = await store.findByNote(key, path);
-        if (found) await store.turnOff(found.meta.id);
+        // 返事のあとに同じ場所で作り直され、共有された新しい公開は止めない
+        if (found && madeBefore(found.meta, deletedAt)) await store.turnOff(found.meta.id);
       });
     },
   };
 }
-

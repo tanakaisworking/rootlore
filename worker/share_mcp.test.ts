@@ -21,7 +21,7 @@ const context = (committed: (files: unknown[]) => void): CommandContext => ({
   repo: { owner: "me", repo: "notes", branch: "main" },
   scopes: [READ_SCOPE, WRITE_SCOPE],
   report: () => {},
-  shareSync: { beforeCommit: async () => {}, beforeMove: async () => {}, committed: committed as never, moved: () => {}, deleted: () => {} },
+  shareSync: { beforeCommit: async () => {}, beforeMove: async () => {}, committed: committed as never, moved: async () => {}, deleted: () => {} },
 });
 
 test("write が成功したら、書いたノートを公開ページに合わせるよう頼む（本文は base64、版は書いた版）", async () => {
