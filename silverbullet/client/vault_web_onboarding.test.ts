@@ -1,0 +1,126 @@
+import { expect, test, vi } from "vitest";
+import {
+  isHomePath,
+  markOnboardingDone,
+  onboardingKey,
+  onboardingOpenEvent,
+  onboardingSlides,
+  openOnboarding,
+  shouldShowOnboarding,
+} from "./vault_web_onboarding.ts";
+
+const home = { path: "/v/", search: "", framed: false };
+const empty = { getItem: () => null };
+const done = {
+  getItem: (key: string) => (key === onboardingKey ? "done" : null),
+};
+
+test("まだつないでいない人が、ホームを開いたときだけ出す", () => {
+  expect(shouldShowOnboarding({ connected: false }, empty, home)).toBe(true);
+  expect(
+    shouldShowOnboarding({ connected: false }, empty, { ...home, path: "/v" }),
+  ).toBe(true);
+  expect(
+    shouldShowOnboarding({ connected: false }, empty, { ...home, path: "/" }),
+  ).toBe(true);
+});
+
+test("つないである人と、判定が無いとき（接続の判定を返さない口）には出さない", () => {
+  expect(shouldShowOnboarding({ connected: true }, empty, home)).toBe(false);
+  expect(shouldShowOnboarding({}, empty, home)).toBe(false);
+});
+
+test("見終えた・飛ばした人（済みの印がある人）には出さない", () => {
+  expect(shouldShowOnboarding({ connected: false }, done, home)).toBe(false);
+});
+
+test("ノートのリンクから来た人には、読む前に案内を出さない", () => {
+  const note = { ...home, path: "/v/Projects/sample-note" };
+  expect(shouldShowOnboarding({ connected: false }, empty, note)).toBe(false);
+  expect(
+    shouldShowOnboarding({ connected: false }, empty, {
+      ...home,
+      path: "/v/%E3%81%AF%E3%81%98%E3%82%81%E3%81%AB",
+    }),
+  ).toBe(false);
+});
+
+test("自動テスト（?headless）・別の画面の中では出さない", () => {
+  expect(
+    shouldShowOnboarding({ connected: false }, empty, {
+      ...home,
+      search: "?headless",
+    }),
+  ).toBe(false);
+  expect(
+    shouldShowOnboarding({ connected: false }, empty, {
+      ...home,
+      search: "?a=1&headless=1",
+    }),
+  ).toBe(false);
+  expect(
+    shouldShowOnboarding({ connected: false }, empty, {
+      ...home,
+      framed: true,
+    }),
+  ).toBe(false);
+});
+
+test("案内の試作用の ?onboarding では出ない（製品に試作用の入口を残さない）", () => {
+  expect(
+    shouldShowOnboarding({ connected: false }, done, {
+      ...home,
+      search: "?onboarding",
+    }),
+  ).toBe(false);
+});
+
+test("保存を止めているブラウザでは、毎回出さないよう出さない側に倒す", () => {
+  const blocked = {
+    getItem: () => {
+      throw new Error("blocked");
+    },
+  };
+  expect(shouldShowOnboarding({ connected: false }, blocked, home)).toBe(false);
+  expect(() =>
+    markOnboardingDone({
+      setItem: () => {
+        throw new Error("blocked");
+      },
+    }),
+  ).not.toThrow();
+});
+
+test("ホームの URL だけがホーム", () => {
+  expect(isHomePath("/v/")).toBe(true);
+  expect(isHomePath("/v/.auth")).toBe(false);
+  expect(isHomePath("/v/Library/Std/Rootlore/設定.md")).toBe(false);
+});
+
+test("済みの印を残す", () => {
+  const setItem = vi.fn();
+  markOnboardingDone({ setItem });
+  expect(setItem).toHaveBeenCalledWith(onboardingKey, "done");
+});
+
+test("設定の「使い方を見る」は、案内を開く合図を出す", () => {
+  const dispatchEvent = vi.fn();
+  openOnboarding({ dispatchEvent });
+  expect((dispatchEvent.mock.calls[0]![0] as Event).type).toBe(
+    onboardingOpenEvent,
+  );
+});
+
+test("3画面で、日本語と英語の文言がそろい、まだ無い機能（共有・公開・完全同期）を約束しない", () => {
+  for (const lang of ["ja", "en"] as const) {
+    const slides = onboardingSlides((ja, en) => (lang === "ja" ? ja : en));
+    expect(slides.map((s) => s.art)).toEqual(["hub", "history", "connect"]);
+    for (const s of slides) {
+      expect(s.title.length).toBeGreaterThan(0);
+      expect(s.body.length).toBeGreaterThan(0);
+      expect(`${s.title}${s.body}`).not.toMatch(
+        /完全同期|共有|公開|メンバー|リンクで|share|publish|real-time|realtime|sync/i,
+      );
+    }
+  }
+});
