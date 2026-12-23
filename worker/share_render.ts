@@ -336,15 +336,35 @@ export const SHAPE = {
   /** 1つの段落（空行か、箇条書き・見出し・表の行の始まりで区切った塊）の中の、強調（* _ ~ =）・かっこ（[ ] ( ) !）・バッククォートの記号の数 */
   marks: 500,
   /**
-   * コードブロック（フェンス）の中の塊の上限。コードの中は解析が安いので、ゆるくする。
-   * フェンスに見えて実際は段落になっている形（HTML ブロックの中など）に使われても、時間が数倍で済むよう、上限は置く
+   * コードブロック（フェンス）と HTML ブロックの中の塊の上限。どちらも解析が安いので、ゆるくする（数百行のコードが通る）。
+   * ここで取り違えて、実際は段落の行にゆるい上限を使っても、時間が数倍で済むよう、上限は置く
    */
-  fencedMarks: 2000,
+  lenientMarks: 10000,
 };
+
+const HTML_BLOCK_NAMES =
+  "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul";
+
+/** HTML ブロックの始まりの行か（CommonMark の 1〜7）。終わりの印があるものは、その正規表現を返す。空行で終わるものは "blank" */
+function htmlBlockStart(rest: string, afterBlank: boolean): RegExp | "blank" | null {
+  if (!rest.startsWith("<")) return null;
+  if (/^<(script|pre|style|textarea)(\s|>|$)/i.test(rest)) return /<\/(script|pre|style|textarea)>/i;
+  if (rest.startsWith("<!--")) return /-->/;
+  if (rest.startsWith("<?")) return /\?>/;
+  if (rest.startsWith("<![CDATA[")) return /\]\]>/;
+  if (/^<![A-Za-z]/.test(rest)) return />/;
+  if (new RegExp("^</?(" + HTML_BLOCK_NAMES + ")(\\s|/?>|$)", "i").test(rest)) return "blank";
+  // 7: 1つのタグだけの行。段落の途中からは始められない
+  if (afterBlank && /^(<[A-Za-z][A-Za-z0-9-]*(\s[^>]*)?\/?>|<\/[A-Za-z][A-Za-z0-9-]*\s*>)\s*$/.test(rest)) return "blank";
+  return null;
+}
 
 export function checkShape(text: string): void {
   let marks = 0;
   let fence: { char: string; size: number; quoted: boolean } | null = null;
+  /** 開いている HTML ブロックの終わり（空行で終わるときは "blank"） */
+  let html: RegExp | "blank" | null = null;
+  let afterBlank = true;
   for (const line of text.split("\n")) {
     const head = /^[ \t>]*/.exec(line)![0];
     let width = 0;
@@ -359,18 +379,30 @@ export function checkShape(text: string): void {
         after += ch === "\t" ? 4 : 1;
       }
     }
-    if (depth > SHAPE.quoteDepth || width > SHAPE.indent) throw new ShareTooLarge("source");
     const rest = line.slice(head.length);
     const quoted = depth > 0;
-    // フェンスの中か。引用の中のフェンスは、引用が終わると終わる
-    if (fence && fence.quoted && !quoted) fence = null;
+    const blank = rest.trim() === "";
+    // 引用の中で開いたフェンス・HTML ブロックは、引用が終わると終わる
+    if (!quoted && fence?.quoted) {
+      fence = null;
+      marks = 0;
+    }
     const fenceable = after <= (quoted ? 4 : 3);
+    let lenient = false;
     if (fence) {
+      lenient = true;
       const close = /^(`{3,}|~{3,})[ \t]*$/.exec(rest);
       if (fenceable && close && close[1]![0] === fence.char && close[1]!.length >= fence.size) {
         fence = null;
         marks = 0;
+        afterBlank = false;
         continue;
+      }
+    } else if (html) {
+      lenient = true;
+      if (html === "blank" ? blank : html.test(rest)) {
+        html = null;
+        marks = 0;
       }
     } else if (fenceable) {
       const open = /^(`{3,}|~{3,})/.exec(rest);
@@ -378,15 +410,28 @@ export function checkShape(text: string): void {
       if (open && !(open[1]![0] === "`" && rest.slice(open[0].length).includes("`"))) {
         fence = { char: open[1]![0]!, size: open[1]!.length, quoted };
         marks = 0;
+        afterBlank = false;
         continue;
       }
+      const start = htmlBlockStart(rest, afterBlank);
+      if (start) {
+        // 終わりが同じ行にあれば、その行だけで終わる
+        const endsHere = start !== "blank" && start.test(rest.slice(1));
+        if (!endsHere) html = start;
+        lenient = true;
+        marks = 0;
+      }
     }
-    if (rest.trim() === "") {
+    // 引用の深さは、HTML ブロックなどの取り違えがあっても守る。字下げは、コードや HTML の中では守るものが無い
+    if (depth > SHAPE.quoteDepth || (!lenient && width > SHAPE.indent)) throw new ShareTooLarge("source");
+    if (blank) {
       marks = 0;
+      afterBlank = true;
       continue;
     }
-    if (!fence && /^([-*+]|\d{1,9}[.)])[ \t]|^#{1,6}[ \t]|^\|/.test(rest)) marks = 0;
-    const limit = fence ? SHAPE.fencedMarks : SHAPE.marks;
+    afterBlank = false;
+    if (!lenient && /^([-*+]|\d{1,9}[.)])[ \t]|^#{1,6}[ \t]|^\|/.test(rest)) marks = 0;
+    const limit = lenient ? SHAPE.lenientMarks : SHAPE.marks;
     for (let i = head.length; i < line.length; i++) {
       const ch = line.charCodeAt(i);
       // * _ ~ = [ ] ( ) ! `
