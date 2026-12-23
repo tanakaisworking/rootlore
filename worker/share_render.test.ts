@@ -11,18 +11,16 @@ describe("frontmatter とコメント", () => {
     expect(stripFrontmatter("---\nno close\nbody")).toContain("no close");
   });
 
-  test("コメントは外し、コードの中は残す", () => {
-    const html = render("before %%secret1%% after\n\n<!-- secret2 -->\n\n`%%keep%%`\n\n```\n%%fenced%%\n```");
-    expect(html).not.toContain("secret1");
-    expect(html).not.toContain("secret2");
-    expect(html).toContain("%%keep%%");
-    expect(html).toContain("%%fenced%%");
-  });
-
-  test("閉じの無いコメントは、公開を断る（範囲を判断できない）", () => {
+  test("コメントの印（%% か <!--）があれば、コードの中も含めて、公開を断る", () => {
     expect(() => render("public\n\n%% private\n\nmore private")).toThrow(ShareRefused);
     expect(() => render("public <!-- private")).toThrow(ShareRefused);
-    expect(() => render("# T\n\nvisible\n\n%% never closed\n\nhidden")).toThrow(ShareRefused);
+    expect(() => render("before %%secret1%% after")).toThrow(ShareRefused);
+    expect(() => render("`%%keep%%`")).toThrow(ShareRefused);
+    expect(() => render("```\n%%fenced%%\n```")).toThrow(ShareRefused);
+  });
+
+  test("閉じの印だけなら断らない", () => {
+    expect(render("a --> b")).toContain("a --> b");
   });
 });
 
@@ -175,6 +173,30 @@ describe("解析の前の上限（構造を読まず、行の見た目だけで�
     accepted("*a* **b** -c 1.d");
   });
 
+  test("脚注の定義（[^名前]:）も入れ物として数える。そのあとに入れ物の印が続く形は、行頭から17個以上で断る", () => {
+    // 検証役が見つけた形。20 KB の1行で10秒かかった
+    refused("[^1]: " + " -".repeat(10_000) + " a");
+    refused("- [^1]: " + " -".repeat(10_000) + " a");
+    refused("[^1]: ".repeat(20) + "a");
+    refused("[^1]: [^2]: " + "- ".repeat(15) + "a");
+    refused("> [^a]: " + "1. ".repeat(16) + "a");
+    // 普通の脚注は通る
+    accepted("text[^1]\n\n[^1]: The note.");
+    accepted("[^1]: first\n[^2]: second\n    - nested item");
+    accepted("[^1]: " + "- ".repeat(10) + "a");
+    // 名前の途中で終わる形や、後ろに : が無い形は、入れ物として数えない（脚注の定義ではない）
+    accepted("[^1] " + "- ".repeat(20) + "a".repeat(5));
+  });
+
+  test("] も、< と同じ積に数える。![ のあとに ]] を含む行が続く形", () => {
+    refused(("![\n" + "]]\n".repeat(2500)).repeat(1));
+    refused("![ " + "a ]] \n".repeat(2400));
+    // 普通のリンクの多い文書は通る
+    accepted(Array.from({ length: 100 }, () => "- [item](https://example.com/page) and [other](https://example.com/x)").join("\n"));
+    // 空行で区切れば、400行のリンクの一覧も通る
+    accepted(Array.from({ length: 400 }, (_, i) => "- [item](https://example.com/page) and [other](https://example.com/x)" + (i % 50 === 49 ? "\n" : "")).join("\n"));
+  });
+
   test("字下げの幅。空白もタブも数える", () => {
     refused(" ".repeat(200) + "- a");
     refused("\t".repeat(40) + "a");
@@ -186,7 +208,7 @@ describe("解析の前の上限（構造を読まず、行の見た目だけで�
     refused(marks(SHAPE.chunkMarks + 2));
     refused(marks(SHAPE.chunkMarks + 2).replace(/ /g, "\n"));
     refused("![[".repeat(2000));
-    refused("<!-- ".repeat(SHAPE.chunkMarks + 1));
+    refused("<!- ".repeat(SHAPE.chunkMarks + 1));
     // 空白だけの行で区切れば通る（半角空白とタブだけの行も）
     accepted(marks(1000) + "\n\n" + marks(1000));
     accepted(marks(1000) + "\n \t\n" + marks(1000));
@@ -239,7 +261,7 @@ describe("解析の前の上限（構造を読まず、行の見た目だけで�
     accepted(Array.from({ length: 1000 }, () => "- a").join("\n"));
     accepted(Array.from({ length: SHAPE.lines }, () => "text").join("\n"));
     // 上限の手前の、長い一覧（1行1項目）は通る。書式つきなら、1つの塊の記号の数（5,000）まで
-    accepted(Array.from({ length: SHAPE.lines }, () => "- [ ] task").join("\n"));
+    accepted(Array.from({ length: 500 }, () => "- [ ] task").join("\n"));
     accepted(Array.from({ length: 600 }, () => "- **a** [b](c)").join("\n"));
     accepted(Array.from({ length: 1200 }, (_, i) => "- **a** [b](c)" + (i % 100 === 99 ? "\n" : "")).join("\n"));
   });
@@ -274,18 +296,6 @@ describe("解析の前の上限（構造を読まず、行の見た目だけで�
       ].join("\n"),
     );
     expect(() => checkShape("# Title\n\nplain text only")).not.toThrow();
-  });
-
-  test("コメントの印の処理も時間がかからない（長い1行に印が並ぶ形、片方の印しか無い形）", () => {
-    const started = performance.now();
-    for (const unit of ["%%x%%", "<!--x-->", "%", "%x%%", "<!--", "-->", "%%x%% <!--x--> ", "%%x"]) {
-      try {
-        parseNote(unit.repeat(Math.floor((250 * 1024) / unit.length)), "t");
-      } catch (e) {
-        if (!(e instanceof ShareRefused) && !(e instanceof ShareTooLarge)) throw e;
-      }
-    }
-    expect(performance.now() - started).toBeLessThan(5000);
   });
 
   test("上限の手前なら時間がかからない（開きだけが並ぶ形）", () => {

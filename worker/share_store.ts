@@ -61,7 +61,7 @@ export type ShareMeta = {
   blocked?: Blocked;
 };
 
-/** 公開できない理由。comment はコメントの範囲を判断できない（line は何行目か）、too_large は大きすぎる・重すぎる */
+/** 公開できない理由。comment はコメントの印がある（line は最初の印が何行目か）、too_large は大きすぎる・重すぎる */
 export type Blocked = { reason: "comment" | "too_large"; line?: number };
 
 /** index は、ノートの索引のキー（名前を含まない）。オフにしたあと削除が途中で止まっても、続きでその索引を消せるように持つ */

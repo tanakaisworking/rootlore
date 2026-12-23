@@ -67,19 +67,19 @@ describe("文言", () => {
     expect(lines.join("|")).toMatch(/2/);
   });
 
-  test("コメントの範囲を判断できないときは、行番号と、次にすることを出す", () => {
-    const text = errorMessage("comment_unclear", 12);
+  test("コメントの印があるときは、行番号と、次にすることを出す", () => {
+    const text = errorMessage("comment", 12);
     expect(text).toContain("12");
     expect(text).toMatch(/%%/);
     // 公開中のノートの説明は、「共有できません」とは言わない（リンクはオンのまま、読めないだけ）
     expect(blockedMessage({ reason: "comment", line: 12 })).toContain("12");
     expect(blockedMessage({ reason: "comment", line: 12 })).not.toBe(text);
-    expect(errorMessage("comment_unclear")).not.toContain("undefined");
+    expect(errorMessage("comment")).not.toContain("undefined");
     expect(blockedMessage({ reason: "too_large" })).toMatch(/2,500/);
   });
 
   test("どの失敗にも、次にすることが分かる文がある", () => {
-    for (const code of ["permission", "too_large", "comment_unclear", "limit", "rate_limited", "not_found", "bad_path", "busy", "repo", "login", "refresh", "disabled", "network", "server"] as const) {
+    for (const code of ["permission", "too_large", "comment", "not_allowed", "limit", "rate_limited", "not_found", "bad_path", "busy", "repo", "login", "refresh", "disabled", "network", "server"] as const) {
       expect(errorMessage(code).length).toBeGreaterThan(10);
     }
   });
@@ -139,8 +139,8 @@ describe("公開の操作", () => {
       expect(shares.shares).toEqual([]);
     }
     // コメントの範囲を判断できないときは、行番号も受け取る
-    const unclear = api({ "POST ": () => Response.json({ error: "comment_unclear", line: 9 }, { status: 422 }) });
-    expect(await new LinkShares(client(), unclear.fetchApi, origin).enable("Docs/Plan.md")).toEqual({ ok: false, error: "comment_unclear", line: 9 });
+    const unclear = api({ "POST ": () => Response.json({ error: "comment", line: 9 }, { status: 422 }) });
+    expect(await new LinkShares(client(), unclear.fetchApi, origin).enable("Docs/Plan.md")).toEqual({ ok: false, error: "comment", line: 9 });
     const unknown = api({ "POST ": () => Response.json({ error: "weird" }, { status: 500 }) });
     expect(await new LinkShares(client(), unknown.fetchApi, origin).enable("Docs/Plan.md")).toEqual({ ok: false, error: "server" });
     const down = vi.fn(async () => { throw new TypeError("offline"); });

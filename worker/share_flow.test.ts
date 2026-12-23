@@ -2,7 +2,7 @@
 // 「オン → ログインなしで読める → 編集 → オフ → 読めない」と、共有していないものが取れないことを確かめる。
 // 本物の R2・ブラウザでの確認は、手元の wrangler dev での通し（PR の本文に書く）
 
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { gitBlobSha } from "./commit";
 import app from "./index";
 import { saveAppConfig } from "./app_config";
@@ -185,13 +185,14 @@ beforeEach(async () => {
     APP_KV: kv,
     SHARES: bucket as unknown as R2Bucket,
     SHARE_ENABLED: "true",
+    SHARE_LOGINS: "*",
     SHARE_VIEW_LIMIT: { limit: async () => ({ success: viewAllowed }) } as unknown as RateLimit,
     SHARE_WRITE_LIMIT: { limit: async () => ({ success: true }) } as unknown as RateLimit,
     ALLOWED_LOGINS: "me,friend,admin",
     ADMIN_LOGINS: "admin",
     SESSION_SECRET: secret,
   } as Env;
-  gh.setNote("Docs/Plan.md", "---\nowner: secret-person\n---\n# Launch plan\n\nShip it. [docs](https://example.com/d) %%private aside%%\n\n![chart](chart.png)\n\n[[Private/Salary|see the plan]]");
+  gh.setNote("Docs/Plan.md", "---\nowner: secret-person\n---\n# Launch plan\n\nShip it. [docs](https://example.com/d)\n\n![chart](chart.png)\n\n[[Private/Salary|see the plan]]");
   gh.setImage("Docs/chart.png", PNG);
   gh.setImage("Docs/other.png", PNG);
   gh.setNote("Private/Salary.md", "# Salary\n\n12345");
@@ -618,14 +619,14 @@ const saveText = async (path: string, text: string) => {
 };
 const listShares = async () => ((await (await call("/v/api/share", { cookie: await cookie() })).json()) as { shares: (Entry & { blocked: { reason: string; line?: number } | null })[] }).shares;
 
-test("公開中のノートが、コメントの範囲を判断できない形に直された。公開ページは読めなくなり、直して保存すれば同じリンクでまた読める", async () => {
+test("公開中のノートに、コメントの印が入った。公開ページは読めなくなり、直して保存すれば同じリンクでまた読める", async () => {
   const entry = await share(await enable("Docs/Plan.md"));
   const id = idOf(entry);
   const html = await (await call("/s/" + id)).text();
   const src = /src="(\/s\/[^"]+)"/.exec(html)![1]!;
   expect(html).toContain("Ship it.");
 
-  // 前の本文を隠すつもりで、コメントで囲んだ（段落をまたぐので、範囲を判断できない）
+  // 前の本文を隠すつもりで、コメントで囲んだ（印があるので、公開を断る）
   await saveText("Docs/Plan.md", "# Launch plan\n\nSHOWN_LINE\n\n%%\nShip it.\n\nSECOND_PARAGRAPH\n%%\n\n![chart](chart.png)");
   const hidden = await call("/s/" + id);
   expect(hidden.status).toBe(404);
@@ -646,12 +647,11 @@ test("公開中のノートが、コメントの範囲を判断できない形�
   expect((await call("/s/" + id)).status).toBe(404);
 
   // 直して保存すると、同じリンクでまた読める（画像も）
-  await saveText("Docs/Plan.md", "# Launch plan\n\nSHOWN_LINE\n\n%% a private note %%\n\n![chart](chart.png)");
+  await saveText("Docs/Plan.md", "# Launch plan\n\nSHOWN_LINE\n\n![chart](chart.png)");
   const back = await call("/s/" + id);
   expect(back.status).toBe(200);
   const backHtml = await back.text();
   expect(backHtml).toContain("SHOWN_LINE");
-  expect(backHtml).not.toContain("private note");
   expect((await call(/src="(\/s\/[^"]+)"/.exec(backHtml)![1]!)).status).toBe(200);
   expect((await listShares())[0]!.blocked).toBeNull();
 });
@@ -677,14 +677,92 @@ test("GitHub に届かないなどの一時的な失敗では、前の内容を�
   expect(entry!.blocked).toBeNull();
 });
 
-test("コメントの範囲を判断できないノートは、オンにできない（行番号つきの断り）", async () => {
+test("コメントの印があるノートは、オンにできない（最初の印の行番号つきの断り）", async () => {
   gh.setNote("Docs/Unclear.md", "# T\n\nfine\n\n50%% growth\n\nmore");
   const res = await enable("Docs/Unclear.md");
   expect(res.status).toBe(422);
-  expect(await res.json()).toEqual({ error: "comment_unclear", line: 5 });
+  expect(await res.json()).toEqual({ error: "comment", line: 5 });
   expect(bucket.keys("")).toEqual([]);
   gh.setNote("Docs/Heavy.md", Array.from({ length: 3000 }, () => "> a").join("\n\n"));
   const heavy = await enable("Docs/Heavy.md");
   expect(heavy.status).toBe(413);
   expect(((await heavy.json()) as { error: string }).error).toBe("too_large");
+});
+
+// 公開をオンにできる人を絞る（SHARE_LOGINS）。判断はサーバー側の shareOpenTo の1か所。閲覧・オフ・一覧・管理者の停止は、名前が外れたあとも使える
+describe("SHARE_LOGINS", () => {
+  const configOf = async (login: string) =>
+    ((await (await call("/v/.config", { cookie: await cookie(login, { owner: "me", repo: "notes", branch: "main" }, "7") })).json()) as { shareEnabled: boolean }).shareEnabled;
+  const enableAs = async (login: string, path = "Docs/Plan.md") => enable(path, { cookie: await cookie(login, { owner: "me", repo: "notes", branch: "main" }, login === "me" ? "42" : "7") });
+
+  test("未設定・空・カンマだけなら、誰にも出さず、オンにできない（SHARE_ENABLED が true でも）", async () => {
+    for (const value of [undefined, "", " ", ",", " , "]) {
+      if (value === undefined) delete env.SHARE_LOGINS;
+      else env.SHARE_LOGINS = value;
+      expect(await configOf("me")).toBe(false);
+      const res = await enableAs("me");
+      expect(res.status, JSON.stringify(value)).toBe(403);
+      expect(await res.json()).toEqual({ error: "not_allowed" });
+    }
+    expect(bucket.keys("")).toEqual([]);
+  });
+
+  test("書いた人にだけ出て、オンにできる。大文字小文字と空白は問わない。書いていない人は、画面にも出ず、オンにもできない", async () => {
+    env.SHARE_LOGINS = " ME , someone-else ";
+    expect(await configOf("me")).toBe(true);
+    expect(await configOf("friend")).toBe(false);
+    expect((await enableAs("friend")).status).toBe(403);
+    expect(bucket.keys("")).toEqual([]);
+    expect((await enableAs("me")).status).toBe(201);
+    // 部分一致では通らない
+    env.SHARE_LOGINS = "mex,m";
+    expect(await configOf("me")).toBe(false);
+    expect((await enableAs("me", "Docs/Plan.md")).status).toBe(403);
+  });
+
+  test('"*" は全員に開く。"*" が混じっていても、書いた人は変わらず使える', async () => {
+    env.SHARE_LOGINS = "*";
+    expect(await configOf("me")).toBe(true);
+    expect(await configOf("friend")).toBe(true);
+    expect((await enableAs("friend")).status).toBe(201);
+    env.SHARE_LOGINS = "someone, *";
+    expect(await configOf("anyone")).toBe(true);
+  });
+
+  test("SHARE_ENABLED が false なら、名前を書いてあっても出ない", async () => {
+    env.SHARE_LOGINS = "me";
+    env.SHARE_ENABLED = "false";
+    expect(await configOf("me")).toBe(false);
+    expect((await enableAs("me")).status).toBe(404);
+  });
+
+  test("名前が外れたあとも、閲覧・自動更新・一覧・オフ・管理者の停止は使える。新しくオンにはできない", async () => {
+    env.SHARE_LOGINS = "me";
+    const first = await share(await enableAs("me"));
+    gh.setNote("Docs/Second.md", "# Second\n\nSECOND_BODY");
+    const second = await share(await enableAs("me", "Docs/Second.md"));
+    // 名前が外れた
+    env.SHARE_LOGINS = "someone-else";
+    expect(await configOf("me")).toBe(false);
+    // 閲覧できる
+    expect((await call("/s/" + idOf(first))).status).toBe(200);
+    // 保存すると、公開ページも自動で更新される
+    await saveText("Docs/Plan.md", "# Launch plan\n\nEDITED_AFTER_REMOVAL");
+    expect(await (await call("/s/" + idOf(first))).text()).toContain("EDITED_AFTER_REMOVAL");
+    // 一覧が見える
+    expect((await listShares()).map((s) => s.id).sort()).toEqual([idOf(first), idOf(second)].sort());
+    // 新しくオンにはできない
+    gh.setNote("Docs/Third.md", "# Third");
+    const blocked = await enableAs("me", "Docs/Third.md");
+    expect(blocked.status).toBe(403);
+    // オフにできる
+    const off = await call("/v/api/share/" + idOf(first), { method: "DELETE", cookie: await cookie() });
+    expect(off.status).toBe(200);
+    expect((await call("/s/" + idOf(first))).status).toBe(404);
+    // 管理者は、リンクを貼って止められる
+    const admin = await cookie("admin", { owner: "me", repo: "notes", branch: "main" }, "1");
+    const done = await call("/v/admin/share", { method: "POST", cookie: admin, repo: null, body: new URLSearchParams({ link: second.url }).toString(), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+    expect(done.status).toBe(200);
+    expect((await call("/s/" + idOf(second))).status).toBe(404);
+  });
 });

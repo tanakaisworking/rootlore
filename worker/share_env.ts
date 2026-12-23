@@ -11,6 +11,18 @@ export function shareEnabled(env: Env): boolean {
 }
 
 /**
+ * この人に共有を出す（オンにさせる）か。SHARE_LOGINS（カンマ区切りの GitHub ログイン名、大文字小文字は問わない）に書いた人だけ。
+ * "*" は全員。空や未設定は誰も（設定を忘れたときに、全員に開かないため）。画面に出すかの判断（/.config）と、オンにする操作の
+ * 判断は、どちらもこの関数を使う。閲覧、オフ、一覧、管理者の停止には使わない（名前が外れたあとも使える）
+ */
+export function shareOpenTo(env: Env, login: string | null | undefined): boolean {
+  if (!shareEnabled(env)) return false;
+  const logins = (env.SHARE_LOGINS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (logins.includes("*")) return true;
+  return !!login && logins.includes(login.toLowerCase());
+}
+
+/**
  * 公開機能が有効なときだけ、R2 の入口を返す。defer を渡すと、後始末（写しの削除）の失敗をエラー収集に送る
  * （種類だけ。ID・ノート名は送らない）。渡さない読み取りだけの場所では、後始末をしないので要らない
  */

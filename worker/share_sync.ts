@@ -157,7 +157,7 @@ export function isSharablePath(path: string): boolean {
 export type CreateResult =
   | { status: "created" | "exists"; meta: ShareMeta }
   | { status: "bad_path" | "not_found" | "too_large" | "limit" | "busy" }
-  | { status: "comment_unclear"; line: number };
+  | { status: "comment"; line: number };
 
 /** ノートを公開する。すでに公開中なら、そのリンクを返す */
 export async function createShare(store: ShareStore, actor: Actor, owner: Owner, path: string): Promise<CreateResult> {
@@ -174,7 +174,7 @@ export async function createShare(store: ShareStore, actor: Actor, owner: Owner,
   try {
     built = await buildShare({ actor, path, text: note.text, sha: note.oid, sourceAt });
   } catch (e) {
-    if (e instanceof ShareRefused) return { status: "comment_unclear", line: e.line };
+    if (e instanceof ShareRefused) return { status: "comment", line: e.line };
     if (e instanceof ShareTooLarge) return { status: "too_large" };
     throw e;
   }
@@ -212,7 +212,7 @@ export async function createShare(store: ShareStore, actor: Actor, owner: Owner,
   return result;
 }
 
-/** blocked は、今の内容が公開できない形（コメントの範囲を判断できない、重すぎる）で、公開ページを読めない状態にした */
+/** blocked は、今の内容が公開できない形（コメントの印がある、重すぎる）で、公開ページを読めない状態にした */
 export type RefreshResult = { status: "updated" | "unchanged" | "blocked"; meta: ShareMeta } | { status: "gone" | "newer" };
 
 /** 公開を断る理由なら、その内容を返す（一時的な失敗は null。呼び出し側は投げ直す） */

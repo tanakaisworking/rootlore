@@ -1,7 +1,7 @@
 // 公開ページの本文を作る。ノートの Markdown を、許可したものだけの HTML にする（スクリプト・フォーム・生の HTML は通さない）。
 // 流れは Markdown → mdast（GFM）→ 私たちの整形（ウィキリンク・コメント・画像・リンクの扱い）→ hast → hast-util-sanitize（許可リスト）。
 // 画像は parseNote が参照を集め、取れたものだけ renderNote が /s/<ID>/a/<画像ID> に置き換える（worker/share_sync.ts）。
-// 出さないもの: frontmatter、コメント（%%…%% と HTML コメント。外せる形だけ外し、判断できなければ公開を断る。worker/share_comments.ts）、ほかのノートへのリンク先、ノートの埋め込み、外部画像、脚注、生の HTML
+// 出さないもの: frontmatter、コメント（%%…%% と HTML コメントの開きの印が1つでもあるノートは、公開を断る。worker/share_comments.ts）、ほかのノートへのリンク先、ノートの埋め込み、外部画像、脚注、生の HTML
 
 import type { Element, ElementContent, Root as HastRoot } from "hast";
 import { toHtml } from "hast-util-to-html";
@@ -15,7 +15,7 @@ import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import { combineExtensions } from "micromark-util-combine-extensions";
-import { pruneComments, ShareRefused } from "./share_comments";
+import { refuseComments, ShareRefused } from "./share_comments";
 
 export { ShareRefused };
 
@@ -288,9 +288,10 @@ export const SHAPE = {
   /** 塊ごとの記号の数の2乗の合計 */
   work: 25_000_000,
   /**
-   * 塊ごとの、「"<" と、バックスラッシュの直後のバッククォートの数」× 塊の文字数を、ノート全体で足した値。閉じない "<?" や "<!A" は、"<" の1つごとに
-   * 塊の終わりまで読み進む。バックスラッシュの直後のバッククォート（"\`"）は、字句の上では長さ1の開きだが、コードの終わりを探す側は
-   * バックスラッシュを読み飛ばさず長さ2の並びと見るので、閉じが見つからず、1つごとに塊の終わりまで読み進む。どちらもこの積に比例して遅くなる
+   * 塊ごとの、「"<"、"]"、バックスラッシュの直後のバッククォートの数」× 塊の文字数を、ノート全体で足した値。閉じない "<?" や "<!A" は、
+   * "<" の1つごとに塊の終わりまで読み進む。バックスラッシュの直後のバッククォート（"\`"）は、字句の上では長さ1の開きだが、コードの終わりを探す側は
+   * バックスラッシュを読み飛ばさず長さ2の並びと見るので、閉じが見つからず、1つごとに塊の終わりまで読み進む。"]" は、"![" のあとに "]]" を含む行が
+   * 続く形で、積に比例して遅くなった（99 KB で3秒）。どれもこの積に比例して遅くなる。実際の Markdown の最大は約270万
    */
   ltWork: 10_000_000,
   /** 空でない行の数 */
@@ -331,6 +332,13 @@ export function checkShape(text: string): void {
       const spaced = next === 32 || next === 9;
       if (ch === ">") i += 1;
       else if ((ch === "-" || ch === "*" || ch === "+") && spaced) i += 1;
+      else if (ch === "[" && line[i + 1] === "^") {
+        // 脚注の定義（[^名前]:）も入れ物。解析器は、そのあとも入れ子として読む
+        let j = i + 2;
+        while (j < line.length && line[j] !== "]" && line[j] !== " " && line[j] !== "\t") j++;
+        if (line[j] !== "]" || line[j + 1] !== ":") break;
+        i = j + 2;
+      }
       else if (ch !== undefined && ch >= "0" && ch <= "9") {
         let j = i;
         while (j < line.length && j - i < 10 && line[j]! >= "0" && line[j]! <= "9") j++;
@@ -353,7 +361,7 @@ export function checkShape(text: string): void {
     for (; i < line.length; i++) {
       const code = line.charCodeAt(i);
       if (SLOW_MARKS.has(code)) {
-        if (code === 60 || (code === 96 && line.charCodeAt(i - 1) === 92)) lt++;
+        if (code === 60 || code === 93 || (code === 96 && line.charCodeAt(i - 1) === 92)) lt++;
         if (++marks > SHAPE.chunkMarks || ++nodes > SHAPE.nodes) throw new ShareTooLarge("source");
       } else if (code === PIPE && ++nodes > SHAPE.nodes) throw new ShareTooLarge("source");
     }
@@ -365,9 +373,8 @@ export function checkShape(text: string): void {
  * GFM の自動リンク（URL やメールアドレスを書いただけでリンクにする）を、2つに分ける。
  *   - micromark の字句解析（micromark-extension-gfm の一部）は使わない。閉じない [ や ![ のあとで、語の頭ごとに、それまでの部品を
  *     全部さかのぼって調べるので、語の数の2乗に近い時間がかかる（250 KB のノートで20秒以上）。
- *   - 木にしたあとの文字を正規表現でリンクに置き換える処理（mdast-util-gfm の側）は、コメントの判断のあとで動かす（linkifyBareUrls）。
- *     判断の前に動かすと、メールアドレスや URL が印を2つの部品に割ってしまう（worker/share_comments.ts の冒頭）。
- *     判断のあとの文字には印が1つも残っていないので、置き換えが印をつくることも割ることもない。
+ *   - 木にしたあとの文字を正規表現でリンクに置き換える処理（mdast-util-gfm の側）は、木にしたあとで動かす（linkifyBareUrls）。
+ *     ほかのノートへのリンク（[[…]]）の名前にメールアドレスや URL が入っていても、名前が出ない形に整えたあとで置き換える
  */
 const GFM_SYNTAX = combineExtensions([gfmFootnote(), gfmStrikethrough(), gfmTable(), gfmTaskListItem()]);
 // 自動リンクの置き換え（transforms を持つ拡張）を、並び順に頼らず選ぶ
@@ -375,13 +382,13 @@ const GFM_FROM_MARKDOWN = gfmFromMarkdown();
 const AUTOLINK_LITERAL = GFM_FROM_MARKDOWN.find((extension) => extension.transforms?.length);
 if (!AUTOLINK_LITERAL) throw new Error("mdast-util-gfm: autolink literal transform not found");
 const AUTOLINK_TRANSFORMS = AUTOLINK_LITERAL.transforms ?? [];
-/** Markdown を木にする設定。テストの基準（コードの位置を、同じ解析器で求める）も、これを使う */
-export const PARSE_OPTIONS = {
+/** Markdown を木にする設定 */
+const PARSE_OPTIONS = {
   extensions: [GFM_SYNTAX],
   mdastExtensions: GFM_FROM_MARKDOWN.map((extension) => (extension === AUTOLINK_LITERAL ? { ...extension, transforms: [] } : extension)),
 };
 
-/** 書いただけの URL・メールアドレスをリンクにする（コメントの判断のあとで呼ぶ） */
+/** 書いただけの URL・メールアドレスをリンクにする */
 function linkifyBareUrls(tree: Root): Root {
   let result = tree;
   for (const transform of AUTOLINK_TRANSFORMS) result = transform(result) || result;
@@ -390,14 +397,12 @@ function linkifyBareUrls(tree: Root): Root {
 
 /** frontmatter とコメントを外し、Markdown を木にする。画像の参照を集める。fallbackTitle は見出しが無いときの題名（ファイル名） */
 export function parseNote(text: string, fallbackTitle: string): PreparedNote {
-  // 先頭の BOM は、解析器が読み飛ばして木の位置がずれるので、先に外す
-  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const normalized = text.replace(/\r\n?/g, "\n");
   const source = stripFrontmatter(normalized);
+  // コメントの印があれば、解析の前に断る（取り除いた frontmatter の行数は、行番号をノートの先頭から数えるため）
+  refuseComments(source, (normalized.match(/\n/g)?.length ?? 0) - (source.match(/\n/g)?.length ?? 0));
   checkShape(source);
-  let tree = fromMarkdown(source, PARSE_OPTIONS);
-  // 取り除いた frontmatter の行数（行番号を、ノートの先頭から数えるため）
-  pruneComments(tree, source, (normalized.match(/\n/g)?.length ?? 0) - (source.match(/\n/g)?.length ?? 0));
-  tree = linkifyBareUrls(tree);
+  const tree = linkifyBareUrls(fromMarkdown(source, PARSE_OPTIONS));
   const definitions = new Map<string, string>();
   collectDefinitions(tree, definitions);
   const imageRefs = new Set<string>();

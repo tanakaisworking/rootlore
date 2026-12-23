@@ -63,6 +63,9 @@
     // 公開機能（ノートをリンクで公開）の全体の切り替え。"true" のときだけ動く。出荷時は false。
     // 止めるときは "false" に戻して配備するだけ（/s/ はすべて「無い」になり、保存のあとの自動更新も止まる）
     "SHARE_ENABLED": "false",
+    // 公開をオンにできる人（GitHub のログイン名をカンマ区切り。全員に開くときは "*"）。空のままなら、SHARE_ENABLED が "true" でも誰にも出ない。
+    // 公開リポジトリに個人のアカウント名を増やさないよう、ここは空にしておく。本番では Cloudflare の画面（Worker の変数）か、配備のときの --var で入れる（docs/share-links.md）
+    "SHARE_LOGINS": "",
     // 管理画面（/v/admin）を見てよいアカウント
     "ADMIN_LOGINS": "tanakaisworking"
   }

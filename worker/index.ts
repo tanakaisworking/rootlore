@@ -18,7 +18,8 @@ import { APP_PREFIX, appPaths } from "./paths";
 import { proxyGitHub } from "./proxy";
 import { shareApi } from "./share_api";
 import { adminShareOff, adminSharePage } from "./share_admin";
-import { shareEnabled, shareSyncFor } from "./share_env";
+import { shareEnabled, shareOpenTo, shareSyncFor } from "./share_env";
+import { githubUser } from "./share_github";
 import { sharePublic } from "./share_public";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -58,6 +59,13 @@ function defer(c: Context<{ Bindings: Env }>): (job: Promise<unknown>) => void {
 /** 保存・移動・削除のあとに公開中のノートの写しを合わせるもの。公開機能が無効なら undefined */
 function shareSyncOf(c: Context<{ Bindings: Env }>, access: { token: string; repo: { owner: string; repo: string; branch: string } }) {
   return shareSyncFor(c.env, { token: access.token, repo: access.repo }, defer(c));
+}
+
+/** いまの人の GitHub のログイン名（セッションから。手元の開発のトークンのときは GitHub に聞く）。ログインしていなければ null */
+async function loginOf(c: Context<{ Bindings: Env }>): Promise<string | null> {
+  const dev = devToken(c);
+  if (dev) return (await githubUser(dev).catch(() => null))?.login ?? null;
+  return (await readSession(c))?.login ?? null;
 }
 
 /**
@@ -100,8 +108,8 @@ function mount(prefix: string) {
         revisions: "disabled",
         spacePrefixes: [],
         githubRepo: repo,
-        // 公開機能が有効か（画面が、公開の操作を出すかどうかに使う。worker/share_env.ts）
-        shareEnabled: shareEnabled(c.env),
+        // この人に公開の操作を出すか（機能が有効で、SHARE_LOGINS に載っている人だけ。worker/share_env.ts）
+        shareEnabled: shareEnabled(c.env) && shareOpenTo(c.env, await loginOf(c)),
         // vault の中身で画面を変えさせない。見た目はブラウザで選ぶテーマで変える（予定）
         // space-lua は同梱の標準ライブラリだけ動く（client/vault_web_trust.ts）
         disableSpaceStyle: true,

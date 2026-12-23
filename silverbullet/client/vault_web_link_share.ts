@@ -39,7 +39,8 @@ export type SharedBlocked = { reason: "comment" | "too_large"; line?: number };
 export type ShareErrorCode =
   | "permission"
   | "too_large"
-  | "comment_unclear"
+  | "comment"
+  | "not_allowed"
   | "limit"
   | "rate_limited"
   | "not_found"
@@ -93,18 +94,18 @@ export function skippedMessages(skipped: Record<string, number>): string[] {
   return reasons.filter(([key]) => (skipped[key] ?? 0) > 0).map(([key, text]) => text(skipped[key]!));
 }
 
-/** （N行目付近）。どの行か分かるときだけ */
-function nearLine(line: number | undefined): string {
-  return line ? t(`（${line}行目付近）`, ` (near line ${line})`) : "";
+/** （最初の印は N 行目）。どの行か分かるときだけ */
+function markLine(line: number | undefined): string {
+  return line ? t(`（最初の印は${line}行目）`, ` on line ${line}`) : "";
 }
 
 /** 公開中のノートが公開できない形になっているときの、理由と直し方 */
 export function blockedMessage(blocked: SharedBlocked): string {
   if (blocked.reason === "comment") {
-    const near = nearLine(blocked.line);
+    const where = markLine(blocked.line);
     return t(
-      `コメントの範囲を判断できません${near}。コメント（%% … %% や <!-- … -->）の中には、文字だけを書いてください。書式（強調・取り消し線・リンク・URL・コード・画像・HTML・脚注）や空行が入ると判断できません。文章の中の %% や --> は取り除いてください。`,
-      `Rootlore can't tell where a comment ends${near}. Keep the text inside each comment (%% … %% or <!-- … -->) plain: no formatting (emphasis, strikethrough, links, URLs, code, images, HTML, footnotes) and no blank lines. Remove any %% or --> that is part of normal text.`,
+      `コメントの印（%% または <!--）があるため、公開ページを読めない状態にしています${where}。印を消して保存すると、同じリンクでまた読めます。`,
+      `This note has a comment mark (%% or <!--)${where}, so the page can't be opened. Remove the mark and save, and the same link works again.`,
     );
   }
   return t(
@@ -115,13 +116,15 @@ export function blockedMessage(blocked: SharedBlocked): string {
 
 export function errorMessage(code: ShareErrorCode, line?: number): string {
   switch (code) {
-    case "comment_unclear": {
-      const near = nearLine(line);
+    case "comment": {
+      const where = markLine(line);
       return t(
-        `コメントの範囲を判断できないため、共有できません${near}。コメント（%% … %% や <!-- … -->）の中には、文字だけを書いてください。書式（強調・取り消し線・リンク・URL・コード・画像・HTML・脚注）や空行が入ると判断できません。文章の中の %% や --> は取り除いてください。`,
-        `Can't share this note because Rootlore can't tell where a comment ends${near}. Keep the text inside each comment (%% … %% or <!-- … -->) plain: no formatting (emphasis, strikethrough, links, URLs, code, images, HTML, footnotes) and no blank lines. Remove any %% or --> that is part of normal text.`,
+        `コメントの印（%% または <!--）があるため、このノートは共有できません${where}。印を消すと共有できます。`,
+        `This note can't be shared because it has a comment mark (%% or <!--)${where}. Remove the mark to share it.`,
       );
     }
+    case "not_allowed":
+      return t("共有は、まだ一部の人だけが使えます。", "Sharing is only available to some people for now.");
     case "permission":
       return t("このリポジトリに書き込める人だけが共有できます。", "Only people who can write to this repository can share its notes.");
     case "too_large":
@@ -153,7 +156,7 @@ export function errorMessage(code: ShareErrorCode, line?: number): string {
   }
 }
 
-const KNOWN: ShareErrorCode[] = ["permission", "too_large", "comment_unclear", "limit", "rate_limited", "not_found", "bad_path", "busy", "repo", "login", "refresh", "disabled"];
+const KNOWN: ShareErrorCode[] = ["permission", "too_large", "comment", "not_allowed", "limit", "rate_limited", "not_found", "bad_path", "busy", "repo", "login", "refresh", "disabled"];
 
 async function answer(res: Response): Promise<ShareResult> {
   const body = (await res.json().catch(() => ({}))) as { share?: SharedNote; gone?: boolean; error?: string; line?: unknown };

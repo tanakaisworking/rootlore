@@ -12,7 +12,7 @@ import { GitHubRateLimited, GitHubUnauthorized } from "./commit";
 import type { Env } from "./env";
 import { postedFromOtherSite } from "./pages";
 import { githubUser, repoAccess } from "./share_github";
-import { shareStore } from "./share_env";
+import { shareOpenTo, shareStore } from "./share_env";
 import { reportShareFailure, type ShareFailure } from "./share_report";
 import { createShare, LIMITS, refreshShare, type Actor, type Owner } from "./share_sync";
 import { repoKey, SHARE_ID, type ShareMeta, type ShareStore } from "./share_store";
@@ -122,6 +122,8 @@ shareApi.post("/", async (c) => {
   const body = (await c.req.json().catch(() => null)) as { path?: unknown } | null;
   if (!body || typeof body.path !== "string") return fail("bad_request", 400);
   const path = body.path;
+  // オンにできるのは SHARE_LOGINS に載っている人だけ（画面を隠すだけにしない）。オフ・一覧・閲覧・管理者の停止は、この判断を通らない
+  if (!shareOpenTo(c.env, ctx.owner.login)) return fail("not_allowed", 403);
   return guarded(c, "enable", async () => {
     if ((await repoAccess(ctx.token, ctx.repo)) !== "push") return fail("permission", 403);
     const result = await createShare(ctx.store, actorOf(ctx), ctx.owner, path);
@@ -135,8 +137,8 @@ shareApi.post("/", async (c) => {
         return fail("not_found", 404);
       case "too_large":
         return fail("too_large", 413);
-      case "comment_unclear":
-        return fail("comment_unclear", 422, { line: result.line });
+      case "comment":
+        return fail("comment", 422, { line: result.line });
       case "limit":
         return fail("limit", 409, { limit: LIMITS.perOwner });
       case "busy":
