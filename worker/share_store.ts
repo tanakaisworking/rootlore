@@ -268,11 +268,17 @@ export class ShareStore {
         // 作っている最中の索引（meta がまだ無く、claim が新しい）は消さない。古くなった claim は放棄されたものとして消す
         const claimedAt = Date.parse(info.claimedAt ?? "");
         if (!stored && Number.isFinite(claimedAt) && Date.now() - claimedAt < CLAIM_TTL_MS) return null;
-        // オフになったあとで索引だけ残ったもの。読むついでに消す。一覧を取ってからの間に、同じキーが別の ID に
-        // 取り直されていたら消さない（R2 の削除は条件付きにできないので、消す直前に確かめる）
+        // 消す直前にもう一度 meta を読む（一覧を取ってから、公開が完成したかもしれない）
+        const again = await this.read(info.id).catch(() => null);
+        if (again?.stored.state === "on") return again.stored;
+        // オフになったあとで索引だけ残ったもの、または放棄された claim。読むついでに消す。一覧を取ってからの間に、同じキーが
+        // 別の ID に取り直されていたら消さない（R2 の削除は条件付きにできないので、消す直前に確かめる）
         const key = await keyOf(info);
         const current = await this.bucket.head(key).catch(() => null);
-        if (current?.customMetadata?.id === info.id) await this.bucket.delete(key).catch(() => {});
+        if (current?.customMetadata?.id !== info.id || current.customMetadata.claimedAt !== info.claimedAt) return null;
+        // 放棄された claim は、meta が無いまま本文・画像だけが残っていることがある（meta の無い ID なので、公開中のものは消さない）
+        if (!again) await this.deleteContent(info.id).catch(() => {});
+        await this.bucket.delete(key).catch(() => {});
         return null;
       }),
     );
@@ -283,9 +289,12 @@ export class ShareStore {
   private async writeIndexes(meta: ShareMeta, noteEtag?: string): Promise<boolean> {
     const customMetadata = indexInfo(meta) as unknown as Record<string, string>;
     // ノートの索引を先に書く。奪われていたら持ち主の一覧には載せない
-    const note = await this.bucket.put(await noteKey(meta.repo, meta.path), empty, { customMetadata, ...(noteEtag ? { onlyIf: { etagMatches: noteEtag } } : {}) });
+    // 索引の本文は ID にする。R2 の etag は本文から決まるので、空のままだと、どの ID の索引でも etag が同じになり、
+    // claim の所有確認（etagMatches）が別の操作の索引と取り違えられる
+    const body = new TextEncoder().encode(meta.id);
+    const note = await this.bucket.put(await noteKey(meta.repo, meta.path), body, { customMetadata, ...(noteEtag ? { onlyIf: { etagMatches: noteEtag } } : {}) });
     if (note === null) return false;
-    await this.bucket.put(ownerKey(meta.ownerId, meta.id), empty, { customMetadata });
+    await this.bucket.put(ownerKey(meta.ownerId, meta.id), body, { customMetadata });
     return true;
   }
 

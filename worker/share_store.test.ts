@@ -118,16 +118,17 @@ describe("公開する", () => {
     expect((await bucket.head(bucket.keys("x/")[0]!)).customMetadata.id).toBe("z".repeat(22));
   });
 
-  test("放棄された claim（meta が無く、十分古い）は、一覧を引くときに片付く", async () => {
+  test("放棄された claim（meta が無く、十分古い）は、一覧を引くときに、残った本文・画像と一緒に片付く", async () => {
     const realDelete = bucket.delete.bind(bucket);
     bucket.beforePut = async (key) => {
-      if (key.includes("/a/")) throw new Error("crash");
+      if (key.endsWith("meta.json")) throw new Error("crash");
     };
     bucket.delete = async () => {};
     await expect(create("Plan.md", { assets: [png("A".repeat(16))] })).rejects.toThrow("crash");
     bucket.beforePut = undefined;
     bucket.delete = realDelete;
     expect(bucket.keys("x/")).toHaveLength(1);
+    expect(bucket.keys("s/").length).toBeGreaterThan(0);
     expect(await store.listRepo(REPO)).toEqual([]);
     expect(bucket.keys("x/")).toHaveLength(1);
     vi.useFakeTimers();
@@ -138,6 +139,40 @@ describe("公開する", () => {
       vi.useRealTimers();
     }
     expect(bucket.keys("x/")).toEqual([]);
+    expect(bucket.keys("s/")).toEqual([]);
+  });
+
+  test("掃除の直前に公開が完成していたら、索引を消さない", async () => {
+    const realDelete = bucket.delete.bind(bucket);
+    bucket.beforePut = async (key) => {
+      if (key.endsWith("meta.json")) throw new Error("crash");
+    };
+    bucket.delete = async () => {};
+    await expect(create("Plan.md")).rejects.toThrow("crash");
+    bucket.beforePut = undefined;
+    bucket.delete = realDelete;
+    const claim = (await bucket.head(bucket.keys("x/")[0]!)).customMetadata;
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 3 * 60_000);
+      // 一覧を取ったあと、head の直前に、同じ ID の公開が完成する（meta と、claim の印の無い本物の索引）
+      let finished = false;
+      bucket.beforeHead = async (key) => {
+        if (key.startsWith("x/") && !finished) {
+          finished = true;
+          const meta = { v: 1, id: claim.id, state: "on", ownerId: "42", ownerLogin: "alice", repo: REPO, path: "Plan.md", sha: "a".repeat(40), sourceAt: 1, title: "T", lang: "en", skipped: {}, version: "v1", assets: {}, createdAt: "x", updatedAt: "x", stale: false };
+          await bucket.put("s/" + claim.id + "/meta.json", JSON.stringify(meta));
+          await bucket.put(key, new TextEncoder().encode(claim.id), { customMetadata: { id: claim.id, path: "Plan.md", repo: REPO, ownerId: "42" } });
+        }
+      };
+      await store.listRepo(REPO);
+      bucket.beforeHead = undefined;
+      expect(finished).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(bucket.keys("x/")).toHaveLength(1);
+    expect(bucket.keys("s/")).toContain("s/" + claim.id + "/meta.json");
   });
 
   test("止まって放棄された索引（meta が無く、十分古い）は、次のオンで引き継ぐ", async () => {
