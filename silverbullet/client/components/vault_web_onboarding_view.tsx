@@ -11,6 +11,7 @@ import {
   rememberConnected,
   type OnboardingSlide,
   onboardingArrival,
+  onboardingKeyAction,
   onboardingOpenEvent,
   onboardingSlides,
   shouldShowOnboarding,
@@ -38,7 +39,6 @@ export type PanelProps = {
   onNext: () => void;
   onConnect: () => void;
   onSample: () => void;
-  onKeyDown?: (e: KeyboardEvent) => void;
   headingRef?: { current: HTMLHeadingElement | null };
   dialogRef?: { current: HTMLDivElement | null };
 };
@@ -56,7 +56,6 @@ export function OnboardingPanel(p: PanelProps) {
       aria-modal="true"
       aria-labelledby="vw-ob-title"
       ref={p.dialogRef}
-      onKeyDown={p.onKeyDown}
     >
       <div className="vw-ob-inner">
         <div className="vw-ob-top">
@@ -89,7 +88,7 @@ export function OnboardingPanel(p: PanelProps) {
           <p className="vw-ob-body">
             {slide.body.split("\n").map((sentence, i) => (
               <span key={sentence}>
-                {i > 0 && " "}
+                {i > 0 && t("", " ")}
                 <span className="vw-ob-sentence">{sentence}</span>
               </span>
             ))}
@@ -174,6 +173,8 @@ export function Onboarding({ client }: { client: Client }) {
   const [index, setIndex] = useState(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  /** 設定の「使い方を見る」から開いたときの、押したボタン。閉じたらフォーカスを返す */
+  const opener = useRef<HTMLElement | null>(null);
   const slides = onboardingSlides(t);
 
   // つないである人には出さない。つないだ記録を残し、あとで接続を外しても案内を出さない
@@ -184,6 +185,7 @@ export function Onboarding({ client }: { client: Client }) {
   // 設定の「使い方を見る」。最初の画面から開く
   useEffect(() => {
     const show = () => {
+      opener.current = document.activeElement as HTMLElement | null;
       setIndex(0);
       setOpen(true);
     };
@@ -199,40 +201,39 @@ export function Onboarding({ client }: { client: Client }) {
   const finish = (then?: () => void) => {
     markOnboardingDone(storage());
     setOpen(false);
+    if (opener.current?.isConnected) opener.current.focus();
+    opener.current = null;
     then?.();
   };
   // キーボードは画面全体で受ける（案内の外をクリックしてフォーカスが外れても、Esc・←→・Tab が効く）
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") return finish();
-      if (e.key === "ArrowRight" && index < slides.length - 1)
-        return setIndex(index + 1);
-      if (e.key === "ArrowLeft" && index > 0) return setIndex(index - 1);
-      if (e.key !== "Tab") return;
-      // 案内の中でだけフォーカスを回す。外にあるときは、案内の中へ戻す
       const items = dialogRef.current?.querySelectorAll<HTMLElement>("button");
       if (!items?.length) return;
-      const first = items[0]!;
-      const end = items[items.length - 1]!;
       const active = document.activeElement;
-      const inside = !!active && !!dialogRef.current?.contains(active);
-      if (!inside) {
-        e.preventDefault();
-        (e.shiftKey ? end : first).focus();
-      } else if (
-        e.shiftKey &&
-        (active === first || active === headingRef.current)
-      ) {
-        e.preventDefault();
-        end.focus();
-      } else if (!e.shiftKey && active === end) {
-        e.preventDefault();
-        first.focus();
-      }
+      const action = onboardingKeyAction({
+        key: e.key,
+        shiftKey: e.shiftKey,
+        index,
+        count: slides.length,
+        inside: !!active && !!dialogRef.current?.contains(active),
+        atFirst: active === items[0] || active === headingRef.current,
+        atLast: active === items[items.length - 1],
+        otherModalOpen: !!document.querySelector(
+          ".sb-modal-backdrop, dialog[open]",
+        ),
+      });
+      if (!action) return;
+      if (action === "close") return finish();
+      if (action === "next") return setIndex(index + 1);
+      if (action === "back") return setIndex(index - 1);
+      e.preventDefault();
+      (action === "focus-first" ? items[0]! : items[items.length - 1]!).focus();
     };
-    globalThis.addEventListener("keydown", onKey);
-    return () => globalThis.removeEventListener("keydown", onKey);
+    // 手前（capture）で受ける。ほかのモーダルが先にキーを受けて閉じてしまう前に、開いているかを見るため
+    globalThis.addEventListener("keydown", onKey, true);
+    return () => globalThis.removeEventListener("keydown", onKey, true);
   }, [open, index]);
 
   if (!open) return null;

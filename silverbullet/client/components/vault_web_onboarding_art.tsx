@@ -239,21 +239,18 @@ export function HistoryArt() {
       y: 214,
       date: "12/23",
       title: "Rootlore: " + t("議事録", "Meeting notes") + " (MCP)",
-      file: t("議事録", "Meeting notes"),
       isNew: true,
     },
     {
       y: 256,
       date: "12/22",
       title: t("料金方針を更新", "Update pricing policy"),
-      file: t("料金方針", "Pricing policy"),
       isNew: false,
     },
     {
       y: 298,
       date: "12/21",
       title: t("議事録を3件追加", "Add 3 meeting notes"),
-      file: t("議事録", "Meeting notes"),
       isNew: false,
     },
   ];

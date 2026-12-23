@@ -66,8 +66,10 @@ export function shouldShowOnboarding(
 }
 
 function readSeen(storage: Reader | undefined): boolean {
+  // 保存を止めているブラウザ（localStorage に触れない）では、毎回は出さないよう、出さない側に倒す
+  if (!storage) return true;
   try {
-    return storage?.getItem(onboardingKey) === "done";
+    return storage.getItem(onboardingKey) === "done";
   } catch {
     // 保存を止めているブラウザ。毎回は出さないよう、出さない側に倒す
     return true;
@@ -132,4 +134,41 @@ export function onboardingSlides(
       ),
     },
   ];
+}
+
+export type KeyInput = {
+  key: string;
+  shiftKey: boolean;
+  index: number;
+  count: number;
+  /** フォーカスが、案内の中にあるか */
+  inside: boolean;
+  /** フォーカスが、案内の最初のボタン（または見出し）か */
+  atFirst: boolean;
+  /** フォーカスが、案内の最後のボタンか */
+  atLast: boolean;
+  /** 案内より前面に、ほかのモーダル（検索や確認）が開いているか */
+  otherModalOpen: boolean;
+};
+
+export type KeyAction =
+  | "close"
+  | "next"
+  | "back"
+  | "focus-first"
+  | "focus-last"
+  | undefined;
+
+/** 案内が開いているときのキーの扱い。ほかのモーダルが前面にあるときは、何もしない（そのモーダルのキーを奪わない） */
+export function onboardingKeyAction(i: KeyInput): KeyAction {
+  if (i.otherModalOpen) return undefined;
+  if (i.key === "Escape") return "close";
+  if (i.key === "ArrowRight" && i.index < i.count - 1) return "next";
+  if (i.key === "ArrowLeft" && i.index > 0) return "back";
+  if (i.key !== "Tab") return undefined;
+  // 案内の外にフォーカスがあるときは、案内の中へ戻す
+  if (!i.inside) return i.shiftKey ? "focus-last" : "focus-first";
+  if (i.shiftKey && i.atFirst) return "focus-last";
+  if (!i.shiftKey && i.atLast) return "focus-first";
+  return undefined;
 }

@@ -4,6 +4,7 @@ import {
   markOnboardingDone,
   onboardingKey,
   onboardingOpenEvent,
+  onboardingKeyAction,
   onboardingSlides,
   openOnboarding,
   rememberConnected,
@@ -80,7 +81,7 @@ test("つないである起動では済みの印を残し、つないでいな�
   expect(unknown).toHaveBeenCalled();
 });
 
-test("保存を止めているブラウザでは、毎回出さないよう出さない側に倒す", () => {
+test("保存の読み書きが例外になるブラウザでも、落ちずに出さない側へ倒す", () => {
   const blocked = {
     getItem: () => {
       throw new Error("blocked");
@@ -128,4 +129,46 @@ test("3画面で、日本語と英語の文言がそろい、まだ無い機能�
       );
     }
   }
+});
+
+test("保存を使えないブラウザ（localStorage に触れない）では、案内を出さない", () => {
+  expect(shouldShowOnboarding({ connected: false }, undefined, home)).toBe(
+    false,
+  );
+});
+
+const key = (over: Partial<Parameters<typeof onboardingKeyAction>[0]>) =>
+  onboardingKeyAction({
+    key: "Tab",
+    shiftKey: false,
+    index: 1,
+    count: 3,
+    inside: true,
+    atFirst: false,
+    atLast: false,
+    otherModalOpen: false,
+    ...over,
+  });
+
+test("Esc で閉じ、←→ で画面を移す（端では動かさない）", () => {
+  expect(key({ key: "Escape" })).toBe("close");
+  expect(key({ key: "ArrowRight" })).toBe("next");
+  expect(key({ key: "ArrowLeft" })).toBe("back");
+  expect(key({ key: "ArrowRight", index: 2 })).toBeUndefined();
+  expect(key({ key: "ArrowLeft", index: 0 })).toBeUndefined();
+});
+
+test("Tab は案内の中を回り、外にあるときは案内の中へ戻す", () => {
+  expect(key({ atLast: true })).toBe("focus-first");
+  expect(key({ shiftKey: true, atFirst: true })).toBe("focus-last");
+  expect(key({})).toBeUndefined();
+  expect(key({ inside: false })).toBe("focus-first");
+  expect(key({ inside: false, shiftKey: true })).toBe("focus-last");
+});
+
+test("ほかのモーダル（検索・確認）が前面にあるときは、キーを奪わない", () => {
+  for (const k of ["Escape", "Tab", "ArrowRight"])
+    expect(
+      key({ key: k, otherModalOpen: true, inside: false }),
+    ).toBeUndefined();
 });
