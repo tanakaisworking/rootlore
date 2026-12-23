@@ -1,6 +1,8 @@
 // vault-web: 初回の案内（オンボーディング）の出し分け。
 // 出すのは、まだリポジトリをつないでいない人が、アプリのホームを開いたときだけ。次の人には出さない。
-// - つないだことがある人（更新前から使っている人を含む）。つないで起動した端末に「済み」の印を残す
+// - つないだことがある人。つないで起動した端末に「済み」の印を残す。アプリにリポジトリの記録が残っている人
+//   （ログインの期限が切れただけの人。更新前から使っている人を含む）も、つないだことがあるとみなす（hasConnectedBefore）。
+//   記録も消えている人と、Web でログアウト中の人は、初めての人と見分けられないので、案内が1回出る
 // - 見終えた・飛ばした人
 // - ノートのリンクから来た人（読む前に案内をかぶせない）、埋め込み・自動テスト（?headless）・別の画面の中
 // 「済み」の印はこの端末（localStorage）だけに残し、vault にも外にも書かない。ログアウトでは消えない（掃除は silverbullet. の鍵だけ）。
@@ -9,10 +11,10 @@
 export const onboardingKey = "vw-onboarding";
 /** つないである起動なら、済みの印を残す（あとで接続を外しても、使ったことがある人に案内を出さない） */
 export function rememberConnected(
-  bootConfig: { connected?: boolean },
+  bootConfig: OnboardingBoot,
   storage: Writer | undefined,
 ): void {
-  if (bootConfig.connected !== false) markOnboardingDone(storage);
+  if (hasConnectedBefore(bootConfig)) markOnboardingDone(storage);
 }
 
 /** 設定の「使い方を見る」が出す合図。案内の部品（components/vault_web_onboarding_view.tsx）が受ける */
@@ -20,6 +22,24 @@ export const onboardingOpenEvent = "vw-onboarding-open";
 
 type Reader = Pick<Storage, "getItem">;
 type Writer = Pick<Storage, "setItem">;
+
+/** 設定の応答（bootConfig）のうち、ここで見る項目 */
+export type OnboardingBoot = { connected?: boolean; spaceFolderPath?: string };
+
+/** まだ何もつないでいないときの spaceFolderPath（Worker とデスクトップ版が返す値） */
+const noRepo = "github:unknown/none";
+
+/**
+ * 今、つないでいるか。または、つないだことがあるか。
+ * つないでいる（connected が false でない）か、アプリにリポジトリの記録が残っている（spaceFolderPath が
+ * 「何もつないでいない」の値でない）なら、つないだことがあるとみなす。ログインの期限が切れただけの人
+ * （リポジトリの記録は残り、ログインの情報だけが無い）に、初めての人向けの案内を出さないため。
+ * 記録も消えている人と、Web でログアウト中の人は、初めての人と見分けられないので、案内が1回出る。
+ */
+export function hasConnectedBefore(boot: OnboardingBoot): boolean {
+  if (boot.connected !== false) return true;
+  return !!boot.spaceFolderPath && boot.spaceFolderPath !== noRepo;
+}
 
 export type OnboardingEntry = {
   /** 開いた URL の path（location.pathname） */
@@ -54,11 +74,11 @@ export function isHomePath(path: string): boolean {
 
 /** 今回の起動で案内を出すか */
 export function shouldShowOnboarding(
-  bootConfig: { connected?: boolean },
+  bootConfig: OnboardingBoot,
   storage: Reader | undefined,
   entry: OnboardingEntry,
 ): boolean {
-  if (bootConfig.connected !== false) return false;
+  if (hasConnectedBefore(bootConfig)) return false;
   if (readSeen(storage)) return false;
   if (entry.framed || new URLSearchParams(entry.search).has("headless"))
     return false;

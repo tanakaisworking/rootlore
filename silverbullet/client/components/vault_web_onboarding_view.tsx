@@ -3,6 +3,7 @@
 // 「GitHub でつなぐ」は既存の接続ページ（ホームの「GitHubに接続」と同じ行き先）、
 // 「見本を見る」は案内を閉じるだけ（つないでいない間は、同梱の見本ノートが開いている）。
 // つないである人が見直したときは、3画面目に「閉じる」だけを出す（つなぐ案内は出さない）。
+import { Button } from "@silverbulletmd/silverbullet/ui";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Client } from "../client.ts";
 import { t } from "../vault_web_i18n.ts";
@@ -113,49 +114,37 @@ export function OnboardingPanel(p: PanelProps) {
           <div className="vw-ob-actions">
             {last && !connected && (
               <>
-                <button
-                  type="button"
-                  className="vw-ob-primary"
+                <Button
+                  variant="primary"
+                  class="vw-ob-action"
                   onClick={p.onConnect}
                 >
                   {t("GitHub でつなぐ", "Connect with GitHub")}
-                </button>
-                <button
-                  type="button"
-                  className="vw-ob-secondary"
-                  onClick={p.onSample}
-                >
+                </Button>
+                <Button class="vw-ob-action" onClick={p.onSample}>
                   {t("見本を見る", "See a sample")}
-                </button>
+                </Button>
               </>
             )}
             {last && connected && (
-              <button
-                type="button"
-                className="vw-ob-primary"
-                onClick={p.onSkip}
-              >
+              <Button variant="primary" class="vw-ob-action" onClick={p.onSkip}>
                 {t("閉じる", "Close")}
-              </button>
+              </Button>
             )}
             {!last && (
               <>
                 {index > 0 && (
-                  <button
-                    type="button"
-                    className="vw-ob-secondary"
-                    onClick={p.onBack}
-                  >
+                  <Button class="vw-ob-action" onClick={p.onBack}>
                     {t("戻る", "Back")}
-                  </button>
+                  </Button>
                 )}
-                <button
-                  type="button"
-                  className="vw-ob-primary"
+                <Button
+                  variant="primary"
+                  class="vw-ob-action"
                   onClick={p.onNext}
                 >
                   {t("次へ", "Next")}
-                </button>
+                </Button>
               </>
             )}
           </div>

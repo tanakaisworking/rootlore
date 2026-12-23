@@ -31,14 +31,14 @@ test("案内は、見出しに結びついたダイアログで、絵は読み�
 
 test("まだつないでいない人には、最後の画面で「つなぐ」と「見本を見る」を出す", () => {
   const html = panel(2, false);
-  expect(html).toContain("vw-ob-primary");
-  expect(html).toContain("vw-ob-secondary");
+  expect(html).toContain("sb-button-primary");
+  expect(html).toContain('class="sb-button vw-ob-action"');
 });
 
 test("つないである人の見直しでは、最後の画面に閉じるだけを出し、つなぐ案内を出さない", () => {
   const html = panel(2, true);
   expect(html.match(/<button/g)?.length).toBe(2); // 右上の閉じると、下の閉じる
-  expect(html).not.toContain("vw-ob-secondary");
+  expect(html).not.toContain('class="sb-button vw-ob-action"');
 });
 
 test("途中の画面では、次へ（2画面目からは戻るも）を出す", () => {

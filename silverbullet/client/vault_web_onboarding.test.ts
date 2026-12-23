@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import {
+  hasConnectedBefore,
   isHomePath,
   markOnboardingDone,
   onboardingKey,
@@ -171,4 +172,37 @@ test("ほかのモーダル（検索・確認）が前面にあるときは、�
     expect(
       key({ key: k, otherModalOpen: true, inside: false }),
     ).toBeUndefined();
+});
+
+const none = "github:unknown/none";
+
+test("つないでいない（記録もない）人だけが、初めての人", () => {
+  expect(hasConnectedBefore({ connected: false, spaceFolderPath: none })).toBe(
+    false,
+  );
+  expect(hasConnectedBefore({ connected: false })).toBe(false);
+  expect(
+    hasConnectedBefore({
+      connected: true,
+      spaceFolderPath: "github:example/notes",
+    }),
+  ).toBe(true);
+  expect(hasConnectedBefore({})).toBe(true);
+});
+
+test("リポジトリの記録が残っている人（ログインの期限が切れただけ）には出さず、印を残す", () => {
+  const boot = { connected: false, spaceFolderPath: "github:example/notes" };
+  expect(hasConnectedBefore(boot)).toBe(true);
+  expect(shouldShowOnboarding(boot, empty, home)).toBe(false);
+  const setItem = vi.fn();
+  rememberConnected(boot, { setItem });
+  expect(setItem).toHaveBeenCalledWith(onboardingKey, "done");
+});
+
+test("記録も消えている人（初めての人と見分けられない）には、1回出す", () => {
+  const boot = { connected: false, spaceFolderPath: none };
+  expect(shouldShowOnboarding(boot, empty, home)).toBe(true);
+  const setItem = vi.fn();
+  rememberConnected(boot, { setItem });
+  expect(setItem).not.toHaveBeenCalled();
 });

@@ -3325,32 +3325,22 @@ html[data-theme="dark"] {
   min-height: 46px;
 }
 
-.vw-ob-primary,
-.vw-ob-secondary {
-  font: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.4;
-  padding: 11px 22px;
+// ボタンは共通の Button（primary と default）。承認済みの大きさ（15px・余白 11px 22px）を保つため、
+// 案内の中だけ、共通のボタンの変数を上書きする
+.vw-ob {
+  --vw-button-font-size: 15px;
+  --vw-button-padding-y: 11px;
+  --vw-button-padding-x: 22px;
+}
+
+.vw-ob-action {
   min-width: 140px;
-  border-radius: var(--vw-button-radius);
   cursor: pointer;
 }
 
-.vw-ob-primary {
-  border: 0;
-  background: var(--ui-accent-color);
-  color: var(--ui-accent-contrast-color);
-
-  &:hover { filter: brightness(0.94); }
-}
-
-.vw-ob-secondary {
-  border: 1px solid var(--ui-surface-border-color);
-  background: transparent;
-  color: var(--root-color);
-
-  &:hover { background: var(--ui-surface-hover-background-color); }
+// 共通の主なボタンは、透明な枠を1pxもつ。承認済みの大きさ（枠なしで余白 11px 22px）に合わせ、余白をその分だけ減らす
+#sb-main .vw-ob .sb-button-primary {
+  padding: calc(var(--vw-button-padding-y) - 1px) calc(var(--vw-button-padding-x) - 1px);
 }
 
 .vw-ob button:focus-visible {
@@ -3433,6 +3423,5 @@ html[data-theme="dark"] {
 @media (max-width: 480px) {
   .vw-ob-title { font-size: 21px; }
   .vw-ob-body { min-height: 7.2em; }
-  .vw-ob-primary,
-  .vw-ob-secondary { flex: 1 1 100%; }
+  .vw-ob-action { flex: 1 1 100%; }
 }
