@@ -33,7 +33,7 @@ function Get-LogCount([string]$Stage) {
         Select-String -SimpleMatch ('"stage":"' + $Stage + '"')).Count
 }
 function Get-LinkProcess {
-    @(Get-Process -Name 'rootlore-desktop' -ErrorAction SilentlyContinue | Where-Object Id -ne $app.Id)
+    @(Get-Process -Name 'rootlore-desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $app.Id -and $_.Path -eq $application })
 }
 # The app refuses this link (it is not connected), so each delivery writes one line to the log.
 function Assert-LinkCount([int]$Expected, [int]$Seconds, [string]$When) {
