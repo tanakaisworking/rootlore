@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { FakeBucket } from "./share_fake_bucket";
 import { ShareStore, repoKey, type Content, type NewAsset } from "./share_store";
 
@@ -44,10 +44,61 @@ describe("公開する", () => {
     expect(bucket.keys("s/").filter((k) => k.endsWith("meta.json"))).toHaveLength(1);
   });
 
-  test("同時に2つオンにしても、リンクは1つになる", async () => {
-    const results = await Promise.all([create(), create(), create()]);
-    expect(new Set(results.map((r) => r.meta.id)).size).toBe(1);
-    expect(results.filter((r) => r.status === "created")).toHaveLength(1);
+  test("作っている最中に別の操作が来ても、リンクは1つのまま（先の索引を横取りしない）", async () => {
+    let injected: unknown;
+    bucket.beforePut = async (key) => {
+      // 1つ目が画像を置いている最中（索引は取ってあるが meta はまだ無い）に、2つ目が来る
+      if (key.startsWith("s/") && key.includes("/a/") && !injected) {
+        injected = await store.create({
+          ownerId: "43",
+          ownerLogin: "bob",
+          repo: REPO,
+          path: "Plan.md",
+          content: content(),
+          html: () => "<p>second</p>",
+          assets: () => [],
+        });
+      }
+    };
+    const first = await create("Plan.md", { assets: [png("A".repeat(16))] });
+    bucket.beforePut = undefined;
+    expect(first.status).toBe("created");
+    expect(injected).toEqual({ status: "busy" });
+    expect(bucket.keys("s/").filter((k) => k.endsWith("meta.json"))).toHaveLength(1);
+    expect((await store.findByNote(REPO, "Plan.md"))?.meta.id).toBe(first.meta.id);
+  });
+
+  test("作っている最中の索引は、一覧を引いても消されない", async () => {
+    let listed: unknown;
+    bucket.beforePut = async (key) => {
+      if (key.includes("/a/") && listed === undefined) listed = await store.findByPaths(REPO, ["Plan.md"]);
+    };
+    const first = await create("Plan.md", { assets: [png("A".repeat(16))] });
+    bucket.beforePut = undefined;
+    expect(listed).toEqual([]);
+    expect((await store.findByNote(REPO, "Plan.md"))?.meta.id).toBe(first.meta.id);
+  });
+
+  test("止まって放棄された索引（meta が無く、十分古い）は、次のオンで引き継ぐ", async () => {
+    // 1つ目が画像のところで落ち、後片付けもできなかった状態（索引だけ残る）
+    const realDelete = bucket.delete.bind(bucket);
+    bucket.beforePut = async (key) => {
+      if (key.includes("/a/")) throw new Error("crash");
+    };
+    bucket.delete = async () => {};
+    await expect(create("Plan.md", { assets: [png("A".repeat(16))] })).rejects.toThrow("crash");
+    bucket.beforePut = undefined;
+    bucket.delete = realDelete;
+    expect(bucket.keys("x/")).toHaveLength(1);
+    // すぐのやり直しは、作っている最中かもしれないので待たせる
+    expect(await store.create({ ownerId: "42", ownerLogin: "alice", repo: REPO, path: "Plan.md", content: content(), html: () => "<p>b</p>", assets: () => [] })).toEqual({ status: "busy" });
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 3 * 60_000);
+      expect((await create("Plan.md")).status).toBe("created");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("別のリポジトリの同じパスのノートは、別のリンクになる", async () => {

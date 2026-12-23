@@ -68,6 +68,8 @@ export type IndexInfo = {
   updatedAt: string;
   stale: "1" | "0";
   sha: string;
+  /** 公開を作っている最中の索引だけにある印（meta ができると索引は作り直され、この印は消える） */
+  claimedAt?: string;
 };
 
 export type NewAsset = AssetInfo & { id: string; data: ArrayBuffer | Uint8Array };
@@ -159,6 +161,7 @@ function fromIndex(raw: Record<string, string> | undefined): IndexInfo | null {
     updatedAt: raw.updatedAt ?? "",
     stale: raw.stale === "1" ? "1" : "0",
     sha: raw.sha ?? "",
+    claimedAt: raw.claimedAt,
   };
 }
 
@@ -168,6 +171,8 @@ const json = { contentType: "application/json" };
 const html = { contentType: "text/html; charset=utf-8" };
 /** 保存のたびに R2 を引かずに済ませる、ノートの数の目安。これを超える保存は、一覧を1回引く */
 const HEAD_LIMIT = 20;
+/** 公開を作っている最中の索引を、別の操作が横取りしないための待ち時間（これを過ぎた索引は放棄されたものとして引き継ぐ） */
+const CLAIM_TTL_MS = 120_000;
 
 export type Found = { meta: ShareMeta; etag: string };
 
@@ -258,10 +263,13 @@ export class ShareStore {
   private async verify(infos: IndexInfo[], keyOf: (info: IndexInfo) => string | Promise<string>): Promise<ShareMeta[]> {
     const result = await Promise.all(
       infos.map(async (info) => {
-        const found = await this.find(info.id);
-        if (found) return found.meta;
+        const stored = await this.read(info.id);
+        if (stored?.stored.state === "on") return stored.stored;
+        // meta がまだ無い索引は、公開を作っている最中かもしれない。十分古いものだけ消す
+        const claimedAt = Date.parse(info.claimedAt ?? "");
+        const building = !stored && Number.isFinite(claimedAt) && Date.now() - claimedAt < CLAIM_TTL_MS;
         // オフになったあとで索引だけ残ったもの。読むついでに消す
-        await this.bucket.delete(await keyOf(info)).catch(() => {});
+        if (!building) await this.bucket.delete(await keyOf(info)).catch(() => {});
         return null;
       }),
     );
@@ -299,15 +307,22 @@ export class ShareStore {
     const id = newShareId();
     const key = await noteKey(input.repo, input.path);
     const now = new Date().toISOString();
-    const claim = { customMetadata: { id, path: input.path, repo: clip(input.repo, 200), ownerId: input.ownerId } };
+    const claim = { customMetadata: { id, path: input.path, repo: clip(input.repo, 200), ownerId: input.ownerId, claimedAt: now } };
     let claimed = await this.bucket.put(key, empty, { ...claim, ...createOnly() });
     if (!claimed) {
       const existing = await this.bucket.head(key);
       if (!existing) return { status: "busy" };
       const existingId = existing.customMetadata?.id;
-      const found = existingId ? await this.find(existingId) : null;
-      if (found && found.meta.repo === input.repo && found.meta.path === input.path) return { status: "exists", meta: found.meta };
-      // オフになったあとに残った索引、または作りかけで止まった索引。いまの etag のときだけ引き継ぐ
+      const stored = existingId ? await this.read(existingId) : null;
+      if (stored?.stored.state === "on") {
+        const meta = stored.stored;
+        if (meta.repo === input.repo && meta.path === input.path) return { status: "exists", meta };
+      } else if (!stored) {
+        // meta がまだ無い索引は、別の操作が作っている最中かもしれない。十分古いもの（止まって放棄された索引）だけ引き継ぐ
+        const claimedAt = Date.parse(existing.customMetadata?.claimedAt ?? "");
+        if (Number.isFinite(claimedAt) && Date.now() - claimedAt < CLAIM_TTL_MS) return { status: "busy" };
+      }
+      // オフ（墓標）になったあとに残った索引、または放棄された索引。いまの etag のときだけ引き継ぐ
       claimed = await this.bucket.put(key, empty, { ...claim, onlyIf: { etagMatches: existing.etag } });
       if (!claimed) return { status: "busy" };
     }

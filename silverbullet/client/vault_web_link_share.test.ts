@@ -185,4 +185,33 @@ describe("公開の操作", () => {
     await shares.reconcile(read, 1_000_000 + 21_000);
     expect(read.mock.calls.length).toBeGreaterThan(reads);
   });
+
+  test("同期のあとの作り直しは1回に5件まで。回数制限に当たったら残りは次に回す", async () => {
+    const many = Array.from({ length: 8 }, (_, i) => note({ id: String(i).repeat(22), path: "N" + i + ".md", sha: "1".repeat(40) }));
+    let posts = 0;
+    const { fetchApi } = api({
+      "GET ": () => Response.json({ shares: many }),
+      "POST *": () => {
+        posts++;
+        return Response.json({ share: {} });
+      },
+    });
+    const shares = new LinkShares(client(), fetchApi as never, origin);
+    await shares.load();
+    await shares.reconcile(async () => "9".repeat(40), 1_000_000);
+    expect(posts).toBe(5);
+
+    let limited = 0;
+    const { fetchApi: limitedApi } = api({
+      "GET ": () => Response.json({ shares: many }),
+      "POST *": () => {
+        limited++;
+        return Response.json({ error: "rate_limited" }, { status: 429 });
+      },
+    });
+    const second = new LinkShares(client(), limitedApi as never, origin);
+    await second.load();
+    await second.reconcile(async () => "9".repeat(40), 1_000_000);
+    expect(limited).toBe(1);
+  });
 });

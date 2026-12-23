@@ -124,6 +124,9 @@ async function answer(res: Response): Promise<ShareResult> {
   return { ok: false, error: code ?? "server" };
 }
 
+/** 同期のあと、1回に作り直しを頼む件数の上限 */
+const RECONCILE_BATCH = 5;
+
 export class LinkShares {
   shares: SharedNote[] = [];
   /** 一覧を読み込んだか。読む前は、公開中かどうか分からない */
@@ -272,14 +275,21 @@ export class LinkShares {
     const repo = this.repo;
     if (!repo) return;
     const key = repoKeyOf(repo);
-    for (const share of this.shares.filter((s) => s.mine && s.repo === key).slice(0, 20)) {
+    let asked = 0;
+    for (const share of this.shares.filter((s) => s.mine && s.repo === key).slice(0, 50)) {
       let sha: string | undefined;
       try {
         sha = await currentSha(share.path);
       } catch {
         sha = undefined;
       }
-      if (share.stale || sha !== share.sha) await this.refresh(share.id);
+      if (share.stale || sha !== share.sha) {
+        // 書き込みの回数制限（1分30回）をユーザーの操作と奪い合わないよう、1回に頼むのは数件まで。残りは次の同期で
+        if (asked >= RECONCILE_BATCH) break;
+        asked++;
+        const result = await this.refresh(share.id);
+        if (!result.ok && result.error === "rate_limited") break;
+      }
     }
   }
 }
