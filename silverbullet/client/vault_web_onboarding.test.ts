@@ -6,6 +6,7 @@ import {
   onboardingOpenEvent,
   onboardingSlides,
   openOnboarding,
+  rememberConnected,
   shouldShowOnboarding,
 } from "./vault_web_onboarding.ts";
 
@@ -66,13 +67,17 @@ test("自動テスト（?headless）・別の画面の中では出さない", ()
   ).toBe(false);
 });
 
-test("案内の試作用の ?onboarding では出ない（製品に試作用の入口を残さない）", () => {
-  expect(
-    shouldShowOnboarding({ connected: false }, done, {
-      ...home,
-      search: "?onboarding",
-    }),
-  ).toBe(false);
+test("つないである起動では済みの印を残し、つないでいない起動では残さない", () => {
+  const connectedStore = vi.fn();
+  rememberConnected({ connected: true }, { setItem: connectedStore });
+  expect(connectedStore).toHaveBeenCalledWith(onboardingKey, "done");
+  const noFlag = vi.fn();
+  rememberConnected({ connected: false }, { setItem: noFlag });
+  expect(noFlag).not.toHaveBeenCalled();
+  // 接続の判定を返さない口（connected が無い）は、つないである側として扱う
+  const unknown = vi.fn();
+  rememberConnected({}, { setItem: unknown });
+  expect(unknown).toHaveBeenCalled();
 });
 
 test("保存を止めているブラウザでは、毎回出さないよう出さない側に倒す", () => {

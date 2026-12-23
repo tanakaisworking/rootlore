@@ -8,6 +8,7 @@ import type { Client } from "../client.ts";
 import { t } from "../vault_web_i18n.ts";
 import {
   markOnboardingDone,
+  rememberConnected,
   type OnboardingSlide,
   onboardingArrival,
   onboardingOpenEvent,
@@ -86,9 +87,10 @@ export function OnboardingPanel(p: PanelProps) {
             {slide.title}
           </h2>
           <p className="vw-ob-body">
-            {slide.body.split("\n").map((sentence) => (
-              <span key={sentence} className="vw-ob-sentence">
-                {sentence}
+            {slide.body.split("\n").map((sentence, i) => (
+              <span key={sentence}>
+                {i > 0 && " "}
+                <span className="vw-ob-sentence">{sentence}</span>
               </span>
             ))}
           </p>
@@ -176,8 +178,8 @@ export function Onboarding({ client }: { client: Client }) {
 
   // つないである人には出さない。つないだ記録を残し、あとで接続を外しても案内を出さない
   useEffect(() => {
-    if (connected) markOnboardingDone(storage());
-  }, [connected]);
+    rememberConnected(client.bootConfig, storage());
+  }, [client.bootConfig]);
 
   // 設定の「使い方を見る」。最初の画面から開く
   useEffect(() => {
@@ -194,14 +196,47 @@ export function Onboarding({ client }: { client: Client }) {
     if (open) headingRef.current?.focus();
   }, [open, index]);
 
-  if (!open) return null;
-
-  const last = index === slides.length - 1;
   const finish = (then?: () => void) => {
     markOnboardingDone(storage());
     setOpen(false);
     then?.();
   };
+  // キーボードは画面全体で受ける（案内の外をクリックしてフォーカスが外れても、Esc・←→・Tab が効く）
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return finish();
+      if (e.key === "ArrowRight" && index < slides.length - 1)
+        return setIndex(index + 1);
+      if (e.key === "ArrowLeft" && index > 0) return setIndex(index - 1);
+      if (e.key !== "Tab") return;
+      // 案内の中でだけフォーカスを回す。外にあるときは、案内の中へ戻す
+      const items = dialogRef.current?.querySelectorAll<HTMLElement>("button");
+      if (!items?.length) return;
+      const first = items[0]!;
+      const end = items[items.length - 1]!;
+      const active = document.activeElement;
+      const inside = !!active && !!dialogRef.current?.contains(active);
+      if (!inside) {
+        e.preventDefault();
+        (e.shiftKey ? end : first).focus();
+      } else if (
+        e.shiftKey &&
+        (active === first || active === headingRef.current)
+      ) {
+        e.preventDefault();
+        end.focus();
+      } else if (!e.shiftKey && active === end) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    globalThis.addEventListener("keydown", onKey);
+    return () => globalThis.removeEventListener("keydown", onKey);
+  }, [open, index]);
+
+  if (!open) return null;
+
   const connect = () =>
     finish(
       () =>
@@ -209,26 +244,6 @@ export function Onboarding({ client }: { client: Client }) {
           client.reportError(e, "open page"),
         ),
     );
-
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Escape") return finish();
-    if (e.key === "ArrowRight" && !last) return setIndex(index + 1);
-    if (e.key === "ArrowLeft" && index > 0) return setIndex(index - 1);
-    if (e.key !== "Tab") return;
-    // 案内の中でだけフォーカスを回す
-    const items = dialogRef.current?.querySelectorAll<HTMLElement>("button");
-    if (!items?.length) return;
-    const first = items[0]!;
-    const end = items[items.length - 1]!;
-    const active = document.activeElement;
-    if (e.shiftKey && (active === first || active === headingRef.current)) {
-      e.preventDefault();
-      end.focus();
-    } else if (!e.shiftKey && active === end) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
 
   return (
     <OnboardingPanel
@@ -240,7 +255,6 @@ export function Onboarding({ client }: { client: Client }) {
       onNext={() => setIndex(index + 1)}
       onConnect={connect}
       onSample={() => finish()}
-      onKeyDown={onKeyDown}
       headingRef={headingRef}
       dialogRef={dialogRef}
     />

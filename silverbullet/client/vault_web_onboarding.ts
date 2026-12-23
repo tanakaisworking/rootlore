@@ -7,6 +7,14 @@
 // 設定の「使い方を見る」から、いつでも見直せる（openOnboarding）。
 
 export const onboardingKey = "vw-onboarding";
+/** つないである起動なら、済みの印を残す（あとで接続を外しても、使ったことがある人に案内を出さない） */
+export function rememberConnected(
+  bootConfig: { connected?: boolean },
+  storage: Writer | undefined,
+): void {
+  if (bootConfig.connected !== false) markOnboardingDone(storage);
+}
+
 /** 設定の「使い方を見る」が出す合図。案内の部品（components/vault_web_onboarding_view.tsx）が受ける */
 export const onboardingOpenEvent = "vw-onboarding-open";
 
