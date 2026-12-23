@@ -369,17 +369,25 @@ export class ShareStore {
     return mine;
   }
 
+  /** ノートの索引を自分のものにする。先を越されたか失敗したら、読み直して3回まで試す（失敗のままだと、消したノートの公開を場所から探せない） */
   private async takeIndex(key: string, meta: ShareMeta, body: Uint8Array, customMetadata: Record<string, string>): Promise<boolean> {
+    let failure: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
-      const entry = await this.bucket.head(key);
-      const holder = entry?.customMetadata?.id;
-      if (holder && holder !== meta.id) {
-        const other = await this.read(holder);
-        const alive = other ? other.stored.state === "on" && other.stored.repo === meta.repo && other.stored.path === meta.path : freshClaim(entry.customMetadata?.claimedAt);
-        if (alive) return false;
+      failure = undefined;
+      try {
+        const entry = await this.bucket.head(key);
+        const holder = entry?.customMetadata?.id;
+        if (holder && holder !== meta.id) {
+          const other = await this.read(holder);
+          const alive = other ? other.stored.state === "on" && other.stored.repo === meta.repo && other.stored.path === meta.path : freshClaim(entry.customMetadata?.claimedAt);
+          if (alive) return false;
+        }
+        if (await this.bucket.put(key, body, { customMetadata, ...(entry ? { onlyIf: { etagMatches: entry.etag } } : createOnly()) })) return true;
+      } catch (e) {
+        failure = e;
       }
-      if (await this.bucket.put(key, body, { customMetadata, ...(entry ? { onlyIf: { etagMatches: entry.etag } } : createOnly()) })) return true;
     }
+    if (failure) throw failure;
     return false;
   }
 
@@ -578,7 +586,11 @@ export class ShareStore {
     const written = await this.bucket.put(metaKey(meta.id), JSON.stringify(meta), { onlyIf: { etagMatches: found.etag }, httpMetadata: json });
     if (!written) return "retry";
     const [mine] = await Promise.all([
-      this.touchIndexes(meta).catch(() => true),
+      // 索引を書けなくても、公開は移動先を指している。記録して、付け替えは済んだものとする（次の保存の更新が、索引を書き直す）
+      this.touchIndexes(meta).catch((e) => {
+        this.onFailure?.(e);
+        return true;
+      }),
       this.releaseIndex(await noteKey(found.meta.repo, found.meta.path), meta.id).catch(() => {}),
     ]);
     return mine ? "moved" : "taken";

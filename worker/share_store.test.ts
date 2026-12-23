@@ -434,6 +434,29 @@ describe("更新する", () => {
     expect((await store.findByNote(REPO, "Plan.md"))?.meta.id).toBe(fresh.meta.id);
   });
 
+  test.each([1, 2])("付け替え先の索引の書き込みが %i 回失敗しても、やり直して、新しい場所から見つかる", async (failures) => {
+    const { meta } = await create("A.md");
+    let left = failures;
+    bucket.beforePut = async (key) => {
+      if (key.startsWith("x/") && bucket.noteIndexes()[0] !== key && left-- > 0) throw new Error("R2 down");
+    };
+    expect(await store.relocate((await store.find(meta.id))!, "B.md")).toBe("moved");
+    bucket.beforePut = undefined;
+    expect((await store.findByNote(REPO, "B.md"))?.meta.id).toBe(meta.id);
+  });
+
+  test("付け替え先の索引を書けないままなら、失敗を記録する", async () => {
+    const failed: unknown[] = [];
+    store = new ShareStore(bucket, (e) => failed.push(e));
+    const { meta } = await create("A.md");
+    const oldKey = bucket.noteIndexes()[0]!;
+    bucket.beforePut = async (key) => {
+      if (key.startsWith("x/") && key !== oldKey) throw new Error("R2 down");
+    };
+    expect(await store.relocate((await store.find(meta.id))!, "B.md")).toBe("moved");
+    expect(failed).toHaveLength(1);
+  });
+
   test("付け替える先に、オフの公開の索引が残っていたら引き継ぐ。公開中か、作っている最中なら taken", async () => {
     const moving = await create("A.md");
     const dead = await create("B.md");
