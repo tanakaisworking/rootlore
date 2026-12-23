@@ -120,8 +120,6 @@ async function bootApp() {
       `${document.baseURI.replace(/\/*$/, "")}/api/gh`,
       bootConfig!.githubRepo ?? { owner: "", repo: "", branch: "", disconnected: true },
     );
-    // vault-web: アプリでも開いてみる。ログインしていないときは、見本のノートかもしれないので content_manager.ts が決める
-    if (bootConfig!.githubRepo) openArrivalInApp(bootConfig!.githubRepo, bootConfig!.indexPage);
   } catch (e: any) {
     if (e.message === offlineError.message) {
       alert(
@@ -142,6 +140,8 @@ async function bootApp() {
     alert(`Could not load this space: ${e.message}`);
     return;
   }
+  // vault-web: アプリでも開いてみる。ログインしていないときは、見本のノートかもしれないので content_manager.ts が決める
+  if (bootConfig!.githubRepo) openArrivalInApp(bootConfig!.githubRepo, bootConfig!.indexPage);
   try {
     config = await loadConfig(
       bootstrapLuaScriptPages.map(extractSpaceLuaFromPageText).join("\n"),
