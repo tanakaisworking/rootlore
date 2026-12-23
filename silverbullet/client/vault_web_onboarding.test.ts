@@ -206,3 +206,11 @@ test("記録も消えている人（初めての人と見分けられない）�
   rememberConnected(boot, { setItem });
   expect(setItem).not.toHaveBeenCalled();
 });
+
+test("Worker が未接続のときに返す設定の応答（形そのまま）は、初めての人と判定する", () => {
+  // worker/index.ts の .config の未接続の応答。値を変えたら、ここと hasConnectedBefore を合わせて直す
+  const workerDisconnected = JSON.parse(
+    '{"connected":false,"spaceFolderPath":"github:unknown/none","spaceName":"Rootlore","githubRepo":null}',
+  );
+  expect(hasConnectedBefore(workerDisconnected)).toBe(false);
+});
