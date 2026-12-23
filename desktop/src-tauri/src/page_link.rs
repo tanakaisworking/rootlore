@@ -1,5 +1,7 @@
 //! ノートを開くリンクの解釈: rootlore://open?repo=<owner/name>&page=<ノートの場所（.md 付き）>
-//! 作る側は CLI の rootlore link（cli/src/main.rs の page_links）。形を変えるときは両方を直す。
+//! 作る側は CLI の rootlore link（cli/src/main.rs の page_links）と、Web 版（silverbullet/client/vault_web_open_in_app.ts）。
+//! 形を変えるときはすべて直す。repo が無いのは、ブラウザでログインせずに Web の URL を開いたとき。
+//! Web の URL（/v/<ノート>）と同じく、接続中のリポジトリのノートを指す。
 //!
 //! rootlore:// はどの Web ページやアプリからでも呼べるので、このリンクでできるのは
 //! 「接続中のリポジトリのノートを、同梱した画面で開く」だけにする。ここでは解釈と検証だけを行い、
@@ -10,10 +12,10 @@ use tauri::Url;
 #[path = "../../../cli/src/linkable.rs"]
 mod linkable;
 
-/// 開くノート。repo は "owner/name"、path は Vault の中の場所（例: 2_Areas/会社/メモ.md）
+/// 開くノート。repo は "owner/name"（リンクに無ければ None）、path は Vault の中の場所（例: 2_Areas/会社/メモ.md）
 #[derive(Debug, PartialEq, Eq)]
 pub struct PageLink {
-    pub repo: String,
+    pub repo: Option<String>,
     pub path: String,
 }
 
@@ -47,7 +49,7 @@ pub fn parse(url: &Url) -> Parsed {
         }
     }
     match (repo, path) {
-        (Some(repo), Some(path)) if valid_repo(&repo) && linkable::linkable(&path) => Parsed::Page(PageLink { repo, path }),
+        (repo, Some(path)) if repo.as_deref().is_none_or(valid_repo) && linkable::linkable(&path) => Parsed::Page(PageLink { repo, path }),
         _ => Parsed::Invalid,
     }
 }
@@ -58,9 +60,9 @@ fn valid_repo(repo: &str) -> bool {
     matches!(repo.split_once('/'), Some((owner, name)) if part(owner) && part(name))
 }
 
-/// 接続中のリポジトリのノートか（GitHub は大文字小文字を区別しない）。未接続なら false
+/// 接続中のリポジトリのノートか（GitHub は大文字小文字を区別しない）。リポジトリの無いリンクは、接続中のものを指す。未接続なら false
 pub fn same_repo(link: &PageLink, connected: Option<&str>) -> bool {
-    connected.is_some_and(|c| c.eq_ignore_ascii_case(&link.repo))
+    connected.is_some_and(|c| link.repo.as_deref().is_none_or(|repo| c.eq_ignore_ascii_case(repo)))
 }
 
 /// 同梱した画面でそのノートを開く URL（<origin>/v/<.md を取った場所>）。
@@ -81,7 +83,7 @@ mod tests {
     }
 
     fn page(repo: &str, path: &str) -> Parsed {
-        Parsed::Page(PageLink { repo: repo.into(), path: path.into() })
+        Parsed::Page(PageLink { repo: Some(repo.into()), path: path.into() })
     }
 
     #[test]
@@ -149,7 +151,7 @@ mod tests {
         }
         for url in [
             "rootlore://open",
-            "rootlore://open?page=INDEX.md",
+            "rootlore://open?repo=&page=INDEX.md",
             "rootlore://open?repo=me/notes",
             "rootlore://open?repo=me/notes&page=INDEX.md&page=Other.md",
             "rootlore://open?repo=me/notes&repo=you/notes&page=INDEX.md",
@@ -163,7 +165,7 @@ mod tests {
 
     #[test]
     fn opens_only_in_the_connected_repository() {
-        let link = PageLink { repo: "Me/Notes".into(), path: "INDEX.md".into() };
+        let link = PageLink { repo: Some("Me/Notes".into()), path: "INDEX.md".into() };
         assert!(same_repo(&link, Some("me/notes")));
         assert!(!same_repo(&link, Some("me/other-notes")));
         assert!(!same_repo(&link, Some("you/notes")));
@@ -171,8 +173,17 @@ mod tests {
     }
 
     #[test]
+    fn a_link_without_a_repository_means_the_connected_one() {
+        // ブラウザでログインせずに Web の URL を開いたとき（silverbullet/client/vault_web_open_in_app.ts）
+        let Parsed::Page(link) = parsed("rootlore://open?page=2_Areas/%E4%BC%9A%E7%A4%BE.md") else { panic!("page link") };
+        assert_eq!(link, PageLink { repo: None, path: "2_Areas/会社.md".into() });
+        assert!(same_repo(&link, Some("me/notes")));
+        assert!(!same_repo(&link, None));
+    }
+
+    #[test]
     fn the_page_url_stays_under_the_bundled_screen() {
-        let url = |path: &str| local_url("http://127.0.0.1:37420", &PageLink { repo: "me/notes".into(), path: path.into() }).to_string();
+        let url = |path: &str| local_url("http://127.0.0.1:37420", &PageLink { repo: Some("me/notes".into()), path: path.into() }).to_string();
         assert_eq!(url("INDEX.md"), "http://127.0.0.1:37420/v/INDEX");
         assert_eq!(url("2_Areas/会社/事業の因数分解.md"), "http://127.0.0.1:37420/v/2_Areas/%E4%BC%9A%E7%A4%BE/%E4%BA%8B%E6%A5%AD%E3%81%AE%E5%9B%A0%E6%95%B0%E5%88%86%E8%A7%A3");
         // 名前の中の ? や % や空白は、名前のまま（クエリや別の % 表記にならない）
@@ -185,7 +196,7 @@ mod tests {
         let mut seen = 0;
         for line in include_str!("../../../cli/src/linkable_cases.txt").lines() {
             let Some(path) = line.strip_prefix("ok\t") else { continue };
-            let url = local_url("http://127.0.0.1:37420", &PageLink { repo: "me/notes".into(), path: path.into() });
+            let url = local_url("http://127.0.0.1:37420", &PageLink { repo: Some("me/notes".into()), path: path.into() });
             assert_eq!(url.origin().ascii_serialization(), "http://127.0.0.1:37420", "{path}");
             assert!(url.path().starts_with("/v/") && url.query().is_none() && url.fragment().is_none(), "{path}");
             // 手元のサーバーは、この URL を同じ名前に戻して受け付ける（断ると 404 で真っ白になる）。

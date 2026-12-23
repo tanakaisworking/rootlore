@@ -23,6 +23,8 @@ import "./debug.ts";
 import { waitForControl } from "./vault_web_service_worker.ts";
 import { registerVaultWebHome } from "./vault_web_home.ts";
 import { language } from "./vault_web_i18n.ts";
+import { noteArrival, openArrivalInApp } from "./vault_web_open_in_app.ts";
+import { isDesktopApp } from "./components/vault_web_feedback_view.tsx";
 
 // Initialize the runtime-bridge namespace. `??=` preserves any value an
 // earlier init script may have already installed (desktop wrapper does this)
@@ -80,6 +82,8 @@ safeRun(() => bootApp().catch((e) => {
 
 async function bootApp() {
   if (!(await waitForLogout())) return;
+  // vault-web: 外から開いたノートのリンクか（?headless などを URL から取る前に見る）
+  noteArrival(isDesktopApp());
   const clientReady = Promise.withResolvers<Client>();
   navigator.serviceWorker?.addEventListener("message", (event) => {
     // Sync can finish while init is still loading the index and plugins.
@@ -116,6 +120,8 @@ async function bootApp() {
       `${document.baseURI.replace(/\/*$/, "")}/api/gh`,
       bootConfig!.githubRepo ?? { owner: "", repo: "", branch: "", disconnected: true },
     );
+    // vault-web: アプリでも開いてみる。ログインしていないときは、見本のノートかもしれないので content_manager.ts が決める
+    if (bootConfig!.githubRepo) openArrivalInApp(bootConfig!.githubRepo, bootConfig!.indexPage);
   } catch (e: any) {
     if (e.message === offlineError.message) {
       alert(

@@ -48,6 +48,7 @@ import { ReleaseNotesView } from "./vault_web_release_notes_view.tsx";
 import { PageFrame as CommonPageFrame } from "./vault_web_page_frame.tsx";
 import { githubApiFetch, loginUrl } from "../vault_web_fetch.ts";
 import { clearLastSync, readLastSync, subscribeLastSync } from "../vault_web_last_sync.ts";
+import { hasDesktopApp, readLinkTarget, saveLinkTarget } from "../vault_web_open_in_app.ts";
 import { clearAllDrafts } from "../vault_web_save.ts";
 import { errorReportsEnabled, saveErrorReportsSetting } from "../vault_web_error_reports.ts";
 import { showSignInToOpen, SignInToOpenView } from "./vault_web_sign_in_view.tsx";
@@ -237,6 +238,7 @@ export async function wipeThisDevice(client: Client, waitMs = 3000): Promise<voi
   try {
     storage()?.removeItem(fontSizeKey);
     storage()?.removeItem(colorSchemeKey);
+    saveLinkTarget(storage(), "app");
   } catch {
     // 消せなくても続ける
   }
@@ -368,6 +370,58 @@ function PageFrame({ page, children }: { page: VaultWebPage; children: Component
   );
 }
 
+/** ブラウザ版の設定のページ。アプリからは、ブラウザの設定を読み書きできないので、ここへ案内する */
+const WEB_SETTINGS_URL = "https://rootlore.app/v/Library/Std/Rootlore/%E8%A8%AD%E5%AE%9A";
+
+/** ノートのリンクを、アプリとブラウザのどちらで開くか（vault_web_open_in_app.ts） */
+export function LinkTargetSection({ desktop = isDesktopApp() }: { desktop?: boolean } = {}) {
+  const [target, setTarget] = useState(() => readLinkTarget(storage()));
+  const title = t("ノートのリンクの開き方", "Opening note links");
+  if (desktop) {
+    return (
+      <SettingsSection icon={<ExternalLink size={16} />} title={title}>
+        <p>
+          {t(
+            "Rootloreのノートのリンクをアプリとブラウザのどちらで開くかは、ふだん使うブラウザで設定します。",
+            "Choose whether Rootlore note links open in the app or the browser from the browser you normally use.",
+          )}
+        </p>
+        <p className="vw-card-note">
+          <a href={WEB_SETTINGS_URL} target="_blank" rel="noopener noreferrer">
+            {t("ブラウザで設定を開く", "Open settings in browser")}
+          </a>
+        </p>
+      </SettingsSection>
+    );
+  }
+  return (
+    <SettingsSection icon={<ExternalLink size={16} />} title={title}>
+      <Choices
+        label={title}
+        value={target}
+        options={[
+          ["app", t("アプリで開く", "Open in app"), <Monitor size={15} />],
+          ["browser", t("ブラウザで開く", "Open in browser"), <Globe size={15} />],
+        ]}
+        onChange={(value) => {
+          setTarget(value);
+          try {
+            saveLinkTarget(storage(), value);
+          } catch {
+            // 保存できないブラウザでは、アプリを起動しない（noteArrival）
+          }
+        }}
+      />
+      <p className="vw-dialog-note vw-card-note">
+        {t(
+          "ほかのアプリやサイトからRootloreのノートのリンクを開くときの設定です。アプリを開けないときは、ブラウザでノートを読めます。",
+          "Applies when you open a Rootlore note link from another app or site. If the app can't open, you can read the note in your browser.",
+        )}
+      </p>
+    </SettingsSection>
+  );
+}
+
 function SettingsPage({ client }: { client: Client }) {
   const [scheme, setScheme] = useState(currentColorScheme(client));
   const [fontSize, setFontSize] = useState(readFontSize(storage()));
@@ -438,6 +492,7 @@ function SettingsPage({ client }: { client: Client }) {
           }}
         />
       </SettingsSection>
+      {(isDesktopApp() || hasDesktopApp(globalThis.navigator)) && <LinkTargetSection />}
       {/* AI アプリからノートを読む（MCP）。URL・足し方・内蔵サーバーとの使い分けはここだけに書く */}
       <McpSection client={client} />
       {/* Obsidian で編集する同期フォルダ（デスクトップ版だけ。同期は CLI の常駐が続ける） */}

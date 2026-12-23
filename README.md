@@ -159,6 +159,8 @@ The replies of read, search, write, append, and resolve carry the same web link:
 
 Opening the first link (a click, or `open '<link>'` in the terminal) brings the Mac app to the front and shows the note, starting the app if needed. The link names the repository, so an app connected to a different repository tells you instead of opening another note with the same name. The link only opens a note; it cannot change anything. The app must include this feature (versions after 0.0.15).
 
+On a Mac or Windows computer, opening a web link from another app or site also opens the note in the Rootlore app. The browser may ask first. The note stays readable in the browser, with or without the app. To keep links in the browser, open Settings on the web and choose Opening note links → Open in browser. The choice applies to that browser.
+
 ### Keeping a folder in step for Obsidian
 
 `rootlore sync init <folder>` downloads your notes into a plain folder that Obsidian can open, and `rootlore sync install` keeps that folder in step with GitHub from then on: it starts `rootlore sync run` now and every time you sign in to your computer. Edits in the folder reach GitHub a few seconds after you stop typing, and changes on GitHub arrive within a minute. The app's Settings → Work with Obsidian does the same with buttons.

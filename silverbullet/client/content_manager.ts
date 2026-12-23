@@ -45,6 +45,7 @@ import {
 } from "./components/vault_web_dialogs.tsx";
 import { signInToOpenTitle } from "./components/vault_web_sign_in_view.tsx";
 import { isDesktopApp } from "./components/vault_web_feedback_view.tsx";
+import { openArrivalInApp } from "./vault_web_open_in_app.ts";
 import {
   type ActiveDocumentEditor,
   IFrameDocumentEditor,
@@ -704,6 +705,8 @@ export class ContentManager {
         doc.meta.perm = "ro";
         this.missingPageShown = pageName;
         this.signInShown = pageName;
+        // ブラウザでログインしていなくても、アプリでは開けることがある
+        openArrivalInApp();
       } else if (results.length === 0 && this.client.bootConfig.readOnly) {
         // vault-web: 日本語にする。起動直後はホームなどの virtual page がまだ定義されていないので、
         // スクリプトを読み終えたら開き直す（client.ts の maybeDispatchWidgetsReady）
