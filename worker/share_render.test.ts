@@ -229,6 +229,10 @@ describe("解析の前の上限", () => {
     expect(() => parseNote("```\nx\n```\n<my-el>\n" + paragraph, "t")).not.toThrow();
     // 段落の途中の1行だけのタグは、HTML ブロックではない
     expect(() => parseNote("text\n<br>\n" + paragraph, "t")).toThrow(ShareTooLarge);
+    // 区切り線のあとも段落が切れる。「-」だけの行は区切り線ではない
+    expect(() => parseNote("---\n<br>\n" + paragraph, "t")).not.toThrow();
+    expect(() => parseNote("_ _ _\n<br>\n" + paragraph, "t")).not.toThrow();
+    expect(() => parseNote("-\n<br>\n" + paragraph, "t")).toThrow(ShareTooLarge);
   });
 
   test("閉じていない引用の中のフェンスは、引用が終わると終わる", () => {

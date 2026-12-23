@@ -359,6 +359,9 @@ function htmlBlockStart(rest: string, afterBlank: boolean): RegExp | "blank" | n
   return null;
 }
 
+const HEADING = /^#{1,6}([ \t]|$)/;
+const THEMATIC_BREAK = /^(?:\*[ \t]*){3,}$|^(?:-[ \t]*){3,}$|^(?:_[ \t]*){3,}$/;
+
 export function checkShape(text: string): void {
   let marks = 0;
   let fence: { char: string; size: number; quoted: boolean } | null = null;
@@ -382,7 +385,7 @@ export function checkShape(text: string): void {
     const rest = line.slice(head.length);
     const quoted = depth > 0;
     const blank = rest.trim() === "";
-    // 引用の中で開いたフェンス・HTML ブロックは、引用が終わると終わる（引用の外で開いたものは、引用の行が来ると終わる）
+    // 引用の中で開いたフェンス・HTML ブロックは、引用が終わると終わる。引用の外で開いた HTML ブロックは、引用の行が来ると終わる（フェンスは、閉じる行まで続く）
     if ((!quoted && fence?.quoted) || (!quoted && html?.quoted) || (quoted && html && !html.quoted)) {
       if (!quoted && fence?.quoted) fence = null;
       if (html && html.quoted !== quoted) html = null;
@@ -432,7 +435,7 @@ export function checkShape(text: string): void {
       continue;
     }
     // 見出しと区切り線のあとは、新しい段落が始まる
-    afterBlank = /^#{1,6}([ \t]|$)|^([-*_])([ \t]*\2){2,}[ \t]*$/.test(rest);
+    afterBlank = HEADING.test(rest) || THEMATIC_BREAK.test(rest);
     if (!lenient && /^([-*+]|\d{1,9}[.)])[ \t]|^#{1,6}[ \t]|^\|/.test(rest)) marks = 0;
     const limit = lenient ? SHAPE.lenientMarks : SHAPE.marks;
     for (let i = head.length; i < line.length; i++) {
