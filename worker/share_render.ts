@@ -335,42 +335,63 @@ export const SHAPE = {
   indent: 80,
   /** 1つの段落（空行か、箇条書き・見出し・表の行の始まりで区切った塊）の中の、強調（* _ ~ =）・かっこ（[ ] ( ) !）・バッククォートの記号の数 */
   marks: 500,
+  /**
+   * コードブロック（フェンス）の中の塊の上限。コードの中は解析が安いので、ゆるくする。
+   * フェンスに見えて実際は段落になっている形（HTML ブロックの中など）に使われても、時間が数倍で済むよう、上限は置く
+   */
+  fencedMarks: 2000,
 };
 
 export function checkShape(text: string): void {
   let marks = 0;
-  // 最上位のコードブロック（フェンス）の中は、解析が安いので、数えない
-  let fence: { char: string; size: number } | null = null;
+  let fence: { char: string; size: number; quoted: boolean } | null = null;
   for (const line of text.split("\n")) {
-    if (fence) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.size) fence = null;
-      continue;
-    }
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (open) {
-      fence = { char: open[1]![0]!, size: open[1]!.length };
-      marks = 0;
-      continue;
-    }
-    if (line.trim() === "") {
-      marks = 0;
-      continue;
-    }
     const head = /^[ \t>]*/.exec(line)![0];
     let width = 0;
     let depth = 0;
+    let after = 0;
     for (const ch of head) {
-      if (ch === ">") depth++;
-      else width += ch === "\t" ? 4 : 1;
+      if (ch === ">") {
+        depth++;
+        after = 0;
+      } else {
+        width += ch === "\t" ? 4 : 1;
+        after += ch === "\t" ? 4 : 1;
+      }
     }
     if (depth > SHAPE.quoteDepth || width > SHAPE.indent) throw new ShareTooLarge("source");
-    if (/^([-*+]|\d{1,9}[.)])[ \t]|^#{1,6}[ \t]|^\|/.test(line.slice(head.length))) marks = 0;
+    const rest = line.slice(head.length);
+    const quoted = depth > 0;
+    // フェンスの中か。引用の中のフェンスは、引用が終わると終わる
+    if (fence && fence.quoted && !quoted) fence = null;
+    const fenceable = after <= (quoted ? 4 : 3);
+    if (fence) {
+      const close = /^(`{3,}|~{3,})[ \t]*$/.exec(rest);
+      if (fenceable && close && close[1]![0] === fence.char && close[1]!.length >= fence.size) {
+        fence = null;
+        marks = 0;
+        continue;
+      }
+    } else if (fenceable) {
+      const open = /^(`{3,}|~{3,})/.exec(rest);
+      // バッククォートのフェンスは、同じ行（情報の文字）にバッククォートがあるとフェンスにならない（インラインコードになる）
+      if (open && !(open[1]![0] === "`" && rest.slice(open[0].length).includes("`"))) {
+        fence = { char: open[1]![0]!, size: open[1]!.length, quoted };
+        marks = 0;
+        continue;
+      }
+    }
+    if (rest.trim() === "") {
+      marks = 0;
+      continue;
+    }
+    if (!fence && /^([-*+]|\d{1,9}[.)])[ \t]|^#{1,6}[ \t]|^\|/.test(rest)) marks = 0;
+    const limit = fence ? SHAPE.fencedMarks : SHAPE.marks;
     for (let i = head.length; i < line.length; i++) {
       const ch = line.charCodeAt(i);
-      // * _ ~ = [ ] ( ) ! 
+      // * _ ~ = [ ] ( ) ! `
       if (ch === 42 || ch === 95 || ch === 126 || ch === 61 || ch === 91 || ch === 93 || ch === 40 || ch === 41 || ch === 33 || ch === 96) {
-        if (++marks > SHAPE.marks) throw new ShareTooLarge("source");
+        if (++marks > limit) throw new ShareTooLarge("source");
       }
     }
   }

@@ -175,14 +175,29 @@ describe("解析の前の上限", () => {
     expect(() => checkShape("# Title\n\nplain text only")).not.toThrow();
   });
 
-  test("コードブロックの中は、記号の数に入れない", () => {
-    const code = Array.from({ length: 300 }, () => "if (a[i] == (b)) { f(x_y, [1, 2]); }").join("\n");
+  test("コードブロックの中は、ゆるい上限で数える", () => {
+    const code = Array.from({ length: 100 }, () => "if (a[i] == (b)) { f(x_y, [1, 2]); }").join("\n");
     expect(() => parseNote("# T\n\n```js\n" + code + "\n```\n\nafter", "t")).not.toThrow();
     expect(() => parseNote("~~~\n" + code + "\n~~~", "t")).not.toThrow();
+    // 引用の中のフェンスも同じ
+    expect(() => parseNote("> ```js\n" + code.replace(/^/gm, "> ") + "\n> ```", "t")).not.toThrow();
     // 段落の中なら断る
     expect(() => parseNote(code, "t")).toThrow(ShareTooLarge);
-    // 閉じていないフェンスは、最後までコードブロックなので、数えない
-    expect(() => parseNote("```\n" + code, "t")).not.toThrow();
+    // コードの中でも、極端に多ければ断る（フェンスに見えて段落になっている形に使われないように）
+    expect(() => parseNote("```\n" + code.repeat(30), "t")).toThrow(ShareTooLarge);
+  });
+
+  test("情報の文字にバッククォートがある行は、フェンスではない（インラインコードの段落になる）", () => {
+    const code = Array.from({ length: 300 }, () => "if (a[i] == (b)) { f(x_y, [1, 2]); }").join("\n");
+    expect(() => parseNote("``` js `x`\n" + code, "t")).toThrow(ShareTooLarge);
+    expect(() => parseNote("```code fence```\n" + code, "t")).toThrow(ShareTooLarge);
+    // ~ のフェンスは、情報にバッククォートがあってもフェンス
+    expect(() => parseNote("~~~ `x`\n" + code.split("\n").slice(0, 100).join("\n") + "\n~~~", "t")).not.toThrow();
+  });
+
+  test("閉じていない引用の中のフェンスは、引用が終わると終わる", () => {
+    const code = Array.from({ length: 300 }, () => "if (a[i] == (b)) { f(x_y, [1, 2]); }").join("\n");
+    expect(() => parseNote("> ```\n> x\n\n" + code, "t")).toThrow(ShareTooLarge);
   });
 
   test("開きだけが並ぶノートも、上限の手前なら時間がかからない", () => {
