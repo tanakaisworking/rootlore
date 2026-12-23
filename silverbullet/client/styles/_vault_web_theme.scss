@@ -3168,3 +3168,260 @@ html[data-theme="dark"] .sb-notifications > div {
   gap: 8px;
   margin-top: 12px;
 }
+
+// 初回の案内（components/vault_web_onboarding_view.tsx）。画面いっぱいの案内で、背景は本文の背景になじませる。
+// 色の意味: アクセント色＝GitHub のリポジトリと、押す所と、AI。加わった履歴の行だけを強調する。灰色＝そのほか。
+// 3画面で絵・見出し・本文・ボタンの高さを固定し、画面を切り替えても動かさない。
+.vw-ob {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  padding: 16px;
+  overflow-y: auto;
+  color: var(--root-color);
+  background:
+    radial-gradient(ellipse 70% 55% at 50% 38%, rgba(var(--vw-accent-rgb, 127, 109, 242), 0.14), transparent 70%),
+    var(--root-background-color);
+}
+
+// margin: auto で中央に置く。内容が画面より高いときは上から始まり、スクロールで全部に届く
+.vw-ob-inner {
+  width: 100%;
+  max-width: 520px;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vw-ob-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.vw-ob-logo {
+  display: block;
+  height: 26px;
+  width: auto;
+}
+
+// ライトとダークのロゴ。設定で選んだテーマ（data-theme）か、選ばないときは端末の設定に合わせる
+.vw-ob-logo-dark { display: none; }
+
+html[data-theme="dark"] {
+  .vw-ob-logo-light { display: none; }
+  .vw-ob-logo-dark { display: block; }
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme]):has(body.sb-standalone) {
+    .vw-ob-logo-light { display: none; }
+    .vw-ob-logo-dark { display: block; }
+  }
+}
+
+.vw-ob-skip {
+  border: 0;
+  background: transparent;
+  color: var(--subtle-color);
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+
+  &:hover { background: var(--ui-surface-hover-background-color); }
+}
+
+.vw-ob-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  animation: vw-ob-in 0.35s ease-out;
+}
+
+.vw-ob-art {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  aspect-ratio: 390 / 340;
+  height: auto;
+  // 背の低い画面（ノート PC の 720px など）でも、ボタンまでスクロールなしで見えるよう、絵の高さを画面に合わせる
+  max-height: clamp(180px, calc(100dvh - 380px), 366px);
+  color: var(--subtle-color);
+}
+
+.vw-ob-label {
+  fill: var(--subtle-color);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+// 見出しは2行ぶん、本文は3行ぶんの高さを確保して、行数が違っても下のものを動かさない
+.vw-ob-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.9em;
+  margin: 4px 0 4px;
+  font-size: 24px;
+  line-height: 1.45;
+  font-weight: 700;
+  outline: none;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.vw-ob-body {
+  margin: 0;
+  min-height: 5.4em;
+  max-width: 440px;
+  color: var(--subtle-color);
+  font-size: 15px;
+  line-height: 1.8;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  line-break: strict;
+}
+
+// 文ごとに折り返す（文の途中で切らない）
+.vw-ob-sentence { display: inline-block; }
+
+.vw-ob-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  margin-top: 8px;
+}
+
+.vw-ob-dots {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--ui-surface-border-color);
+
+    &.current { width: 24px; background: var(--ui-accent-color); }
+  }
+}
+
+.vw-ob-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+}
+
+// ボタンは共通の Button（primary と default）。承認済みの大きさ（15px・余白 11px 22px）を保つため、
+// 案内の中だけ、共通のボタンの変数を上書きする
+.vw-ob {
+  --vw-button-font-size: 15px;
+  --vw-button-padding-y: 11px;
+  --vw-button-padding-x: 22px;
+}
+
+.vw-ob-action {
+  min-width: 140px;
+  cursor: pointer;
+}
+
+// 共通の主なボタンは、透明な枠を1pxもつ。承認済みの大きさ（枠なしで余白 11px 22px）に合わせ、余白をその分だけ減らす
+#sb-main .vw-ob .sb-button-primary {
+  padding: calc(var(--vw-button-padding-y) - 1px) calc(var(--vw-button-padding-x) - 1px);
+}
+
+.vw-ob button:focus-visible {
+  outline: 3px solid var(--ui-accent-color);
+  outline-offset: 2px;
+}
+
+// 絵。GitHub＝アクセント色の面、道具＝線、AI＝アクセント色の星、Rootlore の画面＝白い面に灰色の棒
+.vw-ob-repo { fill: var(--ui-accent-color); }
+.vw-ob-repo-mark { stroke: var(--ui-accent-contrast-color); }
+.vw-ob-repo-name { fill: var(--ui-accent-contrast-color); font-size: 14px; font-weight: 700; }
+.vw-ob-node { color: var(--root-color); }
+.vw-ob-fill rect { fill: currentColor; }
+.vw-ob-ai path { fill: var(--ui-accent-color); }
+.vw-ob-lines path,
+.vw-ob-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 2 7;
+  opacity: 0.7;
+}
+// 矢印の先端は実線
+.vw-ob-head {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.7;
+}
+.vw-ob-win { fill: var(--root-background-color); stroke: var(--ui-surface-border-color); stroke-width: 2; }
+.vw-ob-win-rule { stroke: var(--ui-surface-border-color); stroke-width: 1.5; fill: none; }
+.vw-ob-win-dot { fill: var(--ui-surface-border-color); }
+.vw-ob-bar { fill: var(--ui-surface-border-color); }
+.vw-ob-bar-strong { fill: var(--subtle-color); opacity: 0.55; }
+.vw-ob-bar-on { fill: var(--subtle-color); opacity: 0.6; }
+.vw-ob-file { fill: var(--ui-surface-border-color); }
+.vw-ob-file-on { fill: var(--subtle-color); opacity: 0.6; }
+.vw-ob-row { fill: var(--subtle-background-color); }
+.vw-ob-row-ai { fill: var(--ui-accent-color); fill-opacity: 0.12; stroke: var(--ui-accent-color); stroke-opacity: 0.55; stroke-width: 1.5; }
+.vw-ob-date { fill: var(--subtle-color); font-size: 12px; }
+.vw-ob-commit { fill: var(--root-color); font-size: 13px; font-weight: 600; }
+
+@keyframes vw-ob-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+// 画面2: 開いたとき1回だけ、新しい更新が一番上に加わり、古い更新が1行ぶん下がる。そのあとは止まる
+@keyframes vw-ob-arrive {
+  from { opacity: 0; transform: translateY(-14px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes vw-ob-push {
+  from { transform: translateY(-42px); }
+  to { transform: none; }
+}
+
+@keyframes vw-ob-flow {
+  to { stroke-dashoffset: -18; }
+}
+
+// 動きは、画面を開いてから数秒で止まる（読む邪魔にならないよう、続けて動かさない）。
+// 動きを減らす設定では、動かさずに、最後の状態の絵を出す
+@media (prefers-reduced-motion: no-preference) {
+  .vw-ob-lines path,
+  .vw-ob-flow { animation: vw-ob-flow 1.6s linear 2; }
+
+  .vw-ob-new-row { animation: vw-ob-arrive 0.9s ease-out 0.6s both; }
+  .vw-ob-old-row { animation: vw-ob-push 0.9s ease-out 0.6s both; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vw-ob-stage { animation: none; }
+}
+
+@media (max-width: 480px) {
+  .vw-ob-title { font-size: 21px; }
+  .vw-ob-body { min-height: 7.2em; }
+  .vw-ob-action { flex: 1 1 100%; }
+}
