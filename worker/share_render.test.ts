@@ -210,6 +210,20 @@ describe("解析の前の上限（構造を読まず、行の見た目だけで�
     accepted(Array.from({ length: 30 }, () => marks(100)).join("\n\n"));
   });
 
+  test("塊ごとの「< の数 × 塊の文字数」に上限がある。閉じない <? や <!A は、< のたびに塊の終わりまで読み進む", () => {
+    const F = "word word word word word word word word word ";
+    // 実測: この形は、上限の手前（250個）は一瞬、上限を超える形（500個で約1,200万）は数秒かかる
+    accepted("x " + ("<?" + F).repeat(250));
+    refused("x " + ("<?" + F).repeat(500));
+    refused("x " + ("<?" + F).repeat(5000));
+    refused("x " + ("<!A" + F).repeat(2500));
+    refused("x " + ("<" + F).repeat(2500));
+    // 小さい塊に区切れば、< がたくさんあっても通る
+    accepted(Array.from({ length: 300 }, () => ("<?" + F).repeat(20)).join("\n\n"));
+    // 普通の文章や、HTML を少し含む文書は通る
+    accepted("# T\n\n" + "text <b>bold</b> and <i>it</i> and a < b. ".repeat(100));
+  });
+
   test("空でない行の数に上限がある。引用・見出し・箇条書きを大量に並べた形は、行の数の2乗に近い時間がかかる", () => {
     refused(Array.from({ length: SHAPE.lines + 1 }, () => "> a").join("\n\n"));
     refused(Array.from({ length: SHAPE.lines + 1 }, () => "a\n===").join("\n\n"));

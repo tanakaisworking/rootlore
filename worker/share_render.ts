@@ -10,7 +10,11 @@ import type { Definition, Nodes, Parents, PhrasingContent, Root, RootContent, Te
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { toHast } from "mdast-util-to-hast";
-import { gfm } from "micromark-extension-gfm";
+import { gfmFootnote } from "micromark-extension-gfm-footnote";
+import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
+import { gfmTable } from "micromark-extension-gfm-table";
+import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
+import { combineExtensions } from "micromark-util-combine-extensions";
 import { pruneComments, ShareRefused } from "./share_comments";
 
 export { ShareRefused };
@@ -283,6 +287,8 @@ export const SHAPE = {
   chunkMarks: 5000,
   /** 塊ごとの記号の数の2乗の合計 */
   work: 25_000_000,
+  /** 塊ごとの、"<" の数 × 塊の文字数。閉じない "<?" や "<!A" は、"<" の1つごとに塊の終わりまで読み進むので、この積に比例して遅くなる */
+  chunkLt: 10_000_000,
   /** 空でない行の数 */
   lines: 2500,
   /** 記号、表の区切り、入れ物の印の合計 */
@@ -298,10 +304,14 @@ export function checkShape(text: string): void {
   let work = 0;
   let lines = 0;
   let nodes = 0;
+  let lt = 0;
+  let chars = 0;
   const closeChunk = () => {
     work += marks * marks;
     marks = 0;
-    if (work > SHAPE.work) throw new ShareTooLarge("source");
+    if (work > SHAPE.work || lt * chars > SHAPE.chunkLt) throw new ShareTooLarge("source");
+    lt = 0;
+    chars = 0;
   };
   for (const line of text.split("\n")) {
     // 先頭の入れ物の印と字下げ
@@ -330,12 +340,14 @@ export function checkShape(text: string): void {
       closeChunk();
       continue;
     }
+    chars += line.length + 1;
     if (++lines > SHAPE.lines) throw new ShareTooLarge("source");
     // 入れ物の印も、解析結果の部品になる
     if ((nodes += containers) > SHAPE.nodes) throw new ShareTooLarge("source");
     for (; i < line.length; i++) {
       const code = line.charCodeAt(i);
       if (SLOW_MARKS.has(code)) {
+        if (code === 60) lt++;
         if (++marks > SHAPE.chunkMarks || ++nodes > SHAPE.nodes) throw new ShareTooLarge("source");
       } else if (code === PIPE && ++nodes > SHAPE.nodes) throw new ShareTooLarge("source");
     }
@@ -343,14 +355,36 @@ export function checkShape(text: string): void {
   closeChunk();
 }
 
+/**
+ * GFM の自動リンク（URL やメールアドレスを書いただけでリンクにする）を、2つに分ける。
+ *   - micromark の字句解析（micromark-extension-gfm の一部）は使わない。閉じない [ や ![ のあとで、語の頭ごとに、それまでの部品を
+ *     全部さかのぼって調べるので、語の数の2乗に近い時間がかかる（250 KB のノートで20秒以上）。
+ *   - 木にしたあとの文字を正規表現でリンクに置き換える処理（mdast-util-gfm の側）は、コメントの判断のあとで動かす（linkifyBareUrls）。
+ *     判断の前に動かすと、メールアドレスや URL が印を2つの部品に割ってしまう（worker/share_comments.ts の冒頭）。
+ *     判断のあとの文字には印が1つも残っていないので、置き換えが印をつくることも割ることもない。
+ */
+const GFM_SYNTAX = combineExtensions([gfmFootnote(), gfmStrikethrough(), gfmTable(), gfmTaskListItem()]);
+const [AUTOLINK_LITERAL, ...GFM_TREE] = gfmFromMarkdown();
+/** Markdown を木にする設定。テストの基準（コードの位置を、同じ解析器で求める）も、これを使う */
+export const PARSE_OPTIONS = { extensions: [GFM_SYNTAX], mdastExtensions: [{ ...AUTOLINK_LITERAL!, transforms: [] }, ...GFM_TREE] };
+
+/** 書いただけの URL・メールアドレスをリンクにする（コメントの判断のあとで呼ぶ） */
+function linkifyBareUrls(tree: Root): Root {
+  let result = tree;
+  for (const transform of AUTOLINK_LITERAL!.transforms ?? []) result = transform(result) || result;
+  return result;
+}
+
 /** frontmatter とコメントを外し、Markdown を木にする。画像の参照を集める。fallbackTitle は見出しが無いときの題名（ファイル名） */
 export function parseNote(text: string, fallbackTitle: string): PreparedNote {
-  const normalized = text.replace(/\r\n?/g, "\n");
+  // 先頭の BOM は、解析器が読み飛ばして木の位置がずれるので、先に外す
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const source = stripFrontmatter(normalized);
   checkShape(source);
-  const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  let tree = fromMarkdown(source, PARSE_OPTIONS);
   // 取り除いた frontmatter の行数（行番号を、ノートの先頭から数えるため）
   pruneComments(tree, source, (normalized.match(/\n/g)?.length ?? 0) - (source.match(/\n/g)?.length ?? 0));
+  tree = linkifyBareUrls(tree);
   const definitions = new Map<string, string>();
   collectDefinitions(tree, definitions);
   const imageRefs = new Set<string>();

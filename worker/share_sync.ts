@@ -270,6 +270,14 @@ export async function refreshShare(store: ShareStore, actor: Actor, found: Found
   return rewrite(store, actor, found, { text: note.text, sha: note.oid, sourceAt });
 }
 
+/**
+ * ほかの要求に順番を譲る。待ち時間を0にすると、すぐ次の1件が動き出して、待っていた要求は何件か分あとになった
+ * （実 workerd で、1件 0.5 秒の形を10件まとめて保存したとき、ほかの人の待ちが最大 1.5 秒。25ms なら 0.7 秒で、1件分に収まった）
+ */
+function yieldToOthers(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 25));
+}
+
 export type SavedNote = {
   path: string;
   /** 保存した本文（UTF-8 を base64 にしたもの） */
@@ -317,6 +325,9 @@ export function createShareSync(opts: {
       run("update", async () => {
         const shared = await store.findByPaths(key, notes.map((n) => n.path));
         for (const found of shared) {
+          // 1件ごとに、保存の返事や、ほかの人の要求へ順番を譲る（1件の変換は重いことがあり、続けて何件も走らせると、同じ場所で動く
+          // ほかの要求が、その間ずっと待たされる）。最初の1件の前にも譲るので、保存の返事は写しの更新より先に返る
+          await yieldToOthers();
           const note = notes.find((n) => n.path === found.meta.path)!;
           try {
             // 新しく作られたノートの場所に、前のノートの公開が残っていた（GitHub やアプリで消えたあとだった）。

@@ -1,8 +1,6 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFromMarkdown } from "mdast-util-gfm";
-import { gfm } from "micromark-extension-gfm";
 import { describe, expect, test } from "vitest";
-import { parseNote, renderNote, ShareRefused } from "./share_render";
+import { PARSE_OPTIONS, parseNote, renderNote, ShareRefused } from "./share_render";
 
 // コメント（%%…%%、<!-- … -->）の扱いを確かめる。方針は「確実に外せる形だけ外し、残りは公開を断る」（worker/share_comments.ts）。
 // 確かめる性質は、公開ページに出た場合に、コメントの中の印（SECRET）が1つも出ないこと。断られる（ShareRefused）のは、その性質を守る側。
@@ -86,7 +84,6 @@ describe("判断できない形は断る（行番号つき）", () => {
     "表の中": "| a | b |\n|---|---|\n| %%SECRET_A | SECRET_B%% | c |",
     "インラインコードをはさむ": "%% " + T + "SECRET_A" + T + " %%",
     "HTML ブロック": "<div>\nSECRET_A\n</div>\n\n%%\n<div>SECRET_B</div>\n%%",
-    "定義": "%%\n[r]: https://secret.example/SECRET_A\n%%\n\n[x][r]",
     "ウィキリンクと埋め込み": "%%[[SECRET_A]] ![[SECRET_B.png]] ![](SECRET_C.png)%%\n\n%%",
     "frontmatter 風": "%%\n---\nowner: SECRET_A\n---\n%%",
     "HTML コメントが閉じない": "a <!-- SECRET_A\n\nSECRET_B",
@@ -96,8 +93,6 @@ describe("判断できない形は断る（行番号つき）", () => {
     "画像の説明の %%": "![図 %%SECRET_1%%](a.png)",
     "画像の説明の HTML コメント": "![図 <!-- SECRET_1 -->](a.png)",
     "画像の説明（参照）": "![a %%SECRET_1%% b][r]\n\n[r]: a.png",
-    "URL に続くコメント": "https://example.com/a%%SECRET_1%%",
-    "www に続くコメント": "www.example.com/%%SECRET_1%%",
     "リンクの行き先": "[x](https://example.com/%%SECRET_1%%)",
     "リンクの題名": '[x](https://example.com "%%SECRET_1%%")',
     "山かっこの URL": "<https://example.com/%%SECRET_1%%>",
@@ -118,6 +113,24 @@ describe("判断できない形は断る（行番号つき）", () => {
     });
   }
 
+  // 書いただけの URL をリンクにする処理は、コメントの判断のあとで動く。URL に続くコメントは、文字の中のコメントとして外れる（断られない）
+  const afterUrl: Record<string, string> = {
+    "定義の行を含むコメント": "%%\n[r]: https://secret.example/SECRET_A\n%%\n\n[x][r]",
+    "URL に続くコメント": "https://example.com/a%%SECRET_1%%",
+    "www に続くコメント": "www.example.com/%%SECRET_1%%",
+  };
+  for (const [name, body] of Object.entries(afterUrl)) {
+    test("外れるか断られる（SECRET は出ない）: " + name, () => {
+      expect(safe("PUBLIC_BEFORE\n\n" + body + "\n\nPUBLIC_AFTER")).toBe(true);
+    });
+  }
+  test("URL に続くコメントは外れ、URL はリンクとして残る", () => {
+    const html = render("see https://example.com/a%%SECRET%% and me@example.org");
+    expect(html).not.toContain("SECRET");
+    expect(html).toContain('href="https://example.com/a"');
+    expect(html).toContain("mailto:me@example.org");
+  });
+
   test("行番号は、ノートの先頭（frontmatter を含む）から数える", () => {
     expect(refusedLine("a\n\nb\n\n%% c")).toBe(5);
     expect(refusedLine("---\ntitle: x\n---\nline4\n\n%% open")).toBe(6);
@@ -129,6 +142,75 @@ describe("判断できない形は断る（行番号つき）", () => {
 
   test("コードの中の印だけなら断らない", () => {
     expect(refusedLine(F + "\n%% <!-- -->\n" + F + "\n\n" + T + "-->" + T)).toBeNull();
+  });
+});
+
+// 印そのものが、メールアドレスや URL の自動リンクで2つの部品に割れる形（検証役の mark-split）。S で始まる語はコメントの中。
+// 割れた印は、どの部品の文字列にも残らない。元の文字列の印の並びと、木で見つけた印の並びを比べて、合わなければ断る
+describe("印そのものが割れる形", () => {
+  const split: Record<string, string> = {
+    "メールで開きが割れる・閉じ無し": "PUB <!--me@example.com S1\n\nS2",
+    "メールで開きが割れる・URLで閉じが割れる": "PUB <!--me@example.com S1\n\nS2 https://e.example/x-->\n\nPUB",
+    "日本語": "公開PUB <!--tanaka@example.com に確認 S1\n\nS2 の件 https://e.example/x-->",
+    "URLで閉じだけ割れる": "PUB <!-- S1\n\nS2 https://e.example/x--> PUB",
+    "メールで閉じだけ割れる": "PUB <!-- S1\n\nS2 me@example.com-->",
+    "箇条書きの中": "- PUB <!--me@example.com S1\n- S2",
+    "表の中": "| PUB <!--me@example.com S1 | S2 |\n|---|---|\n| S3 | S4 |",
+    "引用の中": "> PUB <!--me@example.com S1\n\nS2",
+    "見出し": "# PUB <!--me@example.com S1\n\nS2",
+    mailto: "PUB <!--mailto:me@example.com S1\n\nS2",
+    xmpp: "PUB <!--xmpp:me@example.com S1\n\nS2",
+    http: "PUB <!--https://e.example/x S1\n\nS2",
+    www: "PUB <!--www.example.com S1\n\nS2",
+    "%とメール・閉じ無し": "PUB %%me@example.com S1\n\nS2",
+    "閉じ側・角かっこの中のURL": "PUB <!-- S1\n\n[S2 https://e.example/x-->\n\nPUB",
+    "閉じたコメント・両側が割れる": "PUB <!--me@example.com S1\n\n[S2 https://e.example/x-->\n\nPUB",
+    "閉じたコメント・一覧の角かっこ": "メモ PUB <!--tanaka@example.com S1\n- [S2 参照 https://e.example/x-->\n\nPUB",
+    "閉じたコメント・wwwで割れる": "PUB <!--me@example.com S1\n\n[S2 www.example.com/a-->\n\nPUB",
+    "かっこの中": "PUB <!--me@example.com S1\n\n(S2 https://e.example/x-->\n\nPUB",
+    "画像のかっこ": "PUB <!--me@example.com S1\n\n![S2 https://e.example/x-->\n\nPUB",
+    // 文字参照が作る印が、割れて消えた印と数を相殺しない（marksIn が先に断る）
+    "割れた開きを、文字参照の開きが相殺する": "PUB <!--me@example.com S1\n\nS2 --> &lt;!-- x PUB",
+    "割れた開きを、文字参照の開きが相殺する（順序を変える）": "&lt;!-- x --> PUB <!--me@example.com S1\n\nS2 -->",
+  };
+  for (const [name, text] of Object.entries(split)) {
+    test("公開されても SECRET は出ない: " + name, () => {
+      const body = text.replace(/S(\d)/g, "SECRET_$1");
+      expect(safe(body)).toBe(true);
+    });
+  }
+
+  test("割れる形は断られ、行番号が分かる（印のある行）", () => {
+    for (const [name, text] of Object.entries(split)) {
+      if (name.includes("相殺") || name === "1段落で閉じる") continue;
+      expect(refusedLine(text), name).not.toBeNull();
+    }
+    expect(refusedLine("PUB <!--me@example.com S1\n\nS2")).toBe(1);
+    expect(refusedLine("a\n\nb <!--me@example.com S1\n\nS2")).toBe(3);
+    expect(refusedLine("---\ntitle: x\n---\nPUB <!--me@example.com S1")).toBe(4);
+  });
+
+  test("1つの段落で閉じるコメントは、メールが入っていても外れる（印が割れない）", () => {
+    const html = render("PUB <!--me@example.com SECRET --> PUB2");
+    expect(html).not.toContain("SECRET");
+    expect(html).toContain("PUB2");
+    expect(render("PUB me@example.com%%SECRET%% PUB2")).not.toContain("SECRET");
+  });
+
+  test("コードの中の印は数えない。コードの前後の文字は、つなげて印と数えない", () => {
+    expect(refusedLine("a " + T + "<!--" + T + " me@example.com " + T + "-->" + T + " b")).toBeNull();
+    expect(refusedLine("x <!" + T + "c" + T + "-- y")).toBeNull();
+    expect(refusedLine("x " + T + "%" + T + T + "%" + T + " y")).toBeNull();
+    expect(refusedLine(F + "\n<!--\n" + F + "\n\nme@example.com --> tail")).not.toBeNull();
+  });
+
+  test("BOM は解析の前に外す。位置がずれず、frontmatter と行番号も合う", () => {
+    expect(render("\ufeffPUB %%SECRET%% PUB2")).not.toContain("SECRET");
+    expect(refusedLine("\ufeffa\n\nb %% c")).toBe(3);
+    expect(refusedLine("\ufeff---\ntitle: x\n---\nPUB %% open")).toBe(4);
+    expect(render("\ufeff---\ntitle: SECRET\n---\nPUB")).not.toContain("SECRET");
+    expect(safe("\ufeff%% a\n\nSECRET %%")).toBe(true);
+    expect(refusedLine("\ufeff" + T + "a" + T + " %%")).not.toBeNull();
   });
 });
 
@@ -267,7 +349,7 @@ describe("自動生成", () => {
 
   // 基準: 元の文字列から、コメントの中の語（W<数>x）を決める。コードの範囲は解析器の位置情報で除く
   const hiddenWords = (src: string): Set<string> => {
-    const tree = fromMarkdown(src, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+    const tree = fromMarkdown(src, PARSE_OPTIONS);
     const code: [number, number][] = [];
     const go = (x: any) => {
       if ((x.type === "code" || x.type === "inlineCode") && x.position) code.push([x.position.start.offset, x.position.end.offset]);
@@ -315,8 +397,9 @@ describe("自動生成", () => {
     for (let k = 0; k < count; k++) {
       n = 0;
       const text = make().replace(/\n/g, pick(eols));
-      const norm = text.replace(/\r\n?/g, "\n");
-      if (/^\ufeff?---/.test(norm)) continue;
+      // 先頭の BOM は parseNote が先に外すので、基準の側も外してから位置を使う
+      const norm = text.replace(/^\ufeff/, "").replace(/\r\n?/g, "\n");
+      if (/^---/.test(norm)) continue;
       documents++;
       let html: string;
       try {
@@ -335,6 +418,57 @@ describe("自動生成", () => {
 
   test("入れ物を入れ子に組み立て、どこかにコメントを差し込む", () => {
     const result = run(() => blocks(), 6000);
+    expect(result.leaks.slice(0, 3)).toEqual([]);
+    expect(result.published).toBeGreaterThan(result.documents * 0.1);
+  }, 120_000);
+
+  // 実際の Markdown に近い段落に、コメントの印・メールアドレス・URL・文字参照・BOM・タブを、文字の単位で差し込む（検証役の comment-fuzz3 と同じ作り）
+  const paragraphs = [
+    "# Project notes\n\nThis is a short overview of the project and how to run it locally on your own machine.",
+    "- First item with a [link](https://example.org/docs) inside\n- Second item with " + T + "inline code" + T + " and **bold text**\n- Third item that is a little longer than the others",
+    "| Name | Value | Notes |\n|---|---|---|\n| alpha | one | first row |\n| beta | two | second row |",
+    "> A quoted line that continues\n> on the next line and then stops here.",
+    "Contact the maintainers at docs@example.org or see https://example.org/help for the details of this feature.",
+    "1. Install the tools\n2. Run the build and wait for it to finish\n3. Open the page in a browser",
+    F + "sh\nnpm run build && npm test\n" + F,
+    "日本語の段落です。連絡先は info@example.jp、詳細は https://example.jp/guide を見てください。",
+    "Some text with a footnote[^1] and an image ![diagram](a.png) and a wiki link [[Other note|label]].\n\n[^1]: The footnote says something useful.",
+    "<details>\n<summary>More</summary>\n\nHidden by default but part of the note.\n\n</details>",
+    "Plain paragraph one with several words in it.\nPlain paragraph one continues on a second line with ==highlight== text.",
+  ];
+  const O = "<" + "!--";
+  const C = "--" + ">";
+  const inserts = [
+    () => "%%", () => "%%", () => "%%", () => O, () => O, () => C, () => C,
+    () => O + "me@example.com ", () => "%%me@example.com", () => "https://e.example/" + w() + C, () => "www.example.com/" + w() + "%%",
+    () => "mailto:me@example.com" + C, () => "[", () => "![", () => "&#37;", () => "&percnt;&percnt;", () => "\\%", () => "\t", () => "\u200b",
+    () => "\n\n", () => "\n> ", () => T, () => "<b>", () => "<div>\n", () => "==", () => "[[",
+  ];
+  /** 語は、ある確率で W<数>x に替える。差し込みで語を割らない */
+  const words = (t: string) => t.replace(/[A-Za-z]{4,}/g, (x) => (rnd() < 0.5 ? w() : x));
+  const realistic = () => {
+    let t = words(Array.from({ length: 1 + int(4) }, () => pick(paragraphs)).join("\n\n"));
+    for (let j = 1 + int(5); j > 0; j--) {
+      let at = int(t.length + 1);
+      const word = /W\d*$/.exec(t.slice(0, at));
+      if (word && /^\d*x/.test(t.slice(at))) at = word.index;
+      t = t.slice(0, at) + pick(inserts)() + t.slice(at);
+    }
+    if (rnd() < 0.5) {
+      const fix = (q: number) => {
+        const word = /W\d*$/.exec(t.slice(0, q));
+        return word && /^\d*x/.test(t.slice(q)) ? word.index : q;
+      };
+      const a = fix(int(t.length));
+      const b = Math.max(a, fix(a + int(Math.min(200, t.length - a))));
+      const [open, close] = pick([["%%", "%%"], [O, C]]);
+      t = t.slice(0, a) + open + t.slice(a, b) + close + t.slice(b);
+    }
+    return (rnd() < 0.1 ? "\ufeff" : "") + t;
+  };
+
+  test("実際の Markdown に近い段落に、印・メール・URL・文字参照・BOM を差し込む", () => {
+    const result = run(realistic, 6000);
     expect(result.leaks.slice(0, 3)).toEqual([]);
     expect(result.published).toBeGreaterThan(result.documents * 0.1);
   }, 120_000);

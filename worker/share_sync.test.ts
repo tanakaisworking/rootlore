@@ -61,6 +61,23 @@ test("保存すると、公開中のノートだけ公開ページが新しく�
   expect(reports).toEqual([]);
 });
 
+test("まとめて保存しても、1件ごとに順番を譲る。保存の返事は、写しの更新より先に返る", async () => {
+  const paths = ["Docs/A.md", "Docs/B.md", "Docs/C.md", "Docs/D.md"];
+  for (const path of paths) await share(path);
+  const base = bucket.puts.length;
+  // 譲る = 25ms のタイマーを1回挟む。件数分（最初の1件の前にも）挟まれることを数える
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  sync().committed(paths.map((p) => saved(p, "# 新しい\n\n本文")));
+  // 呼び出しの時点では、まだ何も書いていない（返事は更新を待たない）
+  expect(bucket.puts.length).toBe(base);
+  await settle();
+  const yields = timers.mock.calls.filter(([, delay]) => delay === 25).length;
+  timers.mockRestore();
+  expect(yields).toBeGreaterThanOrEqual(paths.length);
+  for (const path of paths) expect(await store.page((await store.findByNote(KEY, path))!.meta)).toContain("本文");
+  expect(reports).toEqual([]);
+});
+
 test(".md 以外・公開できないパスの保存は、R2 を読みも書きもしない", async () => {
   await share("Docs/Plan.md");
   bucket.puts = [];
