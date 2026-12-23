@@ -90,7 +90,8 @@ const commands: Record<string, Command> = {
     }),
     example: { path: "Inbox/idea.md", text: "# Idea\n\nWrite things down.", sha: "<sha from read>" },
     run: async (ctx, params) => {
-      const written = await writeNote(ctx.token, ctx.repo, params);
+      // 新しく作るときは、送る前に、その場所に残った前の公開を止める（画面の保存と同じ止め方）
+      const written = await writeNote(ctx.token, ctx.repo, params, ctx.shareSync && ((created) => ctx.shareSync!.beforeCommit(created)));
       ctx.shareSync?.committed([{ path: written.path, content: base64Of(params.text), sha: written.sha, created: written.created }]);
       return withWeb(ctx, written);
     },

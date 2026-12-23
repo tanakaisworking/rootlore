@@ -7,6 +7,7 @@
 
 import {
   base64Of,
+  type BeforeSend,
   commitFiles,
   commitHeadline,
   GitHubRateLimited,
@@ -150,6 +151,7 @@ export async function writeNote(
   token: string,
   repo: NotesRepo,
   { path, text, sha }: { path: string; text: string; sha?: string | null },
+  beforeSend?: BeforeSend,
 ) {
   const name = path.endsWith(".md") ? path : path + ".md";
   // Idea.MD のような指定に .md を足すと、別のノート（Idea.MD.md）を作ってしまう
@@ -172,7 +174,7 @@ export async function writeNote(
   if (!request) throw new NotesError("The note is too large to save (the limit is 1 MB).");
   let outcome;
   try {
-    outcome = await commitFiles(token, repo, repo.branch, request);
+    outcome = await commitFiles(token, repo, repo.branch, request, beforeSend);
   } catch (e) {
     if (e instanceof CommitUnauthorized) throw new GitHubUnauthorized("GitHub rejected the token");
     // 利用上限の断りは、コミットの前に返る（何も保存されていない）

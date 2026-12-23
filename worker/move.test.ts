@@ -83,6 +83,25 @@ test.each(["100644", "100755", "120000"])("move reuses the blob and preserves mo
   expect(writes[2]!.body).toEqual({ sha: sha(301), force: false });
 });
 
+test("beforeEdit は、移動してよいと決めたあと、コミットを書く前に呼ぶ（移動先に残った公開を止める）", async () => {
+  const writes = github();
+  let seen = -1;
+  const before = vi.fn(async () => void (seen = writes.length));
+  expect(await moveFile("token", repo, "main", request, before)).toBe(true);
+  expect(before).toHaveBeenCalledOnce();
+  expect(seen).toBe(0);
+  // 投げても移動は続く
+  github();
+  expect(await moveFile("token", repo, "main", request, async () => { throw new Error("R2 down"); })).toBe(true);
+});
+
+test.each([{ source: false }, { changed: true }, { occupied: true }, { blocked: true }])("移動しないと決めたときは beforeEdit を呼ばない: %j", async (state) => {
+  github(state);
+  const before = vi.fn(async () => {});
+  expect(await moveFile("token", repo, "main", request, before)).toBe(false);
+  expect(before).not.toHaveBeenCalled();
+});
+
 test.each([{ source: false }, { changed: true }, { occupied: true }, { blocked: true }])("a stale source or occupied destination changes nothing: %j", async (state) => {
   const writes = github(state);
   expect(await moveFile("token", repo, "main", request)).toBe(false);

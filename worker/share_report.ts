@@ -4,7 +4,7 @@
 import type { Env } from "./env";
 import { reportWorkerError } from "./errors";
 
-export type ShareFailure = "view" | "enable" | "disable" | "refresh" | "list" | "cleanup" | "update" | "move" | "delete" | "admin";
+export type ShareFailure = "view" | "enable" | "disable" | "refresh" | "list" | "cleanup" | "update" | "move" | "delete" | "stop" | "admin";
 
 export function reportShareFailure(env: Env, defer: (job: Promise<unknown>) => void, where: ShareFailure, error: unknown): void {
   const kind = error instanceof Error ? error.constructor.name : typeof error;

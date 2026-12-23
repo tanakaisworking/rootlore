@@ -219,3 +219,204 @@ test("フォルダごとの移動でも、移動先の下に残っていた公�
   expect((await store.findByNote(KEY, "New/A.md"))?.meta.id).toBe(moving.id);
   expect((await store.findByNote(KEY, "Keep/C.md"))?.meta.id).toBe(unrelated.id);
 });
+
+// 前の公開を止める処理は、コミットや移動を送る前に済ませる（beforeCommit・beforeMove）。
+// 保存の返事のあとの1回だけだと、R2 の書き込みが1回失敗したり遅れたりしただけで、新しい本文が前のリンクに出る
+
+/** turnOff を、先頭から failures 回だけ失敗させる */
+function failTurnOff(failures: number) {
+  const real = store.turnOff.bind(store);
+  let left = failures;
+  store.turnOff = async (id: string) => {
+    if (left-- > 0) throw new Error("R2 down");
+    return real(id);
+  };
+}
+
+test("送る前に止める: 新しく作る保存で、残った公開は、beforeCommit が返った時点で読めない", async () => {
+  const stale = await share("Docs/Plan.md");
+  await sync().beforeCommit(["Docs/Plan.md"]);
+  // 待たずに（保存のあとの処理を待たずに）止まっている
+  expect(await store.find(stale.id)).toBeNull();
+  expect(await store.findByNote(KEY, "Docs/Plan.md")).toBeNull();
+  expect(reports).toEqual([]);
+});
+
+test("送る前に止める: R2 が遅くても、返った時点で止まっている", async () => {
+  const stale = await share("Docs/Plan.md");
+  bucket.beforeHead = () => new Promise((resolve) => setTimeout(resolve, 30));
+  bucket.beforePut = () => new Promise((resolve) => setTimeout(resolve, 30));
+  await sync().beforeCommit(["Docs/Plan.md"]);
+  bucket.beforeHead = undefined;
+  bucket.beforePut = undefined;
+  expect(await store.find(stale.id)).toBeNull();
+});
+
+test.each([1, 2])("送る前に止める: 止める書き込みが %i 回失敗しても、3回までやり直して止める（記録は残さない）", async (failures) => {
+  const stale = await share("Docs/Plan.md");
+  failTurnOff(failures);
+  await sync().beforeCommit(["Docs/Plan.md"]);
+  expect(await store.find(stale.id)).toBeNull();
+  expect(reports).toEqual([]);
+});
+
+test("送る前に止める: 索引や meta の読み取りが1回失敗しても、やり直して止める", async () => {
+  const stale = await share("Docs/Plan.md");
+  let fail = true;
+  const realHead = bucket.head.bind(bucket);
+  bucket.head = async (key: string) => {
+    if (fail) {
+      fail = false;
+      throw new Error("R2 down");
+    }
+    return realHead(key);
+  };
+  await sync().beforeCommit(["Docs/Plan.md"]);
+  expect(await store.find(stale.id)).toBeNull();
+  expect(reports).toEqual([]);
+  const realGet = bucket.get.bind(bucket);
+  const other = await share("Docs/Other.md");
+  let failGet = true;
+  bucket.get = async (key: string) => {
+    if (failGet && key.endsWith("meta.json")) {
+      failGet = false;
+      throw new Error("R2 down");
+    }
+    return realGet(key);
+  };
+  await sync().beforeCommit(["Docs/Other.md"]);
+  expect(await store.find(other.id)).toBeNull();
+  expect(reports).toEqual([]);
+});
+
+test("送る前に止める: 3回とも失敗しても投げない。失敗を1回だけ記録する（ID とノート名は渡さない）", async () => {
+  const stale = await share("Docs/Plan.md");
+  failTurnOff(99);
+  await expect(sync().beforeCommit(["Docs/Plan.md"])).resolves.toBeUndefined();
+  expect(reports).toHaveLength(1);
+  expect(reports[0]!.kind).toBe("stop");
+  void stale;
+});
+
+test("送る前に止める: 3回失敗したあとに保存が済むと、保存のあとの処理がもう一度止める", async () => {
+  const stale = await share("Docs/Plan.md");
+  failTurnOff(3);
+  const s = sync();
+  await s.beforeCommit(["Docs/Plan.md"]);
+  expect(reports).toHaveLength(1);
+  s.committed([saved("Docs/Plan.md", "# New\n\nNEVER-SHARED", true)]);
+  await settle();
+  expect(await store.find(stale.id)).toBeNull();
+  expect(bucket.dump()).not.toContain("NEVER-SHARED");
+});
+
+test("送る前に止める: 止められた場所に、保存のあとで新しく共有された公開は、保存のあとの処理が止めない", async () => {
+  const stale = await share("Docs/Plan.md");
+  const s = sync();
+  await s.beforeCommit(["Docs/Plan.md"]);
+  expect(await store.find(stale.id)).toBeNull();
+  // 保存が済んだあと、持ち主が同じ場所の共有を押した（新しいリンク。GitHub の新しいノートから作られる）
+  const fresh = await share("Docs/Plan.md");
+  s.committed([saved("Docs/Plan.md", "# New", true)]);
+  await settle();
+  expect((await store.findByNote(KEY, "Docs/Plan.md"))?.meta.id).toBe(fresh.id);
+});
+
+test("送る前に止める: 同じ保存の何件かのうち1件の止める書き込みが失敗しても、残りは止まる", async () => {
+  const a = await share("Docs/A.md");
+  const b = await share("Docs/B.md");
+  const real = store.turnOff.bind(store);
+  let first = true;
+  store.turnOff = async (id: string) => {
+    if (id === a.id && first) {
+      first = false;
+      throw new Error("R2 down");
+    }
+    return real(id);
+  };
+  await sync().beforeCommit(["Docs/A.md", "Docs/B.md"]);
+  expect(await store.find(a.id)).toBeNull();
+  expect(await store.find(b.id)).toBeNull();
+});
+
+test("送る前に止める: 共有できない場所（ノートでないファイル）だけの保存では、R2 に何もしない", async () => {
+  const find = vi.spyOn(store, "findByPaths");
+  await sync().beforeCommit(["image.png", "Docs/data.json"]);
+  await sync().beforeCommit([]);
+  await sync().beforeMove("Docs/photo.png", false);
+  expect(find).not.toHaveBeenCalled();
+  expect(bucket.lists).toBe(0);
+});
+
+test("送る前に止める: 共有していない場所の新しいノートは、何も止めず、ほかの公開も動かさない", async () => {
+  const other = await share("Docs/Other.md");
+  await sync().beforeCommit(["Docs/Unshared.md"]);
+  expect((await store.findByNote(KEY, "Docs/Other.md"))?.meta.id).toBe(other.id);
+  expect(reports).toEqual([]);
+});
+
+test("送る前に止める: 別のリポジトリの同じ名前の公開は止めない", async () => {
+  const other = await store.create({
+    ownerId: "1", ownerLogin: "alice", repo: repoKey({ owner: "acme", repo: "other" }), path: "Docs/Plan.md",
+    content: { sha: "a".repeat(40), sourceAt: 1000, title: "Other", lang: "en", skipped: {} }, html: () => "<p>other repo</p>", assets: () => [],
+  });
+  if (other.status === "busy") throw new Error("busy");
+  await sync().beforeCommit(["Docs/Plan.md"]);
+  await sync().beforeMove("Docs/Plan.md", false);
+  await sync().beforeMove("Docs", true);
+  expect(await store.find(other.meta.id)).not.toBeNull();
+});
+
+test("送る前に止める: 移動先に残った公開は、beforeMove が返った時点で読めない。移動元の公開は動かさない", async () => {
+  const stale = await share("R4.md");
+  const source = await share("Private.md");
+  await sync().beforeMove("R4.md", false);
+  expect(await store.find(stale.id)).toBeNull();
+  expect((await store.findByNote(KEY, "Private.md"))?.meta.id).toBe(source.id);
+  expect(reports).toEqual([]);
+});
+
+test("送る前に止める: フォルダごとの移動で、移動先の下に残った公開は止まる。外の公開は動かさない", async () => {
+  const stale = await share("New/A.md");
+  const deep = await share("New/Sub/B.md");
+  const near = await share("Newer/C.md");
+  const source = await share("Old/D.md");
+  await sync().beforeMove("New", true);
+  expect(await store.find(stale.id)).toBeNull();
+  expect(await store.find(deep.id)).toBeNull();
+  // 名前が前方一致するだけのフォルダ、移動元は止めない
+  expect((await store.findByNote(KEY, "Newer/C.md"))?.meta.id).toBe(near.id);
+  expect((await store.findByNote(KEY, "Old/D.md"))?.meta.id).toBe(source.id);
+});
+
+test.each([1, 2])("送る前に止める: 移動でも、止める書き込みが %i 回失敗しても、やり直して止める", async (failures) => {
+  const stale = await share("R4.md");
+  failTurnOff(failures);
+  await sync().beforeMove("R4.md", false);
+  expect(await store.find(stale.id)).toBeNull();
+  expect(reports).toEqual([]);
+});
+
+test("送る前に止める: 移動で3回失敗しても投げない。記録して、移動のあとの処理がもう一度止める", async () => {
+  const stale = await share("R4.md");
+  const moving = await share("Private.md");
+  failTurnOff(3);
+  const s = sync();
+  await expect(s.beforeMove("R4.md", false)).resolves.toBeUndefined();
+  expect(reports.map((r) => r.kind)).toEqual(["stop"]);
+  s.moved("Private.md", "R4.md", false);
+  await settle();
+  expect(await store.find(stale.id)).toBeNull();
+  expect((await store.findByNote(KEY, "R4.md"))?.meta.id).toBe(moving.id);
+});
+
+test("送る前に止めた移動先は、移動のあとの処理がもう一度止めない（そのあいだに共有された新しい公開を守る）", async () => {
+  const s = sync();
+  const stale = await share("R4.md");
+  await s.beforeMove("R4.md", false);
+  expect(await store.find(stale.id)).toBeNull();
+  const fresh = await share("R4.md");
+  s.moved("Private.md", "R4.md", false);
+  await settle();
+  expect(await store.find(fresh.id)).not.toBeNull();
+});

@@ -73,10 +73,11 @@ Turning a note on first claims the note's index entry (`x/…`, only if it does 
 
 A shared note can disappear outside Rootlore (on GitHub, in the Mac app, with git). The share stays until the owner opens Rootlore in a browser. If a different note appears at that place first, Rootlore must not show it under the old link:
 
-- A save that creates a new note (no previous version) at a shared note's path turns that share off instead of updating it.
-- A rename or move onto a path that has a share turns that share off first (the destination had no file when the move was made, so the share is left over). The same goes for any share under a destination folder.
+- A save that creates a new note (no previous version) at a shared note's path turns that share off instead of updating it. The turn-off happens **before the commit is sent**: right after the server has checked with GitHub that no file is there, and the commit goes out only after the turn-off has finished, so there is no moment in which the old link can show the new note. It is one function (`beforeCommit` in `worker/share_sync.ts`, called from `commitFiles`), so the screen's save and the MCP `write` take the same path. Editing a note that exists (the save carries its version) never reaches it.
+- A rename or move onto a path that has a share turns that share off before the move is sent (the destination had no file when the move was decided, so the share is left over), and the same goes for any share under a destination folder (`beforeMove`, called from `editTree`).
+- Each turn-off is tried up to three times (a failed bucket write, or a failed read of the index or `meta.json`, is tried again). When it succeeded before the commit, the step after the save leaves that place alone, so a link someone shares there after the save is not stopped by mistake. When the feature is off (`SHARE_ENABLED` is not `"true"`), none of this runs and a save or move adds no work or wait.
+- Limit: if all three tries fail (the bucket is down), the save or move still goes through, because a fault on the sharing side must not stop people who share nothing from saving. The failure is reported (`stop`, kind only), and the step after the save tries once more. If the bucket stays down, the old link stays readable, and the owner's next check can show the new note under it.
 - Limit: if a note is deleted and a note with the same name is created, both outside Rootlore, Rootlore cannot tell it from an edit and updates the page when the owner next opens the app. The page then shows the new note's text under the old link.
-- Limit: the turn-off after such a save runs just after the save replies. A request to share the same path in that instant can get the old link back, and the turn-off then stops it. Sharing again gives a new link.
 
 ## When a shared note can no longer be shared
 
@@ -107,7 +108,7 @@ Shared pages are served from the same site as the app, so each response is locke
 ## Plan and cost
 
 - Turning a note into a page takes CPU time in the Worker: about 10 ms for a 5 KB note and a few hundred ms for 100 KB (measured in Node, tables and lists cost more). The Workers Free plan allows 10 ms of CPU per request, so sharing needs the Workers Paid plan (30 s by default). That is why the text limit is 128 KB (many slow shapes grow with the square of the size, so halving the limit cuts their time to about a quarter).
-- Reading a shared page costs one R2 read for `meta.json`, one for the page, and one per image. Saving a note in Rootlore adds one R2 read per saved file (a list when more than 20 files are saved at once), and a rewrite only for notes that are shared.
+- Reading a shared page costs one R2 read for `meta.json`, one for the page, and one per image. Saving a note in Rootlore adds one R2 read per saved file (a list when more than 20 files are saved at once), one more read before the save is sent for a note that is new, and a rewrite only for notes that are shared.
 - R2 Standard: 10 GB-month, 1 million writes and 10 million reads a month are free, then $0.015 (from 2027-01-01 $0.0185) per GB-month, $4.50 per million writes (including lists), $0.36 per million reads. No egress fees. At most 50 shares per person and 20 MB per page bound the storage.
 
 ## Turning it on
@@ -115,10 +116,11 @@ Shared pages are served from the same site as the app, so each response is locke
 The feature ships turned off: `SHARE_ENABLED` is `"false"` in `wrangler.jsonc`. While it is false, `/s/` answers 404 for everything, the share controls do not show, and saves do not touch R2.
 
 1. Create the bucket once with `npx wrangler r2 bucket create rootlore-shares`. The Worker cannot be deployed before it exists, because the binding is in `wrangler.jsonc`.
-2. Deploy the Worker with `SHARE_ENABLED` still `"false"`.
+2. Deploy the Worker with `npm run deploy`, with `SHARE_ENABLED` still `"false"`.
 3. Deploy the landing-page Worker (rootlore-bff) so that `/s` reaches this Worker.
 4. Check on the real site (with `SHARE_ENABLED` still `"false"`, nothing shows).
-5. Set `SHARE_ENABLED` to `"true"` and say who may turn sharing on in the same deploy. Leave `SHARE_LOGINS` empty in `wrangler.jsonc` (the repository is public, so it does not hold account names). Pass the names when deploying: `npx wrangler deploy --var SHARE_LOGINS:login1,login2`, or `--var 'SHARE_LOGINS:*'` for everyone. The value lives only in the command (or the deploy job's settings). A value typed in the Cloudflare dashboard is replaced by the empty one in `wrangler.jsonc` at the next deploy, so use the command. To test with a few people, list only their logins. To open it to everyone later, deploy with `*`. To close it again, deploy with an empty value or set `SHARE_ENABLED` back to `"false"`.
+5. Say who may turn sharing on. `SHARE_LOGINS` is not in `wrangler.jsonc` (the repository is public, so it does not hold account names). To test with a few people, store their logins as a secret before the deploy that turns sharing on: `npx wrangler secret put SHARE_LOGINS` (type `login1,login2` when it asks). A secret stays across deploys. Until it is set, nobody sees the controls. To change the list, run the command again. To open it to everyone, add `"SHARE_LOGINS": "*"` to `vars` in `wrangler.jsonc` and merge that to main. A variable and a secret cannot share a name: per Cloudflare's documentation, deploying the variable replaces the secret, and if the deploy refuses the name, run `npx wrangler secret delete SHARE_LOGINS` first. This switch has not been run against the real account yet, so check `/v/.config` after it.
+6. Turn it on by setting `SHARE_ENABLED` to `"true"` in `wrangler.jsonc`, merging that to main, and deploying with `npm run deploy`. Always deploy with `npm run deploy`, which builds the screen first. `npx wrangler deploy` alone does not build, so an old `dist` ships an old screen. A `--var` given only on the command line is lost at the next deploy (`SHARE_ENABLED` would go back to `"false"` and every shared page would answer 404), so change `SHARE_ENABLED` in the file.
 
 To turn it off again, set `SHARE_ENABLED` back to `"false"` and deploy. Shared pages stop being served at once, and the copies stay in the bucket until the owners turn sharing off. To delete everything, empty the bucket.
 

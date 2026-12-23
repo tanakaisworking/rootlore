@@ -323,6 +323,62 @@ test("commits when every file is still at its base", async () => {
   expect(input.message.headline).toBe("Rootlore: a ほか1件");
 });
 
+describe("beforeSend（新しく作る場所に残った公開を、コミットを送る前に止める）", () => {
+  const committed = () => ({ data: { createCommitOnBranch: { commit: { oid: "c2" } } } });
+
+  test("GitHub の今の状態を確かめたあと、コミットを送る前に、新しく作るファイルのパスだけで呼ぶ", async () => {
+    const order: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(init.body as string);
+        order.push(body.query.includes("createCommitOnBranch") ? "commit" : "check");
+        return Response.json(body.query.includes("createCommitOnBranch") ? committed() : head("c1", shaA));
+      }),
+    );
+    const beforeSend = vi.fn(async (paths: string[]) => void order.push("before:" + paths.join(",")));
+    const outcome = await commitFiles("t", repo, "main", { files, deletions: [] }, beforeSend);
+    expect(outcome.status).toBe("committed");
+    // 編集する a.md（baseSha あり）は渡さない。新しく作る new.md だけ
+    expect(order).toEqual(["check", "before:new.md", "commit"]);
+  });
+
+  test("新しく作るファイルが無い保存（編集だけ）では呼ばない", async () => {
+    githubMock([() => head("c1", shaA, 1), committed]);
+    const beforeSend = vi.fn(async () => {});
+    await commitFiles("t", repo, "main", { files: [files[0]!], deletions: [] }, beforeSend);
+    expect(beforeSend).not.toHaveBeenCalled();
+  });
+
+  test("食い違い（その場所に今ファイルがある）で保存しないときは呼ばない", async () => {
+    githubMock([() => ({ data: { repository: { ref: { target: { oid: "c1", f0: { oid: shaB, type: "blob" }, f1: { oid: shaA, type: "blob" } } } } } })]);
+    const beforeSend = vi.fn(async () => {});
+    const outcome = await commitFiles("t", repo, "main", { files, deletions: [] }, beforeSend);
+    expect(outcome.status).toBe("conflict");
+    expect(beforeSend).not.toHaveBeenCalled();
+  });
+
+  test("止める処理が投げても、保存は続く", async () => {
+    githubMock([() => head("c1", shaA), committed]);
+    const outcome = await commitFiles("t", repo, "main", { files, deletions: [] }, async () => {
+      throw new Error("R2 down");
+    });
+    expect(outcome.status).toBe("committed");
+  });
+
+  test("ブランチが動いて確かめ直すときは、確かめ直したあとにも呼ぶ（そのあいだに作られた公開も止める）", async () => {
+    githubMock([
+      () => head("c1", shaA),
+      () => ({ errors: [{ message: 'Expected branch to point to "c1" but it did not. Pull and try again.' }] }),
+      () => head("c3", shaA),
+      committed,
+    ]);
+    const beforeSend = vi.fn(async () => {});
+    await commitFiles("t", repo, "main", { files, deletions: [] }, beforeSend);
+    expect(beforeSend).toHaveBeenCalledTimes(2);
+  });
+});
+
 test("returns conflicts without committing when GitHub has moved on", async () => {
   const bodies = githubMock([
     () => ({ data: { repository: { ref: { target: { oid: "c1", f0: { oid: shaB, type: "blob" }, f1: { oid: shaA, type: "blob" } } } } } }),

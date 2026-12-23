@@ -507,6 +507,90 @@ test("外で消えた公開ノートと同じ場所に新しく作ると、前�
   expect(((await (await call("/v/api/share", { cookie: await cookie() })).json()) as { shares: Entry[] }).shares).toEqual([]);
 });
 
+// 前の公開を止める処理は、コミットを送る前に済ませる。保存の返事のあとの1回だけだと、止める書き込みが1回失敗したり遅れたりしただけで、
+// 次の照合が、新しい本文を前のリンクに出してしまう
+const failMetaWrites = (times: number) => {
+  let left = times;
+  bucket.beforePut = async (key) => {
+    if (key.endsWith("meta.json") && left-- > 0) throw new Error("R2 down");
+  };
+};
+const reportsOf = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map((c) => String(c[0])).filter((line) => line.includes("share-error"));
+
+test.each([0, 1, 2])("新しく作る保存: 前の公開を止める書き込みが %i 回失敗しても、保存の返事の時点で前のリンクは読めず、そのあとの照合でも出ない", async (failures) => {
+  const id = idOf(await share(await enable("Docs/Plan.md")));
+  gh.notes.delete("Docs/Plan.md");
+  failMetaWrites(failures);
+  const saved = await saveNote("Docs/Plan.md", "# New note\n\nNEVER-SHARED", null);
+  expect(saved.status).toBe(200);
+  // 返事のあとの処理（flush）を待たない。もう止まっている
+  expect((await call("/s/" + id)).status).toBe(404);
+  await flush();
+  // 画面の照合
+  expect((await call("/v/api/share/" + id + "/refresh", { method: "POST", cookie: await cookie() })).status).toBe(404);
+  const page = await call("/s/" + id);
+  expect(page.status).toBe(404);
+  expect(await page.text()).not.toContain("NEVER-SHARED");
+  expect(bucket.dump()).not.toContain("NEVER-SHARED");
+});
+
+test("新しく作る保存: 止める書き込みが3回とも失敗しても、保存は成功し、失敗を記録し（ID・ノート名なし）、保存のあとの処理がもう一度止める", async () => {
+  const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+  const id = idOf(await share(await enable("Docs/Plan.md")));
+  gh.notes.delete("Docs/Plan.md");
+  failMetaWrites(3);
+  const saved = await saveNote("Docs/Plan.md", "# New note\n\nNEVER-SHARED", null);
+  expect(saved.status).toBe(200);
+  expect(gh.commits.map((c) => c.path)).toContain("Docs/Plan.md");
+  await flush();
+  const lines = reportsOf(spy);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain('"where":"stop"');
+  expect(lines[0]).not.toContain(id);
+  expect(lines[0]).not.toContain("Plan");
+  expect((await call("/s/" + id)).status).toBe(404);
+  expect(bucket.dump()).not.toContain("NEVER-SHARED");
+  spy.mockRestore();
+});
+
+test("新しく作る保存: 公開用の置き場がずっと止まっていても、ノートの保存は断らない（この限界は docs に書いた）", async () => {
+  const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+  await share(await enable("Docs/Plan.md"));
+  gh.notes.delete("Docs/Plan.md");
+  failMetaWrites(1000);
+  const saved = await saveNote("Docs/Plan.md", "# New note\n\nbody", null);
+  expect(saved.status).toBe(200);
+  expect(gh.notes.get("Docs/Plan.md")?.text).toContain("body");
+  await flush();
+  expect(reportsOf(spy).length).toBeGreaterThan(0);
+  spy.mockRestore();
+});
+
+test("今あるノートの編集では、公開を止めない（止める処理も呼ばない）", async () => {
+  const id = idOf(await share(await enable("Docs/Plan.md")));
+  const turnedOff = vi.fn();
+  const realPut = bucket.put.bind(bucket);
+  bucket.put = async (key: string, value: any, options?: any) => {
+    if (key.endsWith("meta.json") && typeof value === "string" && value.includes('"state":"off"')) turnedOff();
+    return realPut(key, value, options);
+  };
+  const saved = await saveNote("Docs/Plan.md", "# Edited\n\nEDITED-BODY", gh.notes.get("Docs/Plan.md")!.oid);
+  expect(saved.status).toBe(200);
+  expect((await call("/s/" + id)).status).toBe(200);
+  await flush();
+  expect(turnedOff).not.toHaveBeenCalled();
+  expect(await (await call("/s/" + id)).text()).toContain("EDITED-BODY");
+});
+
+test("共有の機能がオフのときは、保存で R2 に何もしない", async () => {
+  env.SHARE_ENABLED = "false";
+  const touched = ["get", "head", "put", "list", "delete"].map((name) => vi.spyOn(bucket, name as "get"));
+  const saved = await saveNote("Docs/New.md", "# New\n\nbody", null);
+  expect(saved.status).toBe(200);
+  await flush();
+  for (const spy of touched) expect(spy).not.toHaveBeenCalled();
+});
+
 test("照合の最中に保存があっても、古い本文に戻らない", async () => {
   const entry = await share(await enable("Docs/Plan.md"));
   const id = idOf(entry);
