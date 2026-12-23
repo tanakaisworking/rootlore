@@ -424,7 +424,7 @@ export async function handleCommit(request: Request, token: string, repo: Repo, 
     const outcome = await commitFiles(token, repo, branch, parsed);
     if (outcome.status === "conflict") return Response.json({ conflicts: outcome.conflicts }, { status: 409, headers: noStore });
     sync?.committed(
-      parsed.files.map((file) => ({ path: file.path, content: file.content, sha: outcome.files.find((f) => f.path === file.path)?.sha ?? "" })),
+      parsed.files.map((file) => ({ path: file.path, content: file.content, sha: outcome.files.find((f) => f.path === file.path)?.sha ?? "", created: file.baseSha === null })),
     );
     return Response.json({ commit: outcome.commit, files: outcome.files }, { headers: noStore });
   } catch (e) {

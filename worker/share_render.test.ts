@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { imageCandidates, parseNote, renderNote, stripComments, stripFrontmatter } from "./share_render";
+import { checkShape, imageCandidates, parseNote, renderNote, ShareTooLarge, stripFrontmatter } from "./share_render";
 
 const BASE = "/s/abc/a/";
 const render = (text: string, images: Record<string, string> = {}) =>
@@ -20,8 +20,8 @@ describe("frontmatter とコメント", () => {
   });
 
   test("閉じの無いコメントは、そこから後ろを出さない", () => {
-    expect(stripComments("public\n%% private\nmore private")).toBe("public\n");
-    expect(stripComments("public <!-- private")).toBe("public ");
+    expect(render("public\n\n%% private\n\nmore private")).not.toMatch(/private/);
+    expect(render("public <!-- private")).not.toContain("private");
     expect(render("# T\n\nvisible\n\n%% never closed\n\nhidden")).not.toContain("hidden");
   });
 });
@@ -136,3 +136,50 @@ describe("画像", () => {
   });
 });
 
+describe("ほかのノートの名前が出ない書き方", () => {
+  test("[[…]] の途中に強調の記号が入っても、フォルダ名が出ない", () => {
+    for (const note of ["[[SECRETFOLDER/*x*/Note]]", "![[SECRETFOLDER/*x*/Note]]", "[[SECRETFOLDER/_x_/Note|shown]]", "a [[SECRETFOLDER/**x**/Note]] b"]) {
+      const html = render("before " + note + " after");
+      expect(html).not.toContain("SECRETFOLDER");
+      expect(html).toContain("before");
+      expect(html).toContain("after");
+    }
+  });
+
+  test("閉じが無い [[ は、そのまま文字として残る", () => {
+    expect(render("a [[open only and *x* more")).toContain("[[open only");
+  });
+
+  test("空白の入った .md へのリンクは、リンクとして読まれなくても、行き先を出さない", () => {
+    const html = render("[表示](SECRET note.md) and [x](SECRET2/a b.md)");
+    expect(html).not.toContain("SECRET");
+    expect(html).toContain("表示");
+  });
+});
+
+describe("解析の前の上限", () => {
+  test("引用の入れ子が深すぎるノートは断る", () => {
+    expect(() => parseNote(">".repeat(200) + " a", "t")).toThrow(ShareTooLarge);
+    expect(() => parseNote("> ".repeat(8) + "a", "t")).not.toThrow();
+  });
+
+  test("箇条書きの入れ子が深すぎるノートは断る", () => {
+    expect(() => parseNote(" ".repeat(200) + "- a", "t")).toThrow(ShareTooLarge);
+  });
+
+  test("1つの段落に強調やかっこの記号が並びすぎるノートは断る。段落や箇条書きを分ければ通る", () => {
+    expect(() => parseNote("*a_ ".repeat(2000), "t")).toThrow(ShareTooLarge);
+    expect(() => parseNote("![[".repeat(2000), "t")).toThrow(ShareTooLarge);
+    expect(() => parseNote("*a_ ".repeat(100) + "\n\n" + "*a_ ".repeat(100), "t")).not.toThrow();
+    expect(() => parseNote(Array.from({ length: 3000 }, () => "- **a** [b](c)").join("\n"), "t")).not.toThrow();
+    expect(() => checkShape("# Title\n\nplain text only")).not.toThrow();
+  });
+
+  test("開きだけが並ぶノートも、上限の手前なら時間がかからない", () => {
+    const started = performance.now();
+    parseNote(("==a".repeat(160) + "\n\n").repeat(400), "t");
+    parseNote(("[[a".repeat(160) + "\n\n").repeat(400), "t");
+    parseNote(("![[".repeat(160) + "\n\n").repeat(400), "t");
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+});

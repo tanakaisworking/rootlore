@@ -49,13 +49,25 @@ export async function adminShareOff(c: C): Promise<Response> {
   const lang = pageLang(c.req.header("Cookie"), c.req.header("Accept-Language"));
   const ja = lang !== "en";
   if (postedFromOtherSite(c.req.header("Origin"), c.req.url)) return c.text("Forbidden", 403);
-  const store = shareStore(c.env);
+  const store = shareStore(c.env, (job) => {
+    try {
+      c.executionCtx.waitUntil(job);
+    } catch {
+      void job;
+    }
+  });
   if (!store) return c.html(view(lang, ja ? "公開機能が無効です。" : "Sharing is turned off."), 200, headers);
   const form = await c.req.parseBody();
   const text = typeof form.link === "string" ? form.link : "";
   const id = /\/s\/([A-Za-z0-9_-]{22})(?:[/?#]|$)/.exec(text)?.[1] ?? (SHARE_ID.test(text.trim()) ? text.trim() : null);
   if (!id) return c.html(view(lang, ja ? "リンクの形が違います。" : "That doesn't look like a share link."), 400, headers);
-  const done = await store.turnOff(id);
+  let done: boolean;
+  try {
+    done = await store.turnOff(id);
+  } catch {
+    // 読めなくはなったが、写しの削除が途中で止まった。もう一度押せば続きをやる
+    return c.html(view(lang, ja ? "公開は止まりましたが、写しの削除が終わっていません。もう一度押してください。" : "The page is stopped, but deleting the stored copy did not finish. Press the button again."), 500, headers);
+  }
   return c.html(view(lang, done ? (ja ? "公開を止めました。" : "Sharing stopped.") : (ja ? "公開中のページは見つかりませんでした（すでに止まっています）。" : "No active page found (it may already be stopped).")), 200, headers);
 }
 

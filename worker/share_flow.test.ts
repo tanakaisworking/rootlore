@@ -22,7 +22,18 @@ if (!("timingSafeEqual" in crypto.subtle)) {
 
 const secret = "x".repeat(32);
 const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
-const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+// 1x1 の PNG（付加情報なし）
+const PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+/** PNG に文字の chunk（撮影場所のつもり）を足したもの。CRC は見ない写しの確認用なので、長さだけ合わせる */
+const pngWithText = (text: string) => {
+  const data = new TextEncoder().encode("Comment\0" + text);
+  const chunk = new Uint8Array(12 + data.length);
+  new DataView(chunk.buffer).setUint32(0, data.length);
+  chunk.set(new TextEncoder().encode("tEXt"), 4);
+  chunk.set(data, 8);
+  const at = 8 + 25; // IHDR のあと
+  return Uint8Array.from([...PNG.subarray(0, at), ...chunk, ...PNG.subarray(at)]);
+};
 const hex = (n: number) => n.toString(16).padStart(40, "0");
 
 function fakeKv(): KVNamespace {
@@ -42,6 +53,8 @@ class FakeGitHub {
   /** "owner/repo" ごとの、この人の権限 */
   push: Record<string, boolean> = { "me/notes": true, "me/other": true, "team/docs": true };
   failLookups = false;
+  /** ノートを読んだ直後（返事を返す前）に、1回だけ呼ぶ。読んでいるあいだに保存が入る場合を作る */
+  afterRead?: () => Promise<void>;
   commits: { path: string; text: string }[] = [];
   private counter = 100;
 
@@ -92,6 +105,9 @@ class FakeGitHub {
             ? { __typename: "Blob", oid: found.oid, byteSize: this.blobs.get(found.oid)!.length }
             : { __typename: "Blob", oid: found.oid, byteSize: found.text.length, isBinary: false, isTruncated: false, text: found.text };
       }
+      const hook = this.afterRead;
+      this.afterRead = undefined;
+      if (hook) await hook();
       return Response.json({ data: { repository } });
     }
     if (body.query.includes("createCommitOnBranch")) {
@@ -104,11 +120,14 @@ class FakeGitHub {
     }
     // 保存の前の「いまの版」の確認
     const target: Record<string, unknown> = { oid: hex(9) };
+    const errors: unknown[] = [];
     Object.keys(v).filter((k) => /^p\d+$/.test(k)).forEach((k) => {
       const found = this.notes.get(String(v[k]));
       target["f" + k.slice(1)] = found ? { oid: found.oid, type: "blob" } : null;
+      // GitHub は、無いファイルには「無い」のエラーを付ける（取れなかったのとは見分ける）
+      if (!found) errors.push({ type: "NOT_FOUND", path: ["repository", "ref", "target", "f" + k.slice(1)], message: "no such file" });
     });
-    return Response.json({ data: { repository: { ref: { target } } } });
+    return Response.json({ data: { repository: { ref: { target } } }, ...(errors.length ? { errors } : {}) });
   }
 }
 
@@ -471,3 +490,98 @@ test("運営が、貼ったリンクの公開を止められる。管理者以�
   expect((await call("/v/admin/share", form("not a link"))).status).toBe(400);
 });
 
+const saveNote = async (path: string, text: string, baseSha: string | null) =>
+  call("/v/api/gh/commit", { method: "POST", cookie: await cookie(), body: JSON.stringify({ files: [{ path, content: b64(text), baseSha }] }) });
+
+test("外で消えた公開ノートと同じ場所に新しく作ると、前のリンクに出さず、公開を止める", async () => {
+  const id = idOf(await share(await enable("Docs/Plan.md")));
+  gh.notes.delete("Docs/Plan.md");
+  const saved = await saveNote("Docs/Plan.md", "# New note\n\nNEVER-SHARED", null);
+  expect(saved.status).toBe(200);
+  await flush();
+  const page = await call("/s/" + id);
+  expect(page.status).toBe(404);
+  expect(await page.text()).not.toContain("NEVER-SHARED");
+  expect(bucket.dump()).not.toContain("NEVER-SHARED");
+  expect(((await (await call("/v/api/share", { cookie: await cookie() })).json()) as { shares: Entry[] }).shares).toEqual([]);
+});
+
+test("照合の最中に保存があっても、古い本文に戻らない", async () => {
+  const entry = await share(await enable("Docs/Plan.md"));
+  const id = idOf(entry);
+  gh.setNote("Docs/Plan.md", "# v2\n\nsecond");
+  // 照合が v2 を読んだあと、保存（v3）が入る
+  gh.afterRead = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 3));
+    const saved = await saveNote("Docs/Plan.md", "# v3\n\nthird", gh.notes.get("Docs/Plan.md")!.oid);
+    expect(saved.status).toBe(200);
+    await flush();
+  };
+  await call("/v/api/share/" + id + "/refresh", { method: "POST", cookie: await cookie() });
+  await flush();
+  const html = await (await call("/s/" + id)).text();
+  expect(html).toContain("third");
+  expect(html).not.toContain("second");
+});
+
+test("オンの処理の最中に保存があっても、消した文は公開されない", async () => {
+  gh.setNote("Docs/Draft.md", "# Draft\n\nREMOVED-LATER");
+  gh.afterRead = async () => {
+    const saved = await saveNote("Docs/Draft.md", "# Draft\n\nclean", gh.notes.get("Docs/Draft.md")!.oid);
+    expect(saved.status).toBe(200);
+    await flush();
+  };
+  const created = await enable("Docs/Draft.md");
+  expect(created.status).toBe(201);
+  await flush();
+  const html = await (await call("/s/" + idOf(await share(created)))).text();
+  expect(html).toContain("clean");
+  expect(html).not.toContain("REMOVED-LATER");
+});
+
+test("オンの処理の最中にノートが消えたら、公開しない", async () => {
+  gh.setNote("Docs/Gone.md", "# Gone\n\nbody");
+  gh.afterRead = async () => {
+    gh.notes.delete("Docs/Gone.md");
+  };
+  const created = await enable("Docs/Gone.md");
+  expect(created.status).toBe(404);
+  expect(bucket.keys("s/").filter((k) => k.endsWith("page.html"))).toEqual([]);
+});
+
+test("公開する画像の写しから、撮影場所などの付加情報を取り除く。AVIF は公開しない", async () => {
+  gh.setNote("Photos.md", "# Photos\n\n![a](a.png) ![b](b.avif)");
+  gh.setImage("a.png", pngWithText("GPS-SECRET 35.0,139.0"));
+  gh.setImage("b.avif", new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66, 0, 0, 0, 0, 0x61, 0x76, 0x69, 0x66, 0x6d, 0x69, 0x66, 0x31]));
+  const entry = await share(await enable("Photos.md"));
+  expect(entry.skipped).toEqual({ avif: 1, unavailable: 1 });
+  const html = await (await call("/s/" + idOf(entry))).text();
+  const src = /src="(\/s\/[^"]+)"/.exec(html)![1]!;
+  const bytes = new Uint8Array(await (await call(src)).arrayBuffer());
+  expect(bytes).toEqual(PNG);
+  expect(new TextDecoder("latin1").decode(bytes)).not.toContain("SECRET");
+  expect(bucket.dump()).not.toContain("GPS-SECRET");
+  expect(bucket.keys("s/" + idOf(entry) + "/a/")).toHaveLength(1);
+  expect(html.match(/<img /g)).toHaveLength(1);
+});
+
+test("オフの削除が途中で失敗しても、リンクは読めない。もう一度オフにすると、写しの削除をやり直す", async () => {
+  const entry = await share(await enable("Docs/Plan.md"));
+  const id = idOf(entry);
+  const real = bucket.delete.bind(bucket);
+  let fail = true;
+  bucket.delete = async (keys) => {
+    if (fail && Array.isArray(keys)) throw new Error("R2 down");
+    return real(keys);
+  };
+  const first = await call("/v/api/share/" + id, { method: "DELETE", cookie: await cookie() });
+  expect(first.status).toBe(500);
+  expect((await call("/s/" + id)).status).toBe(404);
+  expect(bucket.dump()).toContain("Launch plan");
+  fail = false;
+  const again = await call("/v/api/share/" + id, { method: "DELETE", cookie: await cookie() });
+  expect(again.status).toBe(200);
+  expect(bucket.dump()).not.toMatch(/Launch plan|Docs\/Plan/);
+  expect(bucket.keys("x/")).toEqual([]);
+  expect(bucket.keys("u/")).toEqual([]);
+});

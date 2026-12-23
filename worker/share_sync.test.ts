@@ -7,7 +7,7 @@ import { repoKey, ShareStore } from "./share_store";
 const repo = { owner: "Acme", repo: "Docs", branch: "main" };
 const KEY = repoKey(repo);
 const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
-const saved = (path: string, text: string): SavedNote => ({ path, content: b64(text), sha: "e".repeat(40) });
+const saved = (path: string, text: string, created = false): SavedNote => ({ path, content: b64(text), sha: "e".repeat(40), created });
 
 let bucket: FakeBucket;
 let store: ShareStore;
@@ -146,3 +146,44 @@ test("別のリポジトリの同じ名前のノートには触れない", async
   expect(await store.page((await store.find(other.meta.id))!.meta)).toBe("<p>other repo</p>");
 });
 
+test("新しく作る保存は、同じ場所の前のノートの公開を止める（更新はしない）", async () => {
+  const meta = await share("Docs/Plan.md");
+  sync().committed([saved("Docs/Plan.md", "# New\n\nNEVER-SHARED", true)]);
+  await settle();
+  expect(await store.find(meta.id)).toBeNull();
+  expect(await store.findByNote(KEY, "Docs/Plan.md")).toBeNull();
+  expect(bucket.dump()).not.toContain("NEVER-SHARED");
+  expect(bucket.keys("s/").filter((k) => k.endsWith("page.html"))).toEqual([]);
+  expect(reports).toEqual([]);
+});
+
+test("名前の変更で、移動先に前の公開が残っていたら止める（共有していないノートが前のリンクに出ない）", async () => {
+  const stale = await share("R4.md");
+  sync().moved("Private.md", "R4.md", false);
+  await settle();
+  expect(await store.find(stale.id)).toBeNull();
+  expect(await store.findByNote(KEY, "R4.md")).toBeNull();
+  expect(reports).toEqual([]);
+});
+
+test("公開中のノートを、前の公開が残る場所へ移すと、前の公開を止めてから付け替える（1ノート1リンク）", async () => {
+  const a = await share("R5a.md");
+  const b = await share("R5b.md");
+  sync().moved("R5a.md", "R5b.md", false);
+  await settle();
+  expect(await store.find(b.id)).toBeNull();
+  expect((await store.findByNote(KEY, "R5b.md"))?.meta.id).toBe(a.id);
+  expect((await store.listRepo(KEY)).map((m) => m.id)).toEqual([a.id]);
+  expect(bucket.dump()).not.toContain("R5b-old");
+});
+
+test("フォルダごとの移動でも、移動先の下に残っていた公開は止める", async () => {
+  const moving = await share("Old/A.md");
+  const stale = await share("New/A.md");
+  const unrelated = await share("Keep/C.md");
+  sync().moved("Old", "New", true);
+  await settle();
+  expect(await store.find(stale.id)).toBeNull();
+  expect((await store.findByNote(KEY, "New/A.md"))?.meta.id).toBe(moving.id);
+  expect((await store.findByNote(KEY, "Keep/C.md"))?.meta.id).toBe(unrelated.id);
+});

@@ -54,7 +54,8 @@ export type ShareMeta = {
   stale: boolean;
 };
 
-export type ShareOff = { v: 1; id: string; state: "off"; ownerId: string; offAt: string };
+/** index は、ノートの索引のキー（名前を含まない）。オフにしたあと削除が途中で止まっても、続きでその索引を消せるように持つ */
+export type ShareOff = { v: 1; id: string; state: "off"; ownerId: string; offAt: string; index?: string };
 export type Stored = ShareMeta | ShareOff;
 
 export type IndexInfo = {
@@ -176,7 +177,27 @@ const CLAIM_TTL_MS = 120_000;
 export type Found = { meta: ShareMeta; etag: string };
 
 export class ShareStore {
-  constructor(private readonly bucket: ShareBucket) {}
+  /** onFailure は、後始末（写しの削除）が失敗したときの記録口。種類だけを渡す（ID・ノート名は渡さない） */
+  constructor(
+    private readonly bucket: ShareBucket,
+    private readonly onFailure?: (error: unknown) => void,
+  ) {}
+
+  /** 消せなかったときは、記録に残して false。消せたら true。失敗したとき、索引は消さずに残す（あとで同じ掃除をやり直せる） */
+  private async dropKeys(keys: string[]): Promise<boolean> {
+    if (keys.length === 0) return true;
+    let last: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await this.bucket.delete(keys);
+        return true;
+      } catch (e) {
+        last = e;
+      }
+    }
+    this.onFailure?.(last);
+    return false;
+  }
 
   /** meta を読む。無い・壊れている ものは null。オフの墓標は state が "off" で返る */
   async read(id: string): Promise<{ stored: Stored; etag: string } | null> {
@@ -277,8 +298,16 @@ export class ShareStore {
         // 一覧を取ってから公開が完成していたら消さない（確かめる直前に読み直す）
         const again = await this.read(info.id).catch(() => null);
         if (again?.stored.state === "on") return again.stored;
-        // 放棄された claim は meta が無いまま、オフの墓標は削除の途中で止まったまま、本文・画像だけが残っていることがある
-        if (!again || again.stored.state === "off") await this.deleteContent(info.id).catch(() => {});
+        // 放棄された claim は meta が無いまま、オフの墓標は削除の途中で止まったまま、本文・画像だけが残っていることがある。
+        // 本文・画像を消せたときだけ索引を消す（消せなかったら索引を残し、次の一覧や、もう一度オフにしたときにやり直す）
+        if (!again || again.stored.state === "off") {
+          try {
+            await this.deleteContent(info.id);
+          } catch (e) {
+            this.onFailure?.(e);
+            return null;
+          }
+        }
         await this.bucket.delete(key).catch(() => {});
         return null;
       }),
@@ -297,6 +326,21 @@ export class ShareStore {
     if (note === null) return false;
     await this.bucket.put(ownerKey(meta.ownerId, meta.id), body, { customMetadata });
     return true;
+  }
+
+  /**
+   * 更新・古い印・場所の変更のあとに、索引を新しい内容にする。ノートの索引は、いま自分の ID のときだけ書く
+   * （そのあいだにオフ→再オンがあって別の ID に取り替わっていたら、上書きして1ノート2リンクにしない）
+   */
+  private async touchIndexes(meta: ShareMeta): Promise<void> {
+    const customMetadata = indexInfo(meta) as unknown as Record<string, string>;
+    const body = new TextEncoder().encode(meta.id);
+    const key = await noteKey(meta.repo, meta.path);
+    const entry = await this.bucket.head(key);
+    if (!entry || entry.customMetadata?.id === meta.id) {
+      await this.bucket.put(key, body, { customMetadata, onlyIf: entry ? { etagMatches: entry.etag } : new Headers({ "If-None-Match": "*" }) as never });
+    }
+    await this.bucket.put(ownerKey(meta.ownerId, meta.id), body, { customMetadata });
   }
 
   private async putAssets(id: string, assets: NewAsset[]): Promise<void> {
@@ -378,11 +422,16 @@ export class ShareStore {
     return { status: "created", meta };
   }
 
-  /** 作りかけの書き込みを片付ける（meta を置いたあとなら、先に墓標にして読めなくする） */
+  /** 作りかけの書き込みを片付ける（meta を置いたあとなら、先に墓標にして読めなくする）。本文を消せなかったときは、索引を残す */
   private async discard(id: string, key: string): Promise<void> {
     const found = await this.read(id).catch(() => null);
-    if (found?.stored.state === "on") await this.turnOff(id).catch(() => {});
-    else await this.deleteContent(id).catch(() => {});
+    try {
+      if (found?.stored.state === "on") await this.turnOff(id);
+      else await this.deleteContent(id);
+    } catch (e) {
+      this.onFailure?.(e);
+      return;
+    }
     const entry = await this.bucket.head(key).catch(() => null);
     if (entry?.customMetadata?.id === id) await this.bucket.delete(key).catch(() => {});
   }
@@ -421,18 +470,21 @@ export class ShareStore {
       await this.bucket.put(pageKey(old.id, version), next.html, { httpMetadata: html });
       const written = await this.bucket.put(metaKey(old.id), JSON.stringify(meta), { onlyIf: { etagMatches: found.etag }, httpMetadata: json });
       if (!written) {
-        // 先にオフか別の更新が入った。書いた分を消す
-        await this.bucket.delete(newKeys).catch(() => {});
-        return (await this.find(old.id)) ? { status: "retry" } : { status: "gone" };
+        // 先にオフか別の更新が入った。書いた分を消す。オフに負けたときは、消せなかった写しが誰にも見つからなくなるので、
+        // 消せるまで（3回まで）やり直し、それでも消せなければ失敗として知らせる
+        const cleaned = await this.dropKeys(newKeys);
+        const alive = await this.find(old.id);
+        if (!alive && !cleaned) await this.deleteContent(old.id);
+        return alive ? { status: "retry" } : { status: "gone" };
       }
     } catch (e) {
-      await this.bucket.delete(newKeys).catch(() => {});
+      await this.dropKeys(newKeys);
       throw e;
     }
-    // 古い版と、使わなくなった画像を消す（失敗しても、meta から参照されないので読めない）
+    // 古い版と、使わなくなった画像を消す（失敗しても、meta から参照されないので読めない。記録には残す）
     const dropped = Object.keys(old.assets).filter((assetId) => !keep.has(assetId));
-    await this.bucket.delete([pageKey(old.id, old.version), ...dropped.map((assetId) => assetKey(old.id, assetId))]).catch(() => {});
-    await this.writeIndexes(meta).catch(() => {});
+    await this.dropKeys([pageKey(old.id, old.version), ...dropped.map((assetId) => assetKey(old.id, assetId))]);
+    await this.touchIndexes(meta).catch(() => {});
     return { status: "updated", meta };
   }
 
@@ -444,7 +496,7 @@ export class ShareStore {
       const meta = { ...found.meta, stale: true };
       const written = await this.bucket.put(metaKey(id), JSON.stringify(meta), { onlyIf: { etagMatches: found.etag }, httpMetadata: json });
       if (written) {
-        await this.writeIndexes(meta).catch(() => {});
+        await this.touchIndexes(meta).catch(() => {});
         return;
       }
     }
@@ -456,7 +508,7 @@ export class ShareStore {
     const written = await this.bucket.put(metaKey(meta.id), JSON.stringify(meta), { onlyIf: { etagMatches: found.etag }, httpMetadata: json });
     if (!written) return false;
     const oldKey = await noteKey(found.meta.repo, found.meta.path);
-    await this.writeIndexes(meta).catch(() => {});
+    await this.touchIndexes(meta).catch(() => {});
     const entry = await this.bucket.head(oldKey);
     if (entry?.customMetadata?.id === meta.id) await this.bucket.delete(oldKey).catch(() => {});
     return true;
@@ -471,15 +523,23 @@ export class ShareStore {
       const current = await this.read(id);
       if (!current) return false;
       if (current.stored.state !== "on") {
-        await this.deleteContent(id).catch(() => {});
+        // 墓標のまま削除が途中で止まったもの。続きをやり、本文・画像が消せたときだけ持ち主の索引を消す（消せなければ例外にして、やり直しを促す）
+        await this.deleteContent(id);
+        const index = current.stored.index;
+        if (index) {
+          const entry = await this.bucket.head(index).catch(() => null);
+          if (entry?.customMetadata?.id === id) await this.bucket.delete(index).catch(() => {});
+        }
+        await this.bucket.delete(ownerKey(current.stored.ownerId, id)).catch(() => {});
         return false;
       }
       const meta = current.stored;
-      const tombstone: ShareOff = { v: 1, id, state: "off", ownerId: meta.ownerId, offAt: new Date().toISOString() };
+      const key = await noteKey(meta.repo, meta.path);
+      const tombstone: ShareOff = { v: 1, id, state: "off", ownerId: meta.ownerId, offAt: new Date().toISOString(), index: key };
       const written = await this.bucket.put(metaKey(id), JSON.stringify(tombstone), { onlyIf: { etagMatches: current.etag }, httpMetadata: json });
       if (!written) continue;
+      // ここから先で失敗しても、すでに読めない。本文・画像を消せたときだけ索引を消す（失敗は呼び出し元に伝え、記録に残る）
       await this.deleteContent(id);
-      const key = await noteKey(meta.repo, meta.path);
       const entry = await this.bucket.head(key);
       if (entry?.customMetadata?.id === id) await this.bucket.delete(key);
       await this.bucket.delete(ownerKey(meta.ownerId, id));

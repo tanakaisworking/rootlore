@@ -1,7 +1,9 @@
 // 公開の中身を作って R2 に入れる・更新する・やめる。画面の操作（worker/share_api.ts）と、保存のあとの自動更新（ShareSync）が使う。
 // 自動更新の切り替えは AUTO_PUBLISH の1か所。false にすると、保存しても公開ページは変えず「古い」印だけ付け、持ち主が更新ボタンで反映する。
 
+import { GitHubUnauthorized } from "./commit";
 import { readBlobBytes, lookupBlobs, readNoteAt, type RepoAt } from "./share_github";
+import { cleanImage } from "./share_image";
 import { IMAGE_TYPES, imageCandidates, imageExtension, parseNote, renderNote, ShareTooLarge } from "./share_render";
 import { newToken, repoKey, type Content, type Found, type NewAsset, type ShareMeta, type ShareStore, MAX_PATH_BYTES } from "./share_store";
 
@@ -102,6 +104,9 @@ export async function buildShare(input: {
           id = reused;
           keep.push(reused);
           total += blob.size;
+        } else if (imageExtension(path) === "avif") {
+          // AVIF は、撮影場所などの付加情報を安全に取り除けないので、公開しない（取得もしない）
+          addSkipped(skipped, "avif");
         } else {
           const bytes = await readBlobBytes(input.actor.token, input.actor.repo, blob.oid, LIMITS.imageBytes);
           if (bytes === null) addSkipped(skipped, "not_found");
@@ -110,9 +115,14 @@ export async function buildShare(input: {
             const type = sniffImage(bytes);
             if (!type || !imageExtension(path)) addSkipped(skipped, "unsupported");
             else {
-              id = newToken();
-              added.push({ id, type, bytes: bytes.length, src: path, oid: blob.oid, data: bytes });
-              total += bytes.length;
+              // 撮影場所などの付加情報を取り除いた写しを置く（向きは残す）。取り除けない画像は公開しない
+              const clean = cleanImage(bytes, type);
+              if (!clean) addSkipped(skipped, type === IMAGE_TYPES.avif ? "avif" : "unprocessable");
+              else {
+                id = newToken();
+                added.push({ id, type, bytes: clean.length, src: path, oid: blob.oid, data: clean });
+                total += clean.length;
+              }
             }
           }
         }
@@ -154,11 +164,13 @@ export async function createShare(store: ShareStore, actor: Actor, owner: Owner,
   const existing = await store.findByNote(key, path);
   if (existing) return { status: "exists", meta: existing.meta };
   if ((await store.listOwner(owner.id)).length >= LIMITS.perOwner) return { status: "limit" };
+  // 時刻は GitHub から読む前に取る（読んでいるあいだの保存より後の時刻にならないように）
+  const sourceAt = Date.now();
   const note = await readNoteAt(actor.token, actor.repo, path);
   if (!note) return { status: "not_found" };
   let built: Built;
   try {
-    built = await buildShare({ actor, path, text: note.text, sha: note.oid, sourceAt: Date.now() });
+    built = await buildShare({ actor, path, text: note.text, sha: note.oid, sourceAt });
   } catch (e) {
     if (e instanceof ShareTooLarge) return { status: "too_large" };
     throw e;
@@ -172,6 +184,28 @@ export async function createShare(store: ShareStore, actor: Actor, owner: Owner,
     html: built.html,
     assets: () => built.added,
   });
+  if (result.status !== "created") return result;
+  // 作っているあいだに保存や削除があっても、公開の側にはまだ無く、保存の自動更新が届かない。公開が済んだあとに今の版をもう一度見る
+  try {
+    const checkedAt = Date.now();
+    const latest = await readNoteAt(actor.token, actor.repo, path);
+    if (!latest) {
+      await store.turnOff(result.meta.id);
+      return { status: "not_found" };
+    }
+    if (latest.oid !== note.oid) {
+      const found = await store.find(result.meta.id);
+      if (found) {
+        const again = await rewrite(store, actor, found, { text: latest.text, sha: latest.oid, sourceAt: checkedAt });
+        if (again.status === "updated") return { status: "created", meta: again.meta };
+        if (again.status === "too_large") await store.markStale(result.meta.id);
+      }
+    }
+  } catch (e) {
+    // 確かめられなかったときは、古い印を付けて、次の保存か画面を開いたときにやり直す
+    await store.markStale(result.meta.id).catch(() => {});
+    if (e instanceof GitHubUnauthorized) throw e;
+  }
   return result;
 }
 
@@ -203,16 +237,25 @@ async function rewrite(store: ShareStore, actor: Actor, found: Found, note: { te
 
 /** GitHub の今のノートで、公開ページを作り直す（画面を開いたときの照合、更新ボタン）。ノートが無ければ公開をやめる */
 export async function refreshShare(store: ShareStore, actor: Actor, found: Found): Promise<RefreshResult> {
+  // 時刻は読む前に取る。読んでいるあいだに保存があれば、その保存のほうが新しい扱いになり、古い版で上書きしない
+  const sourceAt = Date.now();
   const note = await readNoteAt(actor.token, actor.repo, found.meta.path);
   if (!note) {
     await store.turnOff(found.meta.id);
     return { status: "gone" };
   }
   if (note.oid === found.meta.sha && !found.meta.stale) return { status: "unchanged", meta: found.meta };
-  return rewrite(store, actor, found, { text: note.text, sha: note.oid, sourceAt: Date.now() });
+  return rewrite(store, actor, found, { text: note.text, sha: note.oid, sourceAt });
 }
 
-export type SavedNote = { path: string; /** 保存した本文（UTF-8 を base64 にしたもの） */ content: string; sha: string };
+export type SavedNote = {
+  path: string;
+  /** 保存した本文（UTF-8 を base64 にしたもの） */
+  content: string;
+  sha: string;
+  /** 新しく作る保存（そのパスにファイルが無かった）。公開中のノートがあれば、それは前のノートのものなので、更新せず止める */
+  created: boolean;
+};
 
 export type ShareSync = {
   committed(files: SavedNote[]): void;
@@ -254,6 +297,12 @@ export function createShareSync(opts: {
         for (const found of shared) {
           const note = notes.find((n) => n.path === found.meta.path)!;
           try {
+            // 新しく作られたノートの場所に、前のノートの公開が残っていた（GitHub やアプリで消えたあとだった）。
+            // 前のリンクに、共有を押していない新しい本文を出さないよう、更新せず止める
+            if (note.created) {
+              await store.turnOff(found.meta.id);
+              continue;
+            }
             if (!(opts.auto ?? AUTO_PUBLISH)) {
               await store.markStale(found.meta.id);
               continue;
@@ -271,7 +320,11 @@ export function createShareSync(opts: {
 
     moved(source, destination, folder) {
       run("move", async () => {
+        // 移動先には、移動の時点でファイルが無かった。そこに公開が残っていたら、前のノートのもの（外で消えたあとだった）なので、
+        // 付け替えの前に止める（前のリンクに、別のノートの本文が出たり、1つのノートに2本のリンクができたりしないように）
         if (!folder) {
+          const stale = await store.findByNote(key, destination);
+          if (stale) await store.turnOff(stale.meta.id);
           const found = await store.findByNote(key, source);
           if (found && !(await store.relocate(found, destination))) {
             const again = await store.findByNote(key, source);
@@ -280,7 +333,9 @@ export function createShareSync(opts: {
           return;
         }
         // フォルダごとの移動。中の公開中のノートの場所を付け替える
-        for (const meta of await store.listRepo(key)) {
+        const shared = await store.listRepo(key);
+        for (const meta of shared) if (meta.path.startsWith(destination + "/")) await store.turnOff(meta.id);
+        for (const meta of shared) {
           if (!meta.path.startsWith(source + "/")) continue;
           const found = await store.find(meta.id);
           if (found) await store.relocate(found, destination + meta.path.slice(source.length));

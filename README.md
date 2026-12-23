@@ -51,7 +51,7 @@ Open a note on the web and choose **Share with a link** (the link icon in the to
 - Only that note is shared: its text and the images it shows. Frontmatter, comments, other notes, and links to other notes are left out (a link to another note shows as plain text).
 - The link is a random string with no note name, repository name, or your name in it. Shared pages ask search engines not to index them, and links followed from a shared page do not send the page's address.
 - Saving a shared note updates the shared page. If an update fails, the page is marked out of date in Rootlore and you can update it there. Changes made outside Rootlore appear after you next open Rootlore in a browser.
-- You need write access to the repository. You can share up to 50 notes, with text up to 256 KB and up to 20 images per page (PNG, JPEG, GIF, WebP, or AVIF; 5 MB each, 10 MB in all).
+- You need write access to the repository. You can share up to 50 notes, with text up to 256 KB and up to 20 images per page (PNG, JPEG, GIF, or WebP; 5 MB each, 10 MB in all). Shared copies of images have their location and other details removed (the photo's orientation stays). AVIF images are not shared.
 - **Account → Shared notes** lists what you share. You can copy a link, open the page, or stop sharing there. Turning sharing back on makes a new link, so an old link stays dead.
 - The Mac app does not have this yet. The CLI and MCP cannot turn sharing on or off.
 

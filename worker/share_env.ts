@@ -10,9 +10,13 @@ export function shareEnabled(env: Env): boolean {
   return env.SHARE_ENABLED === "true" && !!env.SHARES;
 }
 
-/** 公開機能が有効なときだけ、R2 の入口を返す */
-export function shareStore(env: Env): ShareStore | null {
-  return shareEnabled(env) ? new ShareStore(env.SHARES!) : null;
+/**
+ * 公開機能が有効なときだけ、R2 の入口を返す。defer を渡すと、後始末（写しの削除）の失敗をエラー収集に送る
+ * （種類だけ。ID・ノート名は送らない）。渡さない読み取りだけの場所では、後始末をしないので要らない
+ */
+export function shareStore(env: Env, defer?: (job: Promise<unknown>) => void): ShareStore | null {
+  if (!shareEnabled(env)) return null;
+  return new ShareStore(env.SHARES!, defer ? (error) => reportShareFailure(env, defer, "cleanup", error) : undefined);
 }
 
 
@@ -25,7 +29,7 @@ export function shareSyncFor(
   actor: { token: string; repo: { owner: string; repo: string; branch: string } },
   defer: (job: Promise<unknown>) => void,
 ): ShareSync | undefined {
-  const store = shareStore(env);
+  const store = shareStore(env, defer);
   if (!store) return undefined;
   return createShareSync({ store, actor, defer, report: (kind, error) => reportShareFailure(env, defer, kind, error) });
 }

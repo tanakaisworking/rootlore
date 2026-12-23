@@ -91,7 +91,7 @@ const commands: Record<string, Command> = {
     example: { path: "Inbox/idea.md", text: "# Idea\n\nWrite things down.", sha: "<sha from read>" },
     run: async (ctx, params) => {
       const written = await writeNote(ctx.token, ctx.repo, params);
-      ctx.shareSync?.committed([{ path: written.path, content: base64Of(params.text), sha: written.sha }]);
+      ctx.shareSync?.committed([{ path: written.path, content: base64Of(params.text), sha: written.sha, created: params.sha === undefined }]);
       return withWeb(ctx, written);
     },
   },

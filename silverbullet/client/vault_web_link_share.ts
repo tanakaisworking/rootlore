@@ -80,7 +80,10 @@ export function skippedMessages(skipped: Record<string, number>): string[] {
     ["too_large", (n) => t(`大きすぎる画像 ${n}枚（1枚 5 MB まで）`, `${n} images over 5 MB`)],
     ["too_large_total", (n) => t(`合計 10 MB を超えた画像 ${n}枚`, `${n} images beyond the 10 MB total`)],
     ["not_found", (n) => t(`見つからない画像 ${n}枚`, `${n} images that weren't found`)],
-    ["unsupported", (n) => t(`対応していない画像 ${n}枚（PNG・JPEG・GIF・WebP・AVIF のみ）`, `${n} unsupported images (PNG, JPEG, GIF, WebP and AVIF only)`)],
+    ["unsupported", (n) => t(`対応していない画像 ${n}枚（PNG・JPEG・GIF・WebP のみ）`, `${n} unsupported images (PNG, JPEG, GIF and WebP only)`)],
+    // 共有する画像の写しからは、撮影場所などの情報を取り除く。AVIF は安全に取り除けないので共有しない
+    ["avif", (n) => t(`AVIF 画像 ${n}枚（撮影場所などの情報を取り除けないため共有しません）`, `${n} AVIF images (not shared, because their location and other details can't be removed)`)],
+    ["unprocessable", (n) => t(`整えられなかった画像 ${n}枚（壊れているか、撮影場所などの情報を取り除けませんでした）`, `${n} images that couldn't be prepared (damaged, or their location and other details couldn't be removed)`)],
   ];
   return reasons.filter(([key]) => (skipped[key] ?? 0) > 0).map(([key, text]) => text(skipped[key]!));
 }
@@ -90,7 +93,7 @@ export function errorMessage(code: ShareErrorCode): string {
     case "permission":
       return t("このリポジトリに書き込める人だけが共有できます。", "Only people who can write to this repository can share its notes.");
     case "too_large":
-      return t("ノートが大きすぎて共有できません（256 KB まで）。", "This note is too large to share (256 KB limit).");
+      return t("ノートが大きすぎるか、引用や記号が多すぎて共有できません（256 KB まで）。", "This note is too large, or has too many nested quotes or symbols, to share (256 KB limit).");
     case "limit":
       return t("共有できるノートは50件までです。使っていないリンクをオフにしてください。", "You can share up to 50 notes. Turn off links you no longer need.");
     case "rate_limited":

@@ -1,7 +1,7 @@
 // 公開ページの本文を作る。ノートの Markdown を、許可したものだけの HTML にする（スクリプト・フォーム・生の HTML は通さない）。
 // 流れは Markdown → mdast（GFM）→ 私たちの整形（ウィキリンク・コメント・画像・リンクの扱い）→ hast → hast-util-sanitize（許可リスト）。
 // 画像は parseNote が参照を集め、取れたものだけ renderNote が /s/<ID>/a/<画像ID> に置き換える（worker/share_sync.ts）。
-// 出さないもの: frontmatter、コメント（%%…%% と HTML コメント）、ほかのノートへのリンク先、ノートの埋め込み、外部画像、脚注、生の HTML
+// 出さないもの: frontmatter、コメント（%%…%% と HTML コメント。木にしたあとで外す。pruneComments）、ほかのノートへのリンク先、ノートの埋め込み、外部画像、脚注、生の HTML
 
 import type { Element, ElementContent, Root as HastRoot } from "hast";
 import { toHtml } from "hast-util-to-html";
@@ -50,88 +50,70 @@ export function stripFrontmatter(text: string): string {
   return match ? text.slice(match[0].length) : text;
 }
 
-/** text[at] から始まる同じ長さの連続したバッククォートの長さ */
-function tickRun(text: string, at: number): number {
-  let n = 0;
-  while (text[at + n] === "\x60") n++;
-  return n;
-}
-
-/** インライン コード（同じ長さのバッククォートで囲んだ部分）の終わりの位置。閉じが無ければ -1 */
-function codeSpanEnd(text: string, start: number, size: number): number {
-  for (let i = start + size; i < text.length; ) {
-    if (text[i] !== "\x60") {
-      i++;
-      continue;
-    }
-    const run = tickRun(text, i);
-    if (run === size) return i + run;
-    i += run;
-  }
-  return -1;
-}
-
-/** コードの外のかたまりから、コメントを外す。閉じが無いコメントは、そこから後ろをすべて外す */
-function removeComments(text: string): string {
-  let out = "";
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === "\x60") {
-      const size = tickRun(text, i);
-      const end = codeSpanEnd(text, i, size);
-      if (end < 0) {
-        out += text.slice(i, i + size);
-        i += size;
-      } else {
-        out += text.slice(i, end);
-        i = end;
-      }
-    } else if (text.startsWith("%%", i)) {
-      const end = text.indexOf("%%", i + 2);
-      if (end < 0) return out;
-      i = end + 2;
-    } else if (text.startsWith("<!--", i)) {
-      const end = text.indexOf("-->", i + 4);
-      if (end < 0) return out;
-      i = end + 3;
-    } else {
-      out += text[i];
-      i++;
-    }
-  }
-  return out;
-}
-
 /**
- * コメント（%%…%%、<!-- … -->）を外す。コードブロック（フェンス）の中は触らない。
- * 閉じが無いコメントは、そこから後ろをすべて外す（途中で切れた非公開のメモを出さないため）
+ * コメント（%%…%%、<!-- … -->）を、木にしたあとで外す。
+ * 文章を切り分けてから外すと、コメントの中のコードブロックなどで切れ目が合わなくなり、隠したはずの中身が出る。
+ * そこで、ノート全体を Markdown の解析に任せ、できた木を文書の順に1回だけ歩く。歩きながら「本文」「コメントの中」の
+ * 2つの状態を持ち、コードブロックやインラインコードの中の印は（解析がコードと見たものなので）印と数えない。
+ * コメントの中にあるものは、コードブロック・リンク・画像・見出しなども含め、まるごと捨てる。
+ * 閉じが無いコメントは、そこから後ろをすべて捨てる。コメントの開始と終了が別の入れ物にまたがる形は、またがった入れ物ごと捨てる。
+ * 迷う形は、出さない側に倒す
  */
-export function stripComments(text: string): string {
-  const out: string[] = [];
-  let chunk: string[] = [];
-  let fence: { char: string; size: number } | null = null;
-  const flush = () => {
-    if (chunk.length > 0) out.push(removeComments(chunk.join("")));
-    chunk = [];
+type CommentMode = "%%" | "-->" | null;
+
+function pruneComments(tree: Root): void {
+  let mode: CommentMode = null;
+  /** 文字の中の印を読み、コメントの外の文字だけ返す */
+  const visible = (value: string, rawHtml = false): string => {
+    let out = "";
+    let i = 0;
+    while (i < value.length) {
+      if (mode === null) {
+        // 生の HTML（出さない）の中では、%% は印と数えない。<!-- だけ見る
+        const percent = rawHtml ? -1 : value.indexOf("%%", i);
+        const html = value.indexOf("<!--", i);
+        const at = percent < 0 ? html : html < 0 ? percent : Math.min(percent, html);
+        if (at < 0) {
+          out += value.slice(i);
+          break;
+        }
+        out += value.slice(i, at);
+        mode = at === percent ? "%%" : "-->";
+        i = at + (mode === "%%" ? 2 : 4);
+      } else {
+        const end = value.indexOf(mode, i);
+        if (end < 0) break;
+        i = end + mode.length;
+        mode = null;
+      }
+    }
+    return out;
   };
-  for (const line of text.split(/(?<=\n)/)) {
-    if (fence) {
-      out.push(line);
-      const close = /^ {0,3}(\x60{3,}|~{3,})[ \t]*\n?$/.exec(line);
-      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.size) fence = null;
-      continue;
+  const walk = (parent: Parents): void => {
+    const kept: Nodes[] = [];
+    for (const child of parent.children as Nodes[]) {
+      const before = mode;
+      if (child.type === "text") {
+        const value = visible(child.value);
+        if (value) kept.push({ ...child, value });
+        continue;
+      }
+      if (!("children" in child)) {
+        // 生の HTML は出さない。ただし中の <!-- と --> は読む（閉じの無い HTML コメントが、入れ物の終わりで切れても、そこから後ろを捨てるため）
+        if (child.type === "html") visible(child.value, true);
+        else if (mode === null) kept.push(child);
+        continue;
+      }
+      const hadChildren = (child as Parents).children.length > 0;
+      walk(child as Parents);
+      // リンクは、行き先がコメントの中にあるかもしれないので、またがったら捨てる
+      const straddles = (child.type === "link" || child.type === "linkReference") && (before !== null || mode !== before);
+      if (straddles || (hadChildren && (child as Parents).children.length === 0)) continue;
+      kept.push(child);
     }
-    const open = /^ {0,3}(\x60{3,}|~{3,})/.exec(line);
-    if (open) {
-      flush();
-      fence = { char: open[1]![0]!, size: open[1]!.length };
-      out.push(line);
-    } else {
-      chunk.push(line);
-    }
-  }
-  flush();
-  return out.join("");
+    (parent.children as Nodes[]) = kept;
+  };
+  walk(tree);
 }
 
 function lastSegment(target: string): string {
@@ -183,9 +165,13 @@ export function imageCandidates(notePath: string, ref: string): string[] {
 
 const EXTERNAL_LINK = /^(?:https?:\/\/|mailto:)/i;
 
-/** 本文の中の ![[…]]、[[…]]、==…== を、ノードに直す。コードの中は text ではないので届かない */
+/**
+ * 本文の中の ![[…]]、[[…]]、==…== を、ノードに直す。コードの中は text ではないので届かない。
+ * 中の長さに上限を置く（上限が無いと、開きだけが並ぶ入力で、探す時間が2乗に増える）。
+ * リンクとして読まれなかった [表示](行き先) は、行き先を出さず、表示だけにする
+ */
 function rewriteText(node: Text): PhrasingContent[] {
-  const pattern = /!\[\[([^\]\n]*)\]\]|\[\[([^\]\n]*)\]\]|==(?=\S)([^\n=]*?[^\s=])==/g;
+  const pattern = /!\[\[([^\]\n]{0,300})\]\]|\[\[([^\]\n]{0,300})\]\]|==(?=\S)([^\n=]{0,300}?[^\s=])==|\[([^\]\n]{0,300})\]\(([^)\n]{0,500})\)/g;
   const out: PhrasingContent[] = [];
   const value = node.value;
   let last = 0;
@@ -202,10 +188,59 @@ function rewriteText(node: Text): PhrasingContent[] {
       if (shown) out.push({ type: "text", value: shown });
     } else if (match[3] !== undefined) {
       out.push({ type: "emphasis", children: [{ type: "text", value: match[3] }], data: { hName: "mark" } });
+    } else if (match[4] !== undefined) {
+      if (match[4]) out.push({ type: "text", value: match[4] });
     }
   }
   if (last === 0) return [node];
   if (last < value.length) out.push({ type: "text", value: value.slice(last) });
+  return out;
+}
+
+/** text の中で、閉じ（]]）がこの文字の中に無く、改行も挟まない [[ の位置（直前の ! を含む）。無ければ -1 */
+function openWikilink(value: string): number {
+  const at = value.lastIndexOf("[[");
+  if (at < 0 || value.indexOf("]]", at + 2) >= 0 || value.indexOf("\n", at) >= 0) return -1;
+  return at > 0 && value[at - 1] === "!" ? at - 1 : at;
+}
+
+/**
+ * [[…]] の途中に強調などの記号が入ると、木では別々の枝に分かれる。
+ * 開きだけがある文字から、閉じのある文字までを、間の枝ごと捨てる（行き先の名前を出さないため）。閉じが見つからなければそのまま
+ */
+function dropSplitWikilinks(children: Nodes[]): Nodes[] {
+  const out: Nodes[] = [];
+  for (let i = 0; i < children.length; i++) {
+    const node = children[i]!;
+    const open = node.type === "text" ? openWikilink(node.value) : -1;
+    if (node.type !== "text" || open < 0) {
+      out.push(node);
+      continue;
+    }
+    let end = -1;
+    for (let j = i + 1; j < children.length && j <= i + 64; j++) {
+      const next = children[j]!;
+      if (next.type === "break") break;
+      if (next.type !== "text") continue;
+      const close = next.value.indexOf("]]");
+      const newline = next.value.indexOf("\n");
+      if (close >= 0 && (newline < 0 || close < newline)) {
+        end = j;
+        break;
+      }
+      if (newline >= 0) break;
+    }
+    if (end < 0) {
+      out.push(node);
+      continue;
+    }
+    const last = children[end] as Text;
+    const before = node.value.slice(0, open);
+    if (before) out.push({ ...node, value: before });
+    const after = last.value.slice(last.value.indexOf("]]") + 2);
+    if (after) out.push({ ...last, value: after });
+    i = end;
+  }
   return out;
 }
 
@@ -239,7 +274,7 @@ function collectImage(url: string, into: Set<string>): void {
 /** 木を私たちの形に整える。画像の参照は imageRefs に集める */
 function tidy(parent: Parents, definitions: Map<string, string>, imageRefs: Set<string>): void {
   const next: Nodes[] = [];
-  for (const child of parent.children as Nodes[]) {
+  for (const child of dropSplitWikilinks(parent.children as Nodes[])) {
     switch (child.type) {
       // 生の HTML、定義、脚注は出さない（定義は参照のところで使う）
       case "html":
@@ -289,10 +324,51 @@ function tidy(parent: Parents, definitions: Map<string, string>, imageRefs: Set<
   (parent.children as Nodes[]) = next;
 }
 
+/**
+ * 解析の前に、形の偏ったノートを断る。Markdown の解析は、入れ子や記号の並びによっては、大きさのわりに何十秒もかかり、
+ * その間ほかの人の要求も待たされる。普通のノートに出てくる量より十分大きい上限を置き、超えたら ShareTooLarge("source")
+ */
+export const SHAPE = {
+  /** 引用（>）の入れ子の深さ */
+  quoteDepth: 12,
+  /** 1行の先頭の空白（箇条書きの入れ子の深さ）。タブは4つと数える */
+  indent: 80,
+  /** 1つの段落（空行か、箇条書き・見出し・表の行の始まりで区切った塊）の中の、強調（* _ ~ =）・かっこ（[ ] ( ) !）・バッククォートの記号の数 */
+  marks: 500,
+};
+
+export function checkShape(text: string): void {
+  let marks = 0;
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") {
+      marks = 0;
+      continue;
+    }
+    const head = /^[ \t>]*/.exec(line)![0];
+    let width = 0;
+    let depth = 0;
+    for (const ch of head) {
+      if (ch === ">") depth++;
+      else width += ch === "\t" ? 4 : 1;
+    }
+    if (depth > SHAPE.quoteDepth || width > SHAPE.indent) throw new ShareTooLarge("source");
+    if (/^([-*+]|\d{1,9}[.)])[ \t]|^#{1,6}[ \t]|^\|/.test(line.slice(head.length))) marks = 0;
+    for (let i = head.length; i < line.length; i++) {
+      const ch = line.charCodeAt(i);
+      // * _ ~ = [ ] ( ) ! 
+      if (ch === 42 || ch === 95 || ch === 126 || ch === 61 || ch === 91 || ch === 93 || ch === 40 || ch === 41 || ch === 33 || ch === 96) {
+        if (++marks > SHAPE.marks) throw new ShareTooLarge("source");
+      }
+    }
+  }
+}
+
 /** frontmatter とコメントを外し、Markdown を木にする。画像の参照を集める。fallbackTitle は見出しが無いときの題名（ファイル名） */
 export function parseNote(text: string, fallbackTitle: string): PreparedNote {
-  const source = stripComments(stripFrontmatter(text.replace(/\r\n?/g, "\n")));
+  const source = stripFrontmatter(text.replace(/\r\n?/g, "\n"));
+  checkShape(source);
   const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  pruneComments(tree);
   const definitions = new Map<string, string>();
   collectDefinitions(tree, definitions);
   const imageRefs = new Set<string>();

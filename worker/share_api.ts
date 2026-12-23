@@ -44,7 +44,7 @@ async function ownerOf(c: C, token: string): Promise<Owner> {
 
 /** 操作する人と、開いているリポジトリを決める。だめなら返事を返す */
 async function context(c: C, write: boolean): Promise<Ctx | Response> {
-  const store = shareStore(c.env);
+  const store = shareStore(c.env, defer(c));
   if (!store) return fail("disabled", 404);
   const access = await tokenFor(c);
   if ("error" in access) return fail(access.error, 401);
@@ -166,8 +166,13 @@ shareApi.delete("/:id", async (c) => {
   if (!SHARE_ID.test(id)) return fail("not_found", 404);
   return guarded(c, "disable", async () => {
     const current = await ctx.store.read(id);
-    // もうオフ・もともと無いときは、そのとおりに答える（オフにした結果は同じ）
-    if (!current || current.stored.state !== "on") return Response.json({ off: true }, { headers: noStore });
+    if (!current) return Response.json({ off: true }, { headers: noStore });
+    // すでにオフ（墓標）でも、削除が途中で止まっていることがある。続きをやる（消せなければ 500 になり、もう一度押せる）。
+    // 墓標には持ち主の ID しか無く、公開中のものは何も見えないので、誰が押しても同じ結果（続きの削除）になる
+    if (current.stored.state !== "on") {
+      await ctx.store.turnOff(id);
+      return Response.json({ off: true }, { headers: noStore });
+    }
     if (!(await canManage(current.stored, ctx))) return fail("not_found", 404);
     await ctx.store.turnOff(id);
     return Response.json({ off: true }, { headers: noStore });

@@ -395,3 +395,112 @@ describe("探す・一覧", () => {
   });
 });
 
+describe("後始末の失敗", () => {
+  const failDeletes = (times: number) => {
+    const real = bucket.delete.bind(bucket);
+    let left = times;
+    bucket.delete = async (keys) => {
+      if (Array.isArray(keys) && left-- > 0) throw new Error("R2 down");
+      return real(keys);
+    };
+  };
+  const pages = () => bucket.keys("s/").filter((k) => !k.endsWith("meta.json"));
+
+  test("オフの削除が失敗しても読めない。索引は残し、失敗を記録し、もう一度オフにすると続きをやる", async () => {
+    const failures: unknown[] = [];
+    store = new ShareStore(bucket, (e) => failures.push(e));
+    const { meta } = await create("a.md", { assets: [png("A".repeat(16))] });
+    failDeletes(1);
+    await expect(store.turnOff(meta.id)).rejects.toThrow("R2 down");
+    expect(await store.find(meta.id)).toBeNull();
+    expect(pages().length).toBeGreaterThan(0);
+    expect(bucket.keys("x/")).toHaveLength(1);
+    expect(bucket.keys("u/")).toHaveLength(1);
+    // もう一度オフにする（墓標でも続きをやる）
+    expect(await store.turnOff(meta.id)).toBe(false);
+    expect(pages()).toEqual([]);
+    expect(bucket.keys("x/")).toEqual([]);
+    expect(bucket.keys("u/")).toEqual([]);
+  });
+
+  test("一覧からの掃除で本文を消せなかったら、索引を残す（本文だけが見つからなくならない）。失敗は記録する", async () => {
+    const failures: unknown[] = [];
+    store = new ShareStore(bucket, (e) => failures.push(e));
+    const { meta } = await create("a.md");
+    failDeletes(1);
+    await expect(store.turnOff(meta.id)).rejects.toThrow();
+    failDeletes(2);
+    expect(await store.listOwner("42")).toEqual([]);
+    expect(pages().length).toBeGreaterThan(0);
+    expect(bucket.keys("u/")).toHaveLength(1);
+    expect(failures).toHaveLength(1);
+    expect(await store.listRepo(REPO)).toEqual([]);
+    expect(await store.listOwner("42")).toEqual([]);
+    expect(await store.listRepo(REPO)).toEqual([]);
+    expect(pages()).toEqual([]);
+    expect(bucket.keys("u/")).toEqual([]);
+    expect(bucket.keys("x/")).toEqual([]);
+  });
+
+  test("オフに負けた更新の後始末が1回失敗しても、写しは残らない", async () => {
+    const { meta } = await create("a.md");
+    const found = (await store.find(meta.id))!;
+    const realPut = bucket.put.bind(bucket);
+    let hit = false;
+    bucket.put = async (key, ...rest) => {
+      // オフが先に済んだあとで、更新の本文が置かれる（遅れて来た更新）
+      if (!hit && key.endsWith("page.html")) {
+        hit = true;
+        await store.turnOff(meta.id);
+        failDeletes(1);
+      }
+      return realPut(key, ...rest);
+    };
+    const result = await store.update(found, { ...content({ sha: "b".repeat(40), sourceAt: 2000 }), html: "<p>NEW</p>", keep: [], added: [] });
+    expect(result.status).toBe("gone");
+    expect(hit).toBe(true);
+    expect(pages()).toEqual([]);
+  });
+
+  test("オフに負けた更新の後始末が続けて失敗したら、失敗として知らせる（黙って残さない）", async () => {
+    const { meta } = await create("a.md");
+    const found = (await store.find(meta.id))!;
+    const realPut = bucket.put.bind(bucket);
+    let hit = false;
+    bucket.put = async (key, ...rest) => {
+      if (!hit && key.endsWith("page.html")) {
+        hit = true;
+        await store.turnOff(meta.id);
+        failDeletes(100);
+      }
+      return realPut(key, ...rest);
+    };
+    await expect(store.update(found, { ...content({ sha: "b".repeat(40), sourceAt: 2000 }), html: "<p>NEW</p>", keep: [], added: [] })).rejects.toThrow("R2 down");
+  });
+});
+
+describe("更新の索引書きが遅れても、1ノート2リンクにならない", () => {
+  test("更新が meta を書いたあと、オフと再オンが先に終わっても、新しい公開の索引を上書きしない", async () => {
+    const first = await create("a.md");
+    const found = (await store.find(first.meta.id))!;
+    const realDelete = bucket.delete.bind(bucket);
+    let second: Awaited<ReturnType<typeof create>> | undefined;
+    let started = false;
+    bucket.delete = async (keys) => {
+      if (!started) {
+        started = true;
+        second = await (async () => {
+          await store.turnOff(first.meta.id);
+          return create("a.md");
+        })();
+      }
+      return realDelete(keys);
+    };
+    await store.update(found, { ...content({ sha: "b".repeat(40), sourceAt: 2000 }), html: "<p>NEW</p>", keep: [], added: [] });
+    bucket.delete = realDelete;
+    expect(second).toBeDefined();
+    expect((await store.findByNote(REPO, "a.md"))?.meta.id).toBe(second!.meta.id);
+    const live = bucket.keys("s/").filter((k) => k.endsWith("meta.json"));
+    expect((await Promise.all(live.map(async (k) => (await bucket.get(k) as any).json()))).filter((m: any) => m.state === "on")).toHaveLength(1);
+  });
+});
