@@ -60,9 +60,9 @@
   // 2026-11-12: 誰でもログインでき、開くリポジトリは各自が選ぶ（worker/repos.ts）。
   // 自分だけに絞るときは "ALLOWED_LOGINS": "your-login" を足す
   "vars": {
-    // 公開機能（ノートをリンクで公開）の全体の切り替え。"true" のときだけ動く。出荷時は false。
+    // 公開機能（ノートをリンクで公開）の全体の切り替え。"true" のときだけ動く。2026-12-24 に有効にした（使えるのは SHARE_LOGINS の人だけ）。
     // 止めるときは "false" に戻して配備するだけ（/s/ はすべて「無い」になり、保存のあとの自動更新も止まる）
-    "SHARE_ENABLED": "false",
+    "SHARE_ENABLED": "true",
     // 公開をオンにできる人（SHARE_LOGINS。GitHub のログイン名をカンマ区切り。全員に開くときは "*"）は、ここに書かない。未設定なら、SHARE_ENABLED が "true" でも誰にも出ない。
     // 公開リポジトリに個人のアカウント名を増やさないよう、試す間は npx wrangler secret put SHARE_LOGINS で入れる。全員に開くときだけ、"SHARE_LOGINS": "*" をここに書いて main に入れる
     // （同じ名前の変数と secret は両立しない。配備で変数が secret に替わる。拒まれたら先に secret を消す。docs/share-links.md）

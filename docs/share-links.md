@@ -121,7 +121,7 @@ Shared pages are served from the same site as the app, so each response is locke
 
 ## Turning it on
 
-The feature ships turned off: `SHARE_ENABLED` is `"false"` in `wrangler.jsonc`. While it is false, `/s/` answers 404 for everything, the share controls do not show, and saves do not touch R2.
+`SHARE_ENABLED` in `wrangler.jsonc` has been `"true"` since 2026-12-24, and only the people in `SHARE_LOGINS` can turn sharing on. On a new instance, set it to `"false"` first and follow the steps below. While it is false, `/s/` answers 404 for everything, the share controls do not show, and saves do not touch R2.
 
 1. Create the bucket once with `npx wrangler r2 bucket create rootlore-shares`. The Worker cannot be deployed before it exists, because the binding is in `wrangler.jsonc`.
 2. Deploy the Worker with `npm run deploy`, with `SHARE_ENABLED` still `"false"`.
