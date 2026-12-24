@@ -92,8 +92,19 @@ test("a missing script shows the message at once", async ({ page }) => {
   await expect(reload(page)).toBeVisible();
 });
 
+test("the message names the connection when there is none", async ({ page, context }) => {
+  await open(page, { config: () => "error" });
+  await context.setOffline(true);
+  await expect(reload(page)).toBeVisible({ timeout: 15_000 });
+  await expect(boot(page)).toContainText("Couldn't load Rootlore. Connect to the internet, then reload.");
+});
+
 test("a slow start offers Reload after 30 seconds and still opens when the answer comes", async ({ page }) => {
   await page.clock.install();
+  const reports: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/errors")) reports.push(request.postData() ?? "");
+  });
   let answer = () => {};
   // client.js は defer と同じ扱いなので、届くまで goto の load が終わらない
   const opening = open(page, { config: () => "ok", client: new Promise((resolve) => (answer = resolve)) });
@@ -107,6 +118,8 @@ test("a slow start offers Reload after 30 seconds and still opens when the answe
   answer();
   await opening;
   await expect(boot(page)).toHaveCount(0, { timeout: 15_000 });
+  // 遅れて届いた画面が、起動が遅かったことを記録する
+  await expect.poll(() => reports.filter((body) => body.includes("SlowBoot.script")).length).toBe(1);
 });
 
 test.describe("in Japanese", () => {

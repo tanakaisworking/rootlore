@@ -31,15 +31,21 @@ export function showBootFailed(): void {
   globalThis.dispatchEvent?.(new Event("vw-boot-failed"));
 }
 
-/** 起動が30秒たっても終わらないことを記録する。文は送られない（worker/errors.ts）ので、どこまで進んだかを種類の名前に入れる */
+/**
+ * 起動が30秒たっても終わらないことを記録する。文は送られない（worker/errors.ts）ので、どこまで進んだかを種類の名前に入れる。
+ * この JavaScript が30秒より遅れて届いたときは、案内がもう出ているので、すぐに記録する。
+ * 届かないままのときは記録できない
+ */
 export function reportSlowBoot(): void {
-  globalThis.addEventListener?.("vw-boot-slow", () => {
+  const report = () => {
     const step = performance
       .getEntriesByType("mark")
       .filter((mark) => mark.name.startsWith("sb:"))
-      .at(-1)?.name.slice(3).replaceAll("-", "_") ?? "start";
+      .at(-1)?.name.slice(3).replaceAll("-", "_") ?? "script";
     const error = new Error("Boot is taking longer than 30 seconds");
     error.name = "SlowBoot." + step;
     reportException(error);
-  }, { once: true });
+  };
+  if (globalThis.document?.querySelector(".vw-boot button")) report();
+  else globalThis.addEventListener?.("vw-boot-slow", report, { once: true });
 }

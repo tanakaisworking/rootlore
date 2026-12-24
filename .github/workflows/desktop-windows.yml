@@ -8,6 +8,7 @@ on:
       - 'cli/**'
       - 'silverbullet/**'
       - 'scripts/build.mjs'
+      - 'scripts/boot_screen.mjs'
       - 'scripts/desktop-release-manifest.mjs'
       - 'scripts/publish-desktop-release.sh'
       - 'scripts/*windows*.ps1'
