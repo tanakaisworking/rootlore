@@ -149,6 +149,7 @@ export function useObsidianSync(client: Client, active = true) {
         setOverview(next);
         if (next.defaultFolder !== target) {
           target = next.defaultFolder;
+          setSyncOff(false);
           preview = await compare();
           if (!preview) return null;
         }
@@ -184,7 +185,11 @@ export function useObsidianSync(client: Client, active = true) {
   const pick = async (): Promise<boolean> => {
     try {
       const chosen = await syncNative.pickFolder();
-      if (chosen) setPicked(chosen);
+      if (chosen) {
+        setPicked(chosen);
+        // 「切断した」の確認は、フォルダごとに取り直す
+        setSyncOff(false);
+      }
       return !!chosen;
     } catch (e) {
       client.reportError(e, "pick sync folder");

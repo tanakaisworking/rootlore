@@ -235,8 +235,8 @@ export function PreviewTable({ checked: { preview, state } }: { checked: Checked
       {state.cloud && (
         <p className="vw-connect-error" role="alert">
           {t(
-            "このフォルダは、iCloud か OneDrive が同期している場所にあります。同じファイルを2つのサービスが同期すると、食い違いや消失が起きることがあります。別の場所を選ぶことをおすすめします。",
-            "This folder is in a place that iCloud or OneDrive syncs. When two services sync the same files, you can get conflicts or lose files. We recommend choosing another location.",
+            "このフォルダは、iCloud か OneDrive が同期している可能性があります。同じファイルを2つのサービスが同期すると、食い違いや消失が起きることがあります。別の場所を選ぶことをおすすめします。",
+            "iCloud or OneDrive may be syncing this folder. When two services sync the same files, you can get conflicts or lose files. We recommend choosing another location.",
           )}
         </p>
       )}

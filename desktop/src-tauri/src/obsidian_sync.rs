@@ -196,7 +196,7 @@ fn finder_flag(result: &ActionResult) -> Option<bool> {
 pub struct FolderState {
     /// まだ無いか空で、Obsidian の保管庫の中でもない
     pub new: bool,
-    /// iCloud や OneDrive が同期している場所にある
+    /// iCloud や OneDrive が同期している（か、していないと確かめられない）場所にある
     pub cloud: bool,
 }
 
@@ -220,10 +220,10 @@ fn real_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
-/// この PC で、ほかのサービスが同期していると分かっている場所（iCloud Drive や Dropbox の中は、CLI の init が断る）
+/// この PC で、ほかのサービスが同期している（か、していないと確かめられない）場所（iCloud Drive や Dropbox の中は、CLI の init が断る）
 fn synced_roots(home: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if icloud_documents() == Some(true) {
+    if icloud_documents() != Some(false) {
         roots.extend([home.join("Documents"), home.join("Desktop")]);
     }
     #[cfg(windows)]

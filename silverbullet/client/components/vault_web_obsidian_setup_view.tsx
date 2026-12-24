@@ -2,7 +2,7 @@
 // 出し分けと文言は vault_web_obsidian_setup.ts、同期を始める処理は設定の「Obsidian との連携」と共通（vault_web_obsidian_sync_hook.ts）。
 // 閉じても、始めた同期は続く（この部品は画面を閉じても残り、開き直すと途中の様子が出る）。
 import { Button } from "@silverbulletmd/silverbullet/ui";
-import { type ComponentChildren, Fragment } from "preact";
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AlertTriangle, Check, Download, ExternalLink, Folder } from "preact-feather";
 import type { Client } from "../client.ts";
@@ -158,7 +158,7 @@ export function ObsidianSetup({ client }: { client: Client }) {
   } else if (step === "review" && checked) {
     content = (
       <div className="vw-ob-panel">
-        <p className="vw-sync-path">{breakable(checked.folder)}</p>
+        <p className="vw-sync-path">{checked.folder}</p>
         <PreviewTable checked={checked} />
         {review?.used && (
           <div className="vw-ob-panel-gap">
@@ -318,16 +318,6 @@ export function ObsidianSetup({ client }: { client: Client }) {
   );
 }
 
-/** 長い場所を、区切りで折り返せるようにする */
-function breakable(path: string): ComponentChildren {
-  return path.split(/(?<=[/\\])/).map((part, i) => (
-    <Fragment key={i}>
-      {i > 0 && <wbr />}
-      {part}
-    </Fragment>
-  ));
-}
-
 /** 保管庫にするフォルダの場所。省略せず、入りきらなければ折り返す */
 function FolderPath({ client, folder, children }: { client: Client; folder: string; children?: ComponentChildren }) {
   const label = t("保管庫にするフォルダ", "Folder for your vault");
@@ -338,7 +328,7 @@ function FolderPath({ client, folder, children }: { client: Client; folder: stri
           <span className="vw-mcp-label-icon" aria-hidden="true"><Folder size={14} /></span>
           <span>{label}</span>
         </p>
-        <p className="vw-sync-path">{breakable(folder)}</p>
+        <p className="vw-sync-path">{folder}</p>
       </div>
       <div className="vw-ob-path-buttons">
         <CopyButton client={client} label={label} text={folder} />

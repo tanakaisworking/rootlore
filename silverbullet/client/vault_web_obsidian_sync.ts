@@ -165,7 +165,7 @@ export function previewRows(p: SyncPreview): PreviewRow[] {
 /** 画面で確かめた結果と、そのとき選んでいたフォルダ（CLI が返すパスは OS が書き直すことがあるので、画面の値で比べる） */
 export type CheckedPreview = { folder: string; preview: SyncPreview; state: FolderState };
 
-/** フォルダの様子（本体の sync_folder_state）。new は、まだ無いか空で、ほかの保管庫の中でもない。cloud は、iCloud や OneDrive が同期している場所 */
+/** フォルダの様子（本体の sync_folder_state）。new は、まだ無いか空で、ほかの保管庫の中でもない。cloud は、iCloud や OneDrive が同期している（か、macOS で確かめられない）場所 */
 export type FolderState = { new: boolean; cloud: boolean };
 
 /** 「同期を始める」を押せるか。今のフォルダで確かめ終えて、Obsidian Sync を切断したと確かめたときだけ */
