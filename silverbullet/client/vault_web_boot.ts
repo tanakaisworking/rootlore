@@ -1,6 +1,6 @@
 // vault-web: 起動の設定の読み込みをやり直す処理と、起動が進まないことを知らせる処理（boot.ts から使う）。
 // 案内の画面は index.html に直接書いてある（scripts/boot_screen.mjs）。
-import { notAuthenticatedError } from "@silverbulletmd/silverbullet/constants";
+import { notAuthenticatedError, offlineError } from "@silverbulletmd/silverbullet/constants";
 import { reportException } from "./vault_web_error_reports.ts";
 
 /** やり直すまでの待ち時間。この回数だけやり直す */
@@ -24,6 +24,17 @@ export async function loadWithRetry<T>(
     }
   }
   return await load();
+}
+
+/**
+ * 設定を読めなかったことを記録する。offlineError は、通信が無いときにも、サーバーが答えないときにも投げられる。
+ * 送られるのは種類の名前だけ（worker/errors.ts）なので、名前で見分けられるようにする
+ */
+export function reportBootConfigFailed(e: unknown): void {
+  if (e !== offlineError) return reportException(e);
+  const error = new Error("Could not load boot config");
+  error.name = navigator.onLine === false ? "BootConfigOffline" : "BootConfigUnanswered";
+  reportException(error);
 }
 
 /** 起動を続けられないことを、画面の中に出す。画面がもう描かれていれば何も起きない */

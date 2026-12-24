@@ -20,7 +20,7 @@ import type { BootConfig } from "./types/ui.ts";
 import { BoxProxy } from "./lib/box_proxy.ts";
 import { exportKey, importKey } from "@silverbulletmd/silverbullet/lib/crypto";
 import "./debug.ts";
-import { loadWithRetry, reportSlowBoot, showBootFailed } from "./vault_web_boot.ts";
+import { loadWithRetry, reportBootConfigFailed, reportSlowBoot, showBootFailed } from "./vault_web_boot.ts";
 import { waitForControl } from "./vault_web_service_worker.ts";
 import { registerVaultWebHome } from "./vault_web_home.ts";
 import { language, t } from "./vault_web_i18n.ts";
@@ -136,7 +136,7 @@ async function bootApp() {
     // an opaque TypeError further down and bury the real cause — stop here and
     // report what actually failed.
     console.error("Could not load boot config:", e);
-    reportException(e);
+    reportBootConfigFailed(e);
     // vault-web: デスクトップ版では alert が出ない（アプリの許可が無い）ので、画面の中に出す
     showBootFailed();
     return;

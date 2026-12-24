@@ -31,7 +31,7 @@ export function bootScreen(slowMs) {
     clearTimeout(timer);
     box.querySelector(".vw-boot-spinner")?.remove();
     // デスクトップ版の画面は手元のサーバーから読むので、通信が無くても開く。通信のせいにしない
-    const offline = navigator.onLine === false && location.hostname !== "127.0.0.1";
+    const offline = navigator.onLine === false && !["127.0.0.1", "localhost"].includes(location.hostname);
     show(offline
       ? ja ? "読み込めませんでした。インターネットにつないで、再読み込みしてください。" : "Couldn't load Rootlore. Connect to the internet, then reload."
       : ja ? "読み込めませんでした。もう一度お試しください。" : "Couldn't load Rootlore. Please try again.");

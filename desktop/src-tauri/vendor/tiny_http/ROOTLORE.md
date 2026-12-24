@@ -9,6 +9,6 @@ The app's local server uses it. When a browser opens several connections at once
 
 `benches`, `examples`, `tests`, and the development dependencies are left out. Everything else is unchanged.
 
-Run the test from `desktop/src-tauri` with `cargo test -p tiny_http --lib task_pool`. The Windows Desktop workflow runs it too.
+Run the test from `desktop/src-tauri` with `cargo test -p tiny_http --lib`. The Windows Desktop workflow runs it too.
 
 When a release of tiny_http includes the fix, delete this folder, the `[patch.crates-io]` entry in `desktop/src-tauri/Cargo.toml`, and that workflow step.

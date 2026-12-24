@@ -59,11 +59,21 @@ async function open(page: Page, server: Server) {
   return seen;
 }
 
+/** 画面が送ったエラーの報告 */
+function watchReports(page: Page): string[] {
+  const reports: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/errors")) reports.push(request.postData() ?? "");
+  });
+  return reports;
+}
+
 const boot = (page: Page) => page.locator(".vw-boot:not(.vw-boot-inline)");
 const reload = (page: Page) => boot(page).getByRole("button", { name: "Reload" });
 
 test("a config that keeps failing ends in a message, and Reload opens the app", async ({ page }) => {
   let working = false;
+  const reports = watchReports(page);
   const seen = await open(page, { config: () => working ? "ok" : "error" });
   await expect(reload(page)).toBeVisible({ timeout: 15_000 });
   await expect(boot(page)).toContainText("Couldn't load Rootlore. Please try again.");
@@ -71,6 +81,7 @@ test("a config that keeps failing ends in a message, and Reload opens the app", 
   // やり直しは決まった回数で終わり、ページを自動では読み込み直さない
   await page.waitForTimeout(5000);
   expect(seen).toEqual({ config: 3, documents: 1, dialogs: 0 });
+  expect(reports.filter((body) => body.includes("BootConfigUnanswered"))).toHaveLength(1);
   working = true;
   await reload(page).click();
   await expect(page.locator("#sb-main .cm-editor")).toBeVisible({ timeout: 15_000 });
@@ -101,10 +112,7 @@ test("the message names the connection when there is none", async ({ page, conte
 
 test("a slow start offers Reload after 30 seconds and still opens when the answer comes", async ({ page }) => {
   await page.clock.install();
-  const reports: string[] = [];
-  page.on("request", (request) => {
-    if (request.url().endsWith("/api/errors")) reports.push(request.postData() ?? "");
-  });
+  const reports = watchReports(page);
   let answer = () => {};
   // client.js は defer と同じ扱いなので、届くまで goto の load が終わらない
   const opening = open(page, { config: () => "ok", client: new Promise((resolve) => (answer = resolve)) });
