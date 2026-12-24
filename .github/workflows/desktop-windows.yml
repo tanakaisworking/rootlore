@@ -8,6 +8,7 @@ on:
       - 'cli/**'
       - 'silverbullet/**'
       - 'scripts/build.mjs'
+      - 'scripts/boot_screen.mjs'
       - 'scripts/desktop-release-manifest.mjs'
       - 'scripts/publish-desktop-release.sh'
       - 'scripts/*windows*.ps1'
@@ -74,6 +75,10 @@ jobs:
 
       - name: Test the desktop Rust code
         run: cargo test --release --locked --manifest-path desktop/src-tauri/Cargo.toml --target $env:RUST_TARGET
+
+      # The bundled copy with the fix for Issue 120 (desktop/src-tauri/vendor/tiny_http/ROOTLORE.md)
+      - name: Test the local server's connection handling
+        run: cargo test --release --locked --manifest-path desktop/src-tauri/Cargo.toml --target $env:RUST_TARGET -p tiny_http --lib
 
       - name: Install the Tauri CLI
         run: npm ci --prefix desktop

@@ -40,6 +40,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# 同時に開いた接続の1つが読まれないまま残る不具合を直した写し（vendor/tiny_http/ROOTLORE.md）
+[patch.crates-io]
+tiny_http = { path = "vendor/tiny_http" }
+
 # panic は止めずに受け止める（src/guard.rs）。"abort" にすると受け止められずアプリごと落ちるので変えない
 [profile.release]
 panic = "unwind"
