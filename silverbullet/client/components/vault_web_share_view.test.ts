@@ -26,10 +26,10 @@ test("紹介のページは、6つのサービスへのリンクを出す", () =
   expect(html).toContain('rel="noopener noreferrer"');
 });
 
-test("紹介のページは、投稿文と写すボタンを出す", () => {
+test("紹介のページは、投稿文とコピーのボタンを出す", () => {
   const html = render(h(ShareView, { client }));
   expect(html).toContain("Rootlore");
   expect(html).toContain("https://rootlore.app");
-  expect(html).toContain("投稿文を写す");
+  expect(html).toContain("投稿文をコピー");
   expect(html).toContain("<textarea");
 });

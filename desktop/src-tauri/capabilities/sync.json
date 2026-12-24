@@ -6,5 +6,5 @@
   "remote": {
     "urls": ["http://127.0.0.1:37420/*"]
   },
-  "permissions": ["allow-sync-overview", "allow-sync-pick-folder", "allow-sync-action", "allow-sync-progress", "allow-sync-open-in-obsidian", "allow-sync-reveal-folder"]
+  "permissions": ["allow-sync-overview", "allow-sync-pick-folder", "allow-sync-action", "allow-sync-progress", "allow-sync-folder-state", "allow-sync-cancel-login", "allow-sync-open-in-obsidian", "allow-sync-reveal-folder"]
 }

@@ -61,6 +61,7 @@ test("CLI の失敗を見分ける", () => {
   expect(failureKind(r("クラウド同期フォルダ（iCloud Drive…）は…同期先にできません"))).toBe("folder");
   expect(failureKind(r("", true))).toBe("timeout");
   expect(failureKind("busy")).toBe("busy");
+  expect(failureKind(r("canceled"))).toBe("canceled");
   expect(failureKind(r("Rootlore に届きませんでした"))).toBe("other");
   expect(failureText("login")).toBeTruthy();
 });
@@ -78,6 +79,7 @@ test(".obsidian/ の同期は、公開リポジトリではオンにできない
 
 test("Obsidian で開けなかったときの案内", () => {
   expect(openResultText("opened")).toBeNull();
+  expect(openResultText("choose")).toContain("保管庫としてフォルダを開く");
   expect(openResultText("not-installed")).toContain("obsidian.md");
   for (const r of ["failed", "missing", "not-set-up"] as const) expect(openResultText(r)).toBeTruthy();
 });
@@ -119,7 +121,7 @@ test("初回の確認（--dry-run --json）を読む", () => {
 });
 
 test("比べ終えて Obsidian Sync を切断したときだけ始められる", () => {
-  const checked = { folder: "/Users/me/Vault", preview: parsePreview(previewLine)! };
+  const checked = { folder: "/Users/me/Vault", preview: parsePreview(previewLine)!, state: { new: false, cloud: false } };
   expect(canStart(null, "/Users/me/Vault", true)).toBe(false);
   expect(canStart(checked, "/Users/me/Vault", false)).toBe(false);
   expect(canStart(checked, "/Users/me/Vault", true)).toBe(true);

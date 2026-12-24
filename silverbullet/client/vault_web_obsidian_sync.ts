@@ -34,6 +34,8 @@ export type SyncOverview = {
   daemon: "running" | "paused" | "stopped";
   status: SyncStatus | null;
   defaultFolder: string;
+  /** 同期フォルダが、Obsidian に保管庫として登録されているか。確かめられないときは null */
+  inObsidian?: boolean | null;
 };
 
 export type SyncAction =
@@ -161,14 +163,18 @@ export function previewRows(p: SyncPreview): PreviewRow[] {
 }
 
 /** 画面で確かめた結果と、そのとき選んでいたフォルダ（CLI が返すパスは OS が書き直すことがあるので、画面の値で比べる） */
-export type CheckedPreview = { folder: string; preview: SyncPreview };
+export type CheckedPreview = { folder: string; preview: SyncPreview; state: FolderState };
+
+/** フォルダの様子（本体の sync_folder_state）。new は、まだ無いか空で、ほかの保管庫の中でもない。cloud は、iCloud や OneDrive が同期している（か、macOS で確かめられない）場所 */
+export type FolderState = { new: boolean; cloud: boolean };
 
 /** 「同期を始める」を押せるか。今のフォルダで確かめ終えて、Obsidian Sync を切断したと確かめたときだけ */
 export function canStart(checked: CheckedPreview | null, folder: string, obsidianSyncOff: boolean): boolean {
   return checked !== null && checked.folder === folder && obsidianSyncOff;
 }
 
-export type OpenResult = "opened" | "not-installed" | "failed" | "missing" | "not-set-up";
+/** choose は、保管庫としての登録がまだなので、保管庫を選ぶ画面を開いた */
+export type OpenResult = "opened" | "choose" | "not-installed" | "failed" | "missing" | "not-set-up";
 
 /** 画面の大きな分かれ目 */
 export type SyncScreen = "loading" | "error" | "unsupported" | "no-cli" | "setup" | "ready";
@@ -241,12 +247,13 @@ export function stopReasonText(reason: string | null | undefined): string | null
 }
 
 /** CLI の出力から、失敗の種類を見分ける（CLI の文言は cli/src/main.rs と cli/src/sync/mod.rs・config.rs） */
-export type FailureKind = "login" | "public" | "already" | "folder" | "empty" | "timeout" | "busy" | "other";
+export type FailureKind = "canceled" | "login" | "public" | "already" | "folder" | "empty" | "timeout" | "busy" | "other";
 
 export function failureKind(result: SyncActionResult | "busy"): FailureKind {
   if (result === "busy") return "busy";
   if (result.timedOut) return "timeout";
   const out = result.output;
+  if (out === "canceled") return "canceled";
   if (out.includes("rootlore login")) return "login";
   if (out.includes("--allow-public")) return "public";
   if (out.includes("もう同期しています")) return "already";
@@ -257,6 +264,8 @@ export function failureKind(result: SyncActionResult | "busy"): FailureKind {
 
 export function failureText(kind: FailureKind): string {
   switch (kind) {
+    case "canceled":
+      return t("ログインをやめました。まだ同期は始まっていません。", "Sign-in canceled. Sync hasn't started.");
     case "login":
       return t(
         "同期にはログインが必要です。「ログイン」を押して、ブラウザでログインしてください。",
@@ -311,6 +320,11 @@ export function openResultText(result: OpenResult): string | null {
   switch (result) {
     case "opened":
       return null;
+    case "choose":
+      return t(
+        "Obsidian の「保管庫としてフォルダを開く」の「開く」を押し、同期フォルダを選んでください。登録すると、次からそのまま開けます。",
+        "In Obsidian, click Open next to \"Open folder as vault\" and choose the sync folder. After that, it opens directly.",
+      );
     case "not-installed":
       return t(
         "Obsidian が見つかりません。obsidian.md からインストールしてから、もう一度お試しください。",
@@ -322,7 +336,7 @@ export function openResultText(result: OpenResult): string | null {
       return t("まだ同期していません。同期を始めてから開いてください。", "Sync isn't set up yet. Start syncing, then try again.");
     case "failed":
       return t(
-        "Obsidian で開けませんでした。Obsidian で「フォルダを保管庫として開く」から同期フォルダを一度開いてください。",
+        "Obsidian で開けませんでした。Obsidian の「保管庫としてフォルダを開く」から同期フォルダを一度開いてください。",
         "Couldn't open Obsidian. In Obsidian, use Open folder as vault to open the sync folder once.",
       );
   }
@@ -349,12 +363,16 @@ function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise
 export const syncNative = {
   overview: () => invoke<SyncOverview>("sync_overview"),
   pickFolder: () => invoke<string | null>("sync_pick_folder", { title: t("同期するフォルダを選ぶ", "Choose a folder to sync") }),
+  /** フォルダが新しい（無いか空）か、使っているものか */
+  folderState: (folder: string) => invoke<FolderState>("sync_folder_state", { folder }),
   /** 本体が "busy" を返したら、ほかの操作の途中 */
   action: (action: SyncAction, folder?: string) =>
     invoke<SyncActionResult>("sync_action", { action, folder: folder ?? null }).catch((e: unknown): "busy" => {
       if (String(e) === "busy") return "busy";
       throw e;
     }),
+  /** ブラウザでのログインの待ちをやめる（動いている login が "canceled" で終わる） */
+  cancelLogin: () => invoke<void>("sync_cancel_login"),
   /** init の途中の進み具合。CLI がまだ数えていない間と、init の外では null */
   progress: () => invoke<SyncProgress | null>("sync_progress"),
   openInObsidian: (note?: string) => invoke<OpenResult>("sync_open_in_obsidian", { note: note ?? null }),

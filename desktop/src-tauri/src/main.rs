@@ -638,6 +638,8 @@ fn main() {
             obsidian_sync::sync_pick_folder,
             obsidian_sync::sync_action,
             obsidian_sync::sync_progress,
+            obsidian_sync::sync_folder_state,
+            obsidian_sync::sync_cancel_login,
             obsidian_sync::sync_open_in_obsidian,
             obsidian_sync::sync_reveal_folder
         ])
@@ -691,6 +693,9 @@ fn main() {
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(start.parse().unwrap()))
                 .title("Rootlore")
                 .inner_size(1200.0, 800.0)
+                // 小さい画面では、タスクバーや Dock を除いた範囲に収めて中央に出す（下端のボタンが隠れないように）
+                .prevent_overflow()
+                .center()
                 .initialization_script(&reset_script)
                 .initialization_script(PROBE)
                 .initialization_script(include_str!("mcp.js"))

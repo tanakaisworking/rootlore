@@ -9,6 +9,7 @@ use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,8 @@ use tauri_plugin_opener::OpenerExt;
 const LAUNCH_LABEL: &str = "app.rootlore.sync";
 /// 同期フォルダの目印（cli/src/sync/config.rs の MARKER）
 const MARKER: &str = ".rootlore-sync";
+/// ログインの待ちをやめたときの出力（画面の failureKind が見分ける）
+const CANCELED: &str = "canceled";
 /// 画面に返す CLI の出力の長さの上限（文字数。後ろを残す）
 const OUTPUT_LIMIT: usize = 4000;
 
@@ -87,8 +90,10 @@ pub struct Overview {
     /// running / paused / stopped（cli/src/sync/status.rs の daemon_of と同じ判定）
     pub daemon: &'static str,
     pub status: Option<Status>,
-    /// 同期フォルダの既定の候補（~/Documents/Rootlore/<リポジトリ名>）
+    /// 同期フォルダの既定の候補（default_folder）
     pub default_folder: String,
+    /// 同期フォルダが Obsidian に保管庫として登録されているか。確かめられないときは None
+    pub in_obsidian: Option<bool>,
 }
 
 /// 読む場所。config は config_dir/rootlore、data は data_dir/rootlore/sync（CLI の dirs と同じ）
@@ -97,6 +102,10 @@ pub struct Places {
     pub data: PathBuf,
     pub launch_agents: PathBuf,
     pub home: PathBuf,
+    /// Obsidian が保管庫の一覧を書くファイル（読むだけ）
+    pub obsidian: PathBuf,
+    /// 「書類」が、ほかのサービスに同期されていないと確かめられたか
+    pub documents_local: bool,
 }
 
 impl Places {
@@ -107,6 +116,8 @@ impl Places {
             config: path.config_dir().ok()?.join("rootlore"),
             data: path.data_dir().ok()?.join("rootlore").join("sync"),
             launch_agents: home.join("Library/LaunchAgents"),
+            obsidian: path.config_dir().ok()?.join("obsidian").join("obsidian.json"),
+            documents_local: documents_local(&home, path.document_dir().ok().as_deref()),
             home,
         })
     }
@@ -114,9 +125,22 @@ impl Places {
 
 fn load_config(places: &Places) -> Option<SyncConfig> {
     let text = std::fs::read_to_string(places.config.join("sync.json")).ok()?;
-    let config: SyncConfig = serde_json::from_str(&text).ok()?;
+    let mut config: SyncConfig = serde_json::from_str(&text).ok()?;
+    if let Some(path) = plain_path(&config.path.to_string_lossy()) {
+        config.path = path.into();
+    }
     // id は状態の置き場所の名前になる。英数字だけ受け付ける（ほかの場所を読まない）
     (!config.id.is_empty() && config.id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(config)
+}
+
+/// Windows の CLI は、同期フォルダを \\?\C:\… の形（canonicalize の結果）で覚える。この形のままだと、Obsidian は登録済みの保管庫と
+/// 見分けられず「Vault not found.」を出し、フォルダを選ぶ画面にも貼り付けられない。ふだんの形（C:\…、\\server\…）に直す
+fn plain_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    match rest.strip_prefix(r"UNC\") {
+        Some(share) => Some(format!(r"\\{share}")),
+        None => (rest.as_bytes().get(1) == Some(&b':')).then(|| rest.to_string()),
+    }
 }
 
 /// 常駐が動いているか。CLI の常駐は daemon.lock を持ち続ける（強制終了しても OS が外す）。
@@ -139,13 +163,105 @@ fn marker_id(folder: &Path) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(&text).ok()?.get("id")?.as_str().map(str::to_string)
 }
 
-/// 既定の候補。リポジトリ名がフォルダ名に使えなければ、Rootlore のフォルダだけにする
-pub fn default_folder(home: &Path, repo: Option<&str>) -> PathBuf {
-    let base = home.join("Documents").join("Rootlore");
+/// 既定の候補。ふだんは ~/Documents/Rootlore/<リポジトリ名>。「書類」が iCloud や OneDrive に同期されている（か、確かめられない）ときは、
+/// 二重の同期にならないよう ~/Rootlore/<リポジトリ名>。リポジトリ名がフォルダ名に使えなければ、Rootlore のフォルダだけにする
+pub fn default_folder(home: &Path, documents_local: bool, repo: Option<&str>) -> PathBuf {
+    let base = if documents_local { home.join("Documents") } else { home.to_path_buf() }.join("Rootlore");
     match repo {
         Some(name) if !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0']) => base.join(name),
         _ => base,
     }
+}
+
+/// 「書類」が、この PC だけのフォルダだと確かめられたか。
+/// - Windows: OneDrive の「フォルダーのバックアップ」は、ドキュメントの場所を OneDrive の中に移す。いつもの場所（<ホーム>\Documents）のままなら手元だけ
+/// - macOS: iCloud の「デスクトップと書類フォルダ」は場所を変えない。Finder の設定で、はっきりオフのときだけ手元だけとみなす
+///   （~/Documents の属性を読む方法は、アプリに「書類」へのアクセスの確認が出るので使わない）
+fn documents_local(home: &Path, documents: Option<&Path>) -> bool {
+    documents == Some(home.join("Documents").as_path()) && icloud_documents() == Some(false)
+}
+
+/// iCloud の「デスクトップと書類フォルダ」がオンか。確かめられなければ None。起動中は変えない（既定の候補が途中で動かないように）
+fn icloud_documents() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        static ON: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            let args = ["read", "com.apple.finder", "FXICloudDriveDocuments"].map(String::from);
+            finder_flag(&run_cli(Path::new("/usr/bin/defaults"), &args, Duration::from_secs(3)))
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    Some(false)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn finder_flag(result: &ActionResult) -> Option<bool> {
+    match (result.ok, result.output.trim()) {
+        (true, "0") => Some(false),
+        (true, "1") => Some(true),
+        _ => None,
+    }
+}
+
+/// 選んだフォルダの様子（始める前の確認を出すかを、画面が決めるのに使う）
+#[derive(Serialize, Debug, PartialEq)]
+pub struct FolderState {
+    /// まだ無いか空で、Obsidian の保管庫の中でもない
+    pub new: bool,
+    /// iCloud や OneDrive が同期している（か、していないと確かめられない）場所にある
+    pub cloud: bool,
+}
+
+pub fn folder_state(folder: &Path, synced_roots: &[PathBuf]) -> FolderState {
+    // フォルダを開いただけで OS が作るファイルは、中身とみなさない
+    let empty = match std::fs::read_dir(folder) {
+        Ok(entries) => entries.into_iter().all(|e| e.is_ok_and(|e| matches!(e.file_name().to_str(), Some(".DS_Store" | "desktop.ini")))),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    // 親の保管庫が Obsidian Sync などで同期されていると、その中の空のフォルダも同期される
+    let in_vault = folder.ancestors().any(|dir| dir.join(".obsidian").is_dir());
+    let real = real_path(folder);
+    FolderState { new: empty && !in_vault, cloud: synced_roots.iter().any(|root| real.starts_with(real_path(root))) }
+}
+
+/// リンクをたどった先。まだ無いフォルダは、ある親までたどる
+fn real_path(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|dir| Some(std::fs::canonicalize(dir).ok()?.join(path.strip_prefix(dir).ok()?)))
+        .map(|p| p.components().collect())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// この PC で、ほかのサービスが同期している（か、していないと確かめられない）場所（iCloud Drive や Dropbox の中は、CLI の init が断る）
+fn synced_roots(home: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if icloud_documents() != Some(false) {
+        roots.extend([home.join("Documents"), home.join("Desktop")]);
+    }
+    #[cfg(windows)]
+    roots.extend(["OneDrive", "OneDriveConsumer", "OneDriveCommercial"].iter().filter_map(std::env::var_os).filter(|v| !v.is_empty()).map(PathBuf::from));
+    roots
+}
+
+/// Obsidian の保管庫の一覧に、このフォルダがあるか。一覧がまだ無ければ登録なし。読めない・形が違うときは None。
+/// ほかの保管庫の名前や場所は、返さず、ログにも残さない
+pub fn in_obsidian(list: &Path, folder: &Path) -> Option<bool> {
+    let text = match std::fs::read_to_string(list) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    // 一度も保管庫を開いていないと、vaults の欄が無い
+    let Some(vaults) = value.as_object()?.get("vaults") else { return Some(false) };
+    let folder = real_path(folder);
+    let paths: Vec<Option<&str>> = vaults.as_object()?.values().map(|vault| vault.get("path")?.as_str()).collect();
+    if paths.iter().flatten().any(|path| real_path(Path::new(path)) == folder) {
+        return Some(true);
+    }
+    // 読めない項目があれば、それがこのフォルダかもしれない
+    paths.iter().all(Option::is_some).then_some(false)
 }
 
 /// ログインしたら常駐が動くよう登録してあるか（macOS は LaunchAgent の plist、Windows は HKCU の Run の値）
@@ -177,7 +293,7 @@ fn registry_value_exists(root: windows_sys::Win32::System::Registry::HKEY, key: 
 
 pub fn overview(places: &Places, supported: bool, cli: bool, autostart: bool, app_repo: Option<&str>) -> Overview {
     let config = load_config(places);
-    let default = default_folder(&places.home, config.as_ref().map(|c| c.repo.as_str()).or(app_repo));
+    let default = default_folder(&places.home, places.documents_local, config.as_ref().map(|c| c.repo.as_str()).or(app_repo));
     let Some(config) = config else {
         return Overview {
             supported,
@@ -192,6 +308,7 @@ pub fn overview(places: &Places, supported: bool, cli: bool, autostart: bool, ap
             daemon: "stopped",
             status: None,
             default_folder: default.to_string_lossy().into_owned(),
+            in_obsidian: None,
         };
     };
     let root = places.data.join(&config.id);
@@ -209,6 +326,7 @@ pub fn overview(places: &Places, supported: bool, cli: bool, autostart: bool, ap
         daemon: daemon_of(&root),
         status,
         default_folder: default.to_string_lossy().into_owned(),
+        in_obsidian: in_obsidian(&places.obsidian, &config.path),
     }
 }
 
@@ -247,8 +365,27 @@ fn timeout_for(action: &str) -> Duration {
 }
 
 /// init に渡せるフォルダは、選んだフォルダか既定の候補だけ（画面から好きなパスを渡させない）
-pub fn allowed_folder(requested: &Path, picked: Option<&Path>, default: &Path) -> bool {
-    requested.is_absolute() && (Some(requested) == picked || requested == default)
+pub fn allowed_folder(requested: &Path, picked: Option<&Path>, defaults: &[PathBuf]) -> bool {
+    requested.is_absolute() && (Some(requested) == picked || defaults.iter().any(|d| d == requested))
+}
+
+/// 画面が送ってきたフォルダが、選んだものか既定の候補か
+fn check_allowed(app: &tauri::AppHandle, places: &Places, requested: &Path) -> Result<(), String> {
+    let ui = app.state::<SyncUi>();
+    let picked = crate::guard::lock(&ui.picked).clone();
+    let compared = crate::guard::lock(&ui.compared_repo).clone();
+    let defaults: Vec<PathBuf> = [compared, connected_repo(app)]
+        .into_iter()
+        .map(|repo| default_folder(&places.home, places.documents_local, repo.as_deref()))
+        .collect();
+    if allowed_folder(requested, picked.as_deref(), &defaults) { Ok(()) } else { Err("folder".into()) }
+}
+
+/// 比べた結果（rootlore sync init --dry-run --json）から、同期のログインで選んでいるリポジトリの名前
+pub fn compared_repo(output: &str) -> Option<String> {
+    let line = output.lines().find(|l| l.trim_start().starts_with('{'))?;
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    Some(value.get("repo")?.as_str()?.split_once('/')?.1.to_string())
 }
 
 #[derive(Serialize, Debug)]
@@ -291,11 +428,12 @@ type OnProgress = Box<dyn FnMut(Progress) + Send>;
 
 /// CLI を動かして待つ。止まったら timeout で終わらせる。出力は別スレッドで読む（溜まって止まらないように）
 pub fn run_cli(cli: &Path, args: &[String], timeout: Duration) -> ActionResult {
-    run_cli_with(cli, args, timeout, None)
+    run_cli_with(cli, args, timeout, None, &AtomicBool::new(false))
 }
 
-/// run_cli と同じ。on_progress があれば、標準出力を1行ずつ読み、進み具合の行を渡す（その行は出力に残さない）
-pub fn run_cli_with(cli: &Path, args: &[String], timeout: Duration, on_progress: Option<OnProgress>) -> ActionResult {
+/// run_cli と同じ。on_progress があれば、標準出力を1行ずつ読み、進み具合の行を渡す（その行は出力に残さない）。
+/// cancel が true になったら終わらせる（出力は CANCELED）
+pub fn run_cli_with(cli: &Path, args: &[String], timeout: Duration, on_progress: Option<OnProgress>, cancel: &AtomicBool) -> ActionResult {
     let mut command = Command::new(cli);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Windows: アプリは窓のプログラムなので、そのままコンソールのプログラムを動かすと黒い窓が開く
@@ -343,10 +481,13 @@ pub fn run_cli_with(cli: &Path, args: &[String], timeout: Duration, on_progress:
     let (code, timed_out) = loop {
         match child.try_wait() {
             Ok(Some(status)) => break (status.code(), false),
-            Ok(None) if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) if started.elapsed() < timeout && !cancel.load(Ordering::Relaxed) => std::thread::sleep(Duration::from_millis(100)),
             Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if cancel.load(Ordering::Relaxed) {
+                    return ActionResult { ok: false, code: None, output: CANCELED.into(), timed_out: false };
+                }
                 break (None, true);
             }
         }
@@ -409,6 +550,21 @@ pub fn obsidian_url(path: &Path) -> String {
     format!("obsidian://open?path={encoded}")
 }
 
+/// Obsidian の、保管庫を選ぶ画面（「保管庫としてフォルダを開く」がある）を開く URL
+const CHOOSE_VAULT: &str = "obsidian://choose-vault";
+
+/// Windows の Obsidian は、最初の起動で obsidian:// を登録する。入れただけでまだ開いていないときの実行ファイル
+/// （そのまま起動すると、保管庫を選ぶ画面が出る）
+fn obsidian_never_opened() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let exe = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Programs\Obsidian\Obsidian.exe");
+        exe.is_file().then_some(exe)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 /// Obsidian が入っているか（いつもの場所と、Spotlight で bundle id を探す）
 fn obsidian_installed(home: &Path) -> bool {
     // Windows: Obsidian は obsidian:// を開くプログラムとして登録される（HKCU か HKLM の Software\Classes\obsidian）
@@ -440,6 +596,10 @@ pub struct SyncUi {
     picked: Mutex<Option<PathBuf>>,
     /// init の途中の進み具合（CLI がまだ数えていない間と、init の外では None）
     progress: Mutex<Option<Progress>>,
+    /// 最後に比べたときの、同期のログインで選んでいるリポジトリの名前。アプリの接続先と違うことがあり、既定のフォルダ名はこちらに合わせる
+    compared_repo: Mutex<Option<String>>,
+    /// ブラウザでのログインの待ちをやめる合図
+    cancel_login: AtomicBool,
 }
 
 fn connected_repo(app: &tauri::AppHandle) -> Option<String> {
@@ -459,7 +619,8 @@ pub async fn sync_overview(app: tauri::AppHandle) -> Result<Overview, String> {
             let places = Places::of(&app).ok_or("places")?;
             let cli = cli_path(&places.home).is_some();
             let autostart = autostart_registered(&places);
-            Ok(overview(&places, cfg!(any(target_os = "macos", windows)), cli, autostart, connected_repo(&app).as_deref()))
+            let compared = crate::guard::lock(&app.state::<SyncUi>().compared_repo).clone();
+            Ok(overview(&places, cfg!(any(target_os = "macos", windows)), cli, autostart, compared.or_else(|| connected_repo(&app)).as_deref()))
         })
         .unwrap_or_else(|| Err("panic".into()))
     })
@@ -496,12 +657,7 @@ pub async fn sync_action(app: tauri::AppHandle, action: String, folder: Option<S
             let cli = cli_path(&places.home).ok_or("cli")?;
             let folder = folder.map(PathBuf::from);
             if let Some(requested) = &folder {
-                let ui = app.state::<SyncUi>();
-                let picked = crate::guard::lock(&ui.picked).clone();
-                let default = default_folder(&places.home, connected_repo(&app).as_deref());
-                if !allowed_folder(requested, picked.as_deref(), &default) {
-                    return Err("folder".to_string());
-                }
+                check_allowed(&app, &places, requested)?;
             }
             let args = cli_args(&action, folder.as_deref())?;
             let ui = app.state::<SyncUi>();
@@ -513,16 +669,45 @@ pub async fn sync_action(app: tauri::AppHandle, action: String, folder: Option<S
                 *busy = true;
             }
             *crate::guard::lock(&ui.progress) = None;
+            ui.cancel_login.store(false, Ordering::Relaxed);
+            // やめられるのはログインの待ちだけ（取り込みの途中では止めない）
+            let never = AtomicBool::new(false);
+            let cancel = if action == "login" { &ui.cancel_login } else { &never };
             let on_progress: Option<OnProgress> = (action == "init").then(|| {
                 let app = app.clone();
                 Box::new(move |p: Progress| *crate::guard::lock(&app.state::<SyncUi>().progress) = Some(p)) as OnProgress
             });
-            let result = crate::guard::run("sync-cli", || run_cli_with(&cli, &args, timeout_for(&action), on_progress));
+            let result = crate::guard::run("sync-cli", || run_cli_with(&cli, &args, timeout_for(&action), on_progress, cancel));
             *crate::guard::lock(&ui.progress) = None;
             *crate::guard::lock(&ui.busy) = false;
             let result = result.ok_or("panic")?;
+            if action == "preview" && result.ok {
+                *crate::guard::lock(&ui.compared_repo) = compared_repo(&result.output);
+            }
             log_stage(if result.ok { "sync-action" } else { "sync-action-failed" }, &action, result.code);
             Ok(result)
+        })
+        .unwrap_or_else(|| Err("panic".into()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// ブラウザでのログインの待ちをやめる
+#[tauri::command]
+pub fn sync_cancel_login(ui: tauri::State<'_, SyncUi>) {
+    ui.cancel_login.store(true, Ordering::Relaxed);
+}
+
+/// 選んだフォルダが新しいか、ほかのサービスが同期している場所か
+#[tauri::command]
+pub async fn sync_folder_state(app: tauri::AppHandle, folder: String) -> Result<FolderState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::guard::run("sync-folder-state", || {
+            let places = Places::of(&app).ok_or("places")?;
+            let folder = PathBuf::from(folder);
+            check_allowed(&app, &places, &folder)?;
+            Ok(folder_state(&folder, &synced_roots(&places.home)))
         })
         .unwrap_or_else(|| Err("panic".into()))
     })
@@ -537,7 +722,9 @@ pub fn sync_progress(ui: tauri::State<'_, SyncUi>) -> Option<Progress> {
 }
 
 /// 同期フォルダ（note があればそのノート）を Obsidian で開く。
-/// 返す値: opened / not-installed / failed / missing（ノートがない） / not-set-up（同期していない）
+/// 保管庫として登録していないフォルダは obsidian://open で開けない（「Vault not found.」が出る）ので、登録を確かめられないときは
+/// 保管庫を選ぶ画面を開く。
+/// 返す値: opened / choose（保管庫を選ぶ画面を開いた） / not-installed / failed / missing（ノートがない） / not-set-up（同期していない）
 #[tauri::command]
 pub async fn sync_open_in_obsidian(app: tauri::AppHandle, note: Option<String>) -> Result<&'static str, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -548,12 +735,18 @@ pub async fn sync_open_in_obsidian(app: tauri::AppHandle, note: Option<String>) 
             if !path.exists() {
                 return Ok("missing");
             }
-            if !obsidian_installed(&places.home) {
+            let registered = in_obsidian(&places.obsidian, &config.path) == Some(true);
+            let opened = if obsidian_installed(&places.home) {
+                let url = if registered { obsidian_url(&path) } else { CHOOSE_VAULT.to_string() };
+                app.opener().open_url(url, None::<&str>)
+            } else if let Some(exe) = obsidian_never_opened() {
+                app.opener().open_path(exe.to_string_lossy(), None::<&str>)
+            } else {
                 log_stage("obsidian-not-installed", "open", None);
                 return Ok("not-installed");
-            }
-            match app.opener().open_url(obsidian_url(&path), None::<&str>) {
-                Ok(()) => Ok("opened"),
+            };
+            match opened {
+                Ok(()) => Ok(if registered { "opened" } else { "choose" }),
                 Err(e) => {
                     crate::log(&serde_json::json!({ "stage": "obsidian-open-failed", "error": e.to_string() }).to_string());
                     Ok("failed")
@@ -603,7 +796,7 @@ mod tests {
     }
 
     fn places(root: &Path) -> Places {
-        Places { config: root.join("config"), data: root.join("data"), launch_agents: root.join("agents"), home: root.join("home") }
+        Places { config: root.join("config"), data: root.join("data"), launch_agents: root.join("agents"), home: root.join("home"), obsidian: root.join("obsidian.json"), documents_local: true }
     }
 
     fn set_up(root: &Path) -> (Places, PathBuf, PathBuf) {
@@ -629,8 +822,105 @@ mod tests {
         assert!(!o.configured);
         assert_eq!(o.daemon, "stopped");
         assert_eq!(o.default_folder, root.join("home").join("Documents").join("Rootlore").join("vault").to_string_lossy());
-        assert_eq!(default_folder(Path::new("/h"), Some("..")), Path::new("/h/Documents/Rootlore"));
-        assert_eq!(default_folder(Path::new("/h"), Some("a/b")), Path::new("/h/Documents/Rootlore"));
+        assert_eq!(default_folder(Path::new("/h"), true, Some("..")), Path::new("/h/Documents/Rootlore"));
+        assert_eq!(default_folder(Path::new("/h"), true, Some("a/b")), Path::new("/h/Documents/Rootlore"));
+    }
+
+    #[test]
+    fn windows_long_path_prefixes_are_removed() {
+        assert_eq!(plain_path(r"\\?\C:\Users\me\Vault").as_deref(), Some(r"C:\Users\me\Vault"));
+        assert_eq!(plain_path(r"\\?\UNC\server\share\Vault").as_deref(), Some(r"\\server\share\Vault"));
+        assert_eq!(plain_path(r"\\?\Volume{1}\x"), None);
+        assert_eq!(plain_path(r"C:\Users\me"), None);
+        assert_eq!(plain_path("/Users/me/Vault"), None);
+    }
+
+    #[test]
+    fn a_synced_or_unknown_documents_folder_moves_the_default_to_home() {
+        assert_eq!(default_folder(Path::new("/h"), false, Some("vault")), Path::new("/h/Rootlore/vault"));
+        // 場所が移されている（OneDrive など）か、分からない
+        assert!(!documents_local(Path::new("/h"), Some(Path::new("/h/OneDrive/Documents"))));
+        assert!(!documents_local(Path::new("/h"), None));
+        let read = |ok, output: &str| finder_flag(&ActionResult { ok, code: None, output: output.into(), timed_out: false });
+        assert_eq!((read(true, "0"), read(true, "1")), (Some(false), Some(true)));
+        assert_eq!((read(false, "does not exist"), read(true, "yes")), (None, None));
+    }
+
+    #[test]
+    fn only_an_empty_folder_outside_a_vault_is_new() {
+        let root = temp("folder-state");
+        let state = |p: &Path| folder_state(p, &[]).new;
+        assert!(state(&root.join("missing/deeper")));
+        let folder = root.join("f");
+        fs::create_dir_all(&folder).unwrap();
+        assert!(state(&folder));
+        fs::write(folder.join(".DS_Store"), "").unwrap();
+        assert!(state(&folder));
+        // 隠しファイルも中身とみなす
+        fs::write(folder.join(".hidden"), "").unwrap();
+        assert!(!state(&folder));
+        // ファイルを指していて読めないときは、新しいとみなさない
+        assert!(!state(&folder.join(".hidden")));
+        fs::create_dir_all(root.join("vault/.obsidian")).unwrap();
+        fs::create_dir_all(root.join("vault/empty")).unwrap();
+        assert!(!state(&root.join("vault/empty")));
+        assert!(!state(&root.join("vault/missing")));
+    }
+
+    #[test]
+    fn folders_inside_a_synced_place_are_reported() {
+        let root = temp("cloud");
+        fs::create_dir_all(root.join("Documents")).unwrap();
+        let roots = [root.join("Documents")];
+        assert!(folder_state(&root.join("Documents/Rootlore/a"), &roots).cloud);
+        assert!(!folder_state(&root.join("Documents2/a"), &roots).cloud);
+        assert!(!folder_state(&root.join("a"), &roots).cloud);
+    }
+
+    #[test]
+    fn knows_whether_obsidian_lists_the_folder() {
+        let root = temp("obsidian-list");
+        let (list, folder) = (root.join("obsidian.json"), root.join("vault"));
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(in_obsidian(&list, &folder), Some(false));
+        let write = |v: serde_json::Value| fs::write(&list, v.to_string()).unwrap();
+        write(serde_json::json!({ "updateDisabled": true }));
+        assert_eq!(in_obsidian(&list, &folder), Some(false));
+        write(serde_json::json!({ "vaults": { "a": { "path": root, "ts": 1, "open": true } } }));
+        // 親が保管庫でも、このフォルダは登録されていない
+        assert_eq!(in_obsidian(&list, &folder), Some(false));
+        write(serde_json::json!({ "vaults": { "a": { "path": root }, "b": { "path": folder } } }));
+        assert_eq!(in_obsidian(&list, &folder), Some(true));
+        // 形が変わったら、分からない
+        write(serde_json::json!({ "vaults": [{ "path": folder }] }));
+        assert_eq!(in_obsidian(&list, &folder), None);
+        write(serde_json::json!({ "vaults": { "a": { "location": folder } } }));
+        assert_eq!(in_obsidian(&list, &folder), None);
+        write(serde_json::json!({ "vaults": { "a": { "location": root }, "b": { "path": folder } } }));
+        assert_eq!(in_obsidian(&list, &folder), Some(true));
+        fs::write(&list, "{broken").unwrap();
+        assert_eq!(in_obsidian(&list, &folder), None);
+    }
+
+    #[test]
+    fn the_compared_repository_comes_from_the_preview_line() {
+        assert_eq!(compared_repo("note\n{\"folder\":\"/x\",\"repo\":\"me/other\",\"branch\":\"main\"}\n").as_deref(), Some("other"));
+        assert_eq!(compared_repo("nothing"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waiting_for_sign_in_can_be_canceled() {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let later = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            later.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let r = run_cli_with(Path::new("/bin/sleep"), &["20".into()], Duration::from_secs(30), None, &cancel);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!((r.ok, r.timed_out, r.output.as_str()), (false, false, CANCELED));
     }
 
     #[test]
@@ -733,10 +1023,10 @@ mod tests {
     fn init_accepts_only_the_picked_folder_or_the_default() {
         let default = &abs("/Users/me/Documents/Rootlore/notes");
         let picked = &abs("/Users/me/Vault");
-        assert!(allowed_folder(default, None, default));
-        assert!(allowed_folder(picked, Some(picked), default));
-        assert!(!allowed_folder(&abs("/etc"), Some(picked), default));
-        assert!(!allowed_folder(Path::new("relative"), Some(Path::new("relative")), default));
+        assert!(allowed_folder(default, None, &[default.to_path_buf()]));
+        assert!(allowed_folder(picked, Some(picked), &[default.to_path_buf()]));
+        assert!(!allowed_folder(&abs("/etc"), Some(picked), &[default.to_path_buf()]));
+        assert!(!allowed_folder(Path::new("relative"), Some(Path::new("relative")), &[default.to_path_buf()]));
     }
 
     #[test]
@@ -777,7 +1067,7 @@ mod tests {
             fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
             let seen = std::sync::Arc::new(Mutex::new(vec![]));
             let sink = seen.clone();
-            let r = run_cli_with(&script, &[], Duration::from_secs(5), Some(Box::new(move |p| sink.lock().unwrap().push(p))));
+            let r = run_cli_with(&script, &[], Duration::from_secs(5), Some(Box::new(move |p| sink.lock().unwrap().push(p))), &AtomicBool::new(false));
             assert!(r.ok);
             assert_eq!(r.output, "同期フォルダ: x\nおわり");
             assert_eq!(*seen.lock().unwrap(), [Progress { done: 0, total: 2 }, Progress { done: 2, total: 2 }]);
