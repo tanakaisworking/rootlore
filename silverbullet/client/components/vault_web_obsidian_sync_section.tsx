@@ -401,7 +401,7 @@ function ReadyView({ overview: o, busy, progress, repoPrivate, run, open }: {
           <p className="vw-connect-error" role="alert">
             {t("最初の取り込みがまだ終わっていません。このフォルダには、GitHub のノートがそろっていません。", "The first download isn't finished. Some notes on GitHub aren't in this folder yet.")}
           </p>
-          <Button variant="primary" disabled={busy !== null || !o.folderOk} onClick={() => void run(startActions(o).map((action) => ({ action })))}>
+          <Button variant="primary" disabled={busy !== null || o.folderOk === false} onClick={() => void run(startActions(o).map((action) => ({ action })))}>
             <IconLabel icon={<Download size={14} />}>{t("取り込みを続ける", "Continue download")}</IconLabel>
           </Button>
           <StartProgress view={startProgressView(busy, progress)} />
@@ -423,10 +423,10 @@ function ReadyView({ overview: o, busy, progress, repoPrivate, run, open }: {
         </details>
       )}
       <div className="vw-sync-actions">
-        <Button variant={downloadPending(o) ? undefined : "primary"} disabled={!o.folderOk} onClick={() => void open()}>
+        <Button variant={downloadPending(o) ? undefined : "primary"} disabled={o.folderOk === false} onClick={() => void open()}>
           <IconLabel icon={<ExternalLink size={15} />}>{t("Obsidian で開く", "Open in Obsidian")}</IconLabel>
         </Button>
-        <Button disabled={!o.folderOk} onClick={() => void syncNative.revealFolder().catch(() => false)}>
+        <Button disabled={o.folderOk === false} onClick={() => void syncNative.revealFolder().catch(() => false)}>
           <IconLabel icon={<Folder size={15} />}>{t("フォルダを表示", "Show folder")}</IconLabel>
         </Button>
       </div>

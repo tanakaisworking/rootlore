@@ -93,6 +93,8 @@ test("取り込みが済んでいないやり直しは、取り込みの続き�
 
 test("設定のフォルダが無くなっていたら、選んだフォルダで最初から始める", () => {
   expect(startActions({ configured: true, folderOk: false, synced: false })).toEqual(["init", "install"]);
+  // 遅いネットワークで確かめられなかっただけなら、続きから
+  expect(startActions({ configured: true, folderOk: null, synced: false })).toEqual(["pull", "install"]);
 });
 
 test("手順の印は、実際に動かした操作に付く", () => {

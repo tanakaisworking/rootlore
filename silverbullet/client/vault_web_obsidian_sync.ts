@@ -26,7 +26,8 @@ export type SyncOverview = {
   cli: boolean;
   configured: boolean;
   folder: string | null;
-  folderOk: boolean;
+  /** 同期フォルダがあるか。時間内に確かめられないとき（遅いネットワークなど）は null */
+  folderOk: boolean | null;
   repo: string | null;
   obsidian: boolean;
   allowPublic: boolean;

@@ -61,6 +61,8 @@ export function ObsidianSetup({ client }: { client: Client }) {
   // 設定はあっても、最初の取り込みが済んでいなければ、続きから始められるようにする
   const pending = !!loaded && downloadPending(loaded);
   const setUp = !!loaded?.configured && !pending;
+  /** 設定のフォルダがある（確かめられなかったときも、無いとはみなさない） */
+  const kept = !!loaded?.configured && loaded.folderOk !== false;
   const visible = mode !== "closed" && (!desktop || (ready && (mode === "open" || !setUp)));
 
   const close = () => {
@@ -111,10 +113,17 @@ export function ObsidianSetup({ client }: { client: Client }) {
   useOnboardingKeys({ open: visible, dialogRef, headingRef, index: 0, count: 1, onClose: close, onMove: () => {} });
 
   // 途中で止まった取り込みがあれば、フォルダを選ぶ画面の代わりに、続きの画面から始める（フォルダが無くなっていれば、選び直す）
-  const unfinished = step === "folder" && pending && !!loaded?.folderOk;
+  const unfinished = step === "folder" && pending && kept;
   useEffect(() => {
     if (visible && unfinished) setStep("progress");
   }, [visible, unfinished]);
+
+  // 続きの画面を開いている間に、裏の同期が取り込みを終えたら、次へ進む
+  const idle = step === "progress" && busy === null && !sync.starting;
+  const arrived = idle && message === null && setUp && kept;
+  useEffect(() => {
+    if (visible && arrived) setStep("open");
+  }, [visible, arrived]);
 
   if (!visible || settled) return null;
 
@@ -124,7 +133,7 @@ export function ObsidianSetup({ client }: { client: Client }) {
   };
   const begin = async ({ login = false } = {}) => {
     // 設定まで済んでいるやり直し（取り込みの続きか、自動起動の登録だけが残っている）は、比べ直さない
-    if (loaded?.configured && loaded.folderOk) {
+    if (kept) {
       // 続きの途中でログインが切れていたら、先にログインし直す
       if (message?.login) {
         setStep("progress");
@@ -145,7 +154,6 @@ export function ObsidianSetup({ client }: { client: Client }) {
     if (await sync.pick()) setStep("folder");
   };
 
-  const idle = step === "progress" && busy === null && !sync.starting;
   const failed = idle && message !== null;
   // 失敗の知らせが無いまま止まっている（アプリを開き直した、など）
   const stopped = idle && !failed && pending;
@@ -153,7 +161,7 @@ export function ObsidianSetup({ client }: { client: Client }) {
   const text = setupText(!desktop ? "app" : failed ? "failed" : stopped ? "unfinished" : step, { review, registered });
   const { checked } = sync;
   // 設定のフォルダが無くなっているときは、選び直したフォルダを見せる
-  const folder = loaded?.folderOk && loaded.folder ? loaded.folder : sync.folder;
+  const folder = kept && loaded?.folder ? loaded.folder : sync.folder;
   const pathField = (
     <FolderPath client={client} folder={folder}>
       {step === "folder" && <Button onClick={() => void change()}>{t("変更…", "Change…")}</Button>}
@@ -233,7 +241,7 @@ export function ObsidianSetup({ client }: { client: Client }) {
       )
       : (failed || stopped) && (
       <>
-        {!(loaded?.configured && loaded.folderOk) && (
+        {!kept && (
           <Button class="vw-ob-action" onClick={() => void change()}>{t("フォルダを変更…", "Change folder…")}</Button>
         )}
         <Button variant="primary" class="vw-ob-action" onClick={() => void begin()}>

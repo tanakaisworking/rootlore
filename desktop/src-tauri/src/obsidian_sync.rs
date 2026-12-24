@@ -82,7 +82,7 @@ pub struct Overview {
     pub configured: bool,
     pub folder: Option<String>,
     /// フォルダがあって、この同期の目印があるか
-    pub folder_ok: bool,
+    pub folder_ok: Option<bool>,
     pub repo: Option<String>,
     pub obsidian: bool,
     pub allow_public: bool,
@@ -270,9 +270,10 @@ fn bounded<T: Send + 'static>(name: &str, path: &Path, limit: Duration, probe: i
 /// 画面が待てる長さ。様子の読み込みは、フォルダと保管庫の一覧の2つを確かめて3秒以内に返す
 const PROBE_LIMIT: Duration = Duration::from_millis(1200);
 
-fn folder_ok(folder: &Path, id: &str) -> bool {
+/// 同期フォルダがあり、目印も合っているか。時間内に確かめられないとき（遅いネットワークなど）は None（無いとは言わない）
+fn folder_ok(folder: &Path, id: &str) -> Option<bool> {
     let (path, id) = (folder.to_path_buf(), id.to_string());
-    bounded("folder", folder, PROBE_LIMIT, move || path.is_dir() && marker_id(&path).as_deref() == Some(id.as_str())).unwrap_or(false)
+    bounded("folder", folder, PROBE_LIMIT, move || path.is_dir() && marker_id(&path).as_deref() == Some(id.as_str()))
 }
 
 fn listed_in_obsidian(places: &Places, folder: &Path) -> Option<bool> {
@@ -390,7 +391,7 @@ pub fn overview(places: &Places, supported: bool, cli: bool, autostart: bool, ap
             cli,
             configured: false,
             folder: None,
-            folder_ok: false,
+            folder_ok: Some(false),
             repo: None,
             obsidian: false,
             allow_public: false,
@@ -868,7 +869,7 @@ pub async fn sync_reveal_folder(app: tauri::AppHandle) -> Result<bool, String> {
         crate::guard::run("sync-reveal-folder", || {
             let places = Places::of(&app).ok_or("places")?;
             let Some(config) = load_config(&places) else { return Ok(false) };
-            Ok(folder_ok(&config.path, &config.id) && app.opener().reveal_item_in_dir(&config.path).is_ok())
+            Ok(folder_ok(&config.path, &config.id) == Some(true) && app.opener().reveal_item_in_dir(&config.path).is_ok())
         })
         .unwrap_or_else(|| Err("panic".into()))
     })
@@ -1029,7 +1030,7 @@ mod tests {
             let started = Instant::now();
             let o = overview(&p, true, true, false, None);
             assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
-            assert!(o.folder_ok);
+            assert_eq!(o.folder_ok, Some(true));
             assert_eq!(o.in_obsidian, Some(own));
         }
         // 同期フォルダ自体が届かない共有にあるとき
@@ -1039,7 +1040,7 @@ mod tests {
             let started = Instant::now();
             let o = overview(&p, true, true, false, None);
             assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
-            assert!(o.configured && !o.folder_ok);
+            assert!(o.configured && o.folder_ok != Some(true));
         }
     }
 
@@ -1156,7 +1157,7 @@ mod tests {
         )
         .unwrap();
         let o = overview(&p, true, true, false, None);
-        assert!(o.configured && o.folder_ok && o.obsidian && !o.allow_public && !o.autostart);
+        assert!(o.configured && o.folder_ok == Some(true) && o.obsidian && !o.allow_public && !o.autostart);
         assert_eq!(o.folder.as_deref(), Some(folder.to_string_lossy().as_ref()));
         assert_eq!(o.repo.as_deref(), Some("me/notes (main)"));
         // status.json が running と書いていても、常駐の鍵を誰も持っていなければ止まっている（強制終了の後など）
@@ -1177,7 +1178,7 @@ mod tests {
         fs::write(state.join("status.json"), "{not json").unwrap();
         fs::remove_file(folder.join(MARKER)).unwrap();
         let o = overview(&p, true, true, false, None);
-        assert!(o.configured && !o.folder_ok);
+        assert!(o.configured && o.folder_ok == Some(false));
         assert_eq!(o.status, None);
     }
 

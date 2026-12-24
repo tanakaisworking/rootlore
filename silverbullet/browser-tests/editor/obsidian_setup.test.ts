@@ -190,6 +190,14 @@ test("続きの途中でログインが切れていたら、案内の中でロ�
   expect(await calls(page)).toEqual(["pull", "login", "pull", "install"]);
 });
 
+test("続きの画面を開いている間に裏の同期が取り込みを終えたら、次へ進む", async ({ page, script }) => {
+  await open(page, script, { configured: true, synced: false, autostart: true });
+  await expect(button(page, "取り込みを続ける")).toBeVisible();
+  await change(page, { synced: true });
+  await expect(page.getByText("Obsidian でフォルダを開く")).toBeVisible({ timeout: 15_000 });
+  expect(await calls(page)).toEqual([]);
+});
+
 test("取り込みの途中でフォルダが無くなっていたら、選び直したフォルダで最初から始める", async ({ page, script }) => {
   await open(page, script, { configured: true, synced: false, folderGone: true });
   await button(page, "変更…").click();

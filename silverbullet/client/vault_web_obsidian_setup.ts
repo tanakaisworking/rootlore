@@ -67,7 +67,7 @@ export function startActions(
   overview: Pick<SyncOverview, "configured" | "folderOk" | "synced">,
   { downloadFailed = false } = {},
 ): SyncAction[] {
-  if (!overview.configured || !overview.folderOk) return ["init", "install"];
+  if (!overview.configured || overview.folderOk === false) return ["init", "install"];
   return downloadFailed || downloadPending(overview) ? ["pull", "install"] : ["install"];
 }
 
