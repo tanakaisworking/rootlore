@@ -118,10 +118,33 @@ describe("公開する", () => {
     expect((await bucket.head(bucket.keys("x/")[0]!)).customMetadata.id).toBe("z".repeat(22));
   });
 
+  test("一覧の掃除が遅れて届いても、そのあいだに同じ場所で始まった新しい公開の索引を消さない", async () => {
+    const old = await create("Plan.md");
+    await bucket.put("s/" + old.meta.id + "/meta.json", JSON.stringify({ v: 1, id: old.meta.id, state: "off", ownerId: "42", offAt: new Date().toISOString() }));
+    let fresh: Awaited<ReturnType<typeof create>> | undefined;
+    for (const op of ["put", "delete"] as const) {
+      const real = (bucket[op] as (...args: any[]) => Promise<any>).bind(bucket);
+      (bucket as any)[op] = async (key: any, ...rest: any[]) => {
+        // 掃除が索引に手を付ける直前に、新しい公開が始まって終わる
+        if (typeof key === "string" && key.startsWith("x/") && !fresh && (op === "delete" || rest[0].length === 0)) {
+          fresh = {} as never;
+          fresh = await create("Plan.md");
+        }
+        return real(key, ...rest);
+      };
+    }
+    await store.listRepo(REPO);
+    expect(fresh?.status).toBe("created");
+    expect((await store.findByNote(REPO, "Plan.md"))?.meta.id).toBe(fresh!.meta.id);
+  });
+
   test("放棄された claim（meta が無く、十分古い）は、一覧を引くときに、残った本文・画像と一緒に片付く", async () => {
     const realDelete = bucket.delete.bind(bucket);
+    // 落ちたあとは、後片付けの書き込みも届かない
+    let crashed = false;
     bucket.beforePut = async (key) => {
-      if (key.endsWith("meta.json")) throw new Error("crash");
+      crashed ||= key.endsWith("meta.json");
+      if (crashed) throw new Error("crash");
     };
     bucket.delete = async () => {};
     await expect(create("Plan.md", { assets: [png("A".repeat(16))] })).rejects.toThrow("crash");
@@ -138,7 +161,7 @@ describe("公開する", () => {
     } finally {
       vi.useRealTimers();
     }
-    expect(bucket.keys("x/")).toEqual([]);
+    expect(bucket.noteIndexes()).toEqual([]);
     expect(bucket.keys("s/")).toEqual([]);
   });
 
@@ -164,8 +187,11 @@ describe("公開する", () => {
 
   test("掃除の直前に公開が完成していたら、索引を消さない", async () => {
     const realDelete = bucket.delete.bind(bucket);
+    // 落ちたあとは、後片付けの書き込みも届かない
+    let crashed = false;
     bucket.beforePut = async (key) => {
-      if (key.endsWith("meta.json")) throw new Error("crash");
+      crashed ||= key.endsWith("meta.json");
+      if (crashed) throw new Error("crash");
     };
     bucket.delete = async () => {};
     await expect(create("Plan.md")).rejects.toThrow("crash");
@@ -198,8 +224,11 @@ describe("公開する", () => {
   test("止まって放棄された索引（meta が無く、十分古い）は、次のオンで引き継ぐ", async () => {
     // 1つ目が画像のところで落ち、後片付けもできなかった状態（索引だけ残る）
     const realDelete = bucket.delete.bind(bucket);
+    // 落ちたあとは、後片付けの書き込みも届かない
+    let crashed = false;
     bucket.beforePut = async (key) => {
-      if (key.includes("/a/")) throw new Error("crash");
+      crashed ||= key.includes("/a/");
+      if (crashed) throw new Error("crash");
     };
     bucket.delete = async () => {};
     await expect(create("Plan.md", { assets: [png("A".repeat(16))] })).rejects.toThrow("crash");
@@ -242,7 +271,7 @@ describe("公開する", () => {
     await expect(create()).rejects.toThrow("boom");
     bucket.beforePut = undefined;
     expect(bucket.keys("s/")).toEqual([]);
-    expect(bucket.keys("x/")).toEqual([]);
+    expect(bucket.noteIndexes()).toEqual([]);
     // そのあとで、同じノートをオンにできる
     expect((await create()).status).toBe("created");
   });
@@ -254,7 +283,7 @@ describe("オフにする", () => {
     expect(await store.turnOff(meta.id)).toBe(true);
     expect(await store.find(meta.id)).toBeNull();
     expect(bucket.keys("s/")).toEqual(["s/" + meta.id + "/meta.json"]);
-    expect(bucket.keys("x/")).toEqual([]);
+    expect(bucket.noteIndexes()).toEqual([]);
     expect(bucket.keys("u/")).toEqual([]);
     expect(bucket.dump()).not.toContain("body");
     expect(bucket.dump()).not.toMatch(/Plan|alice/);
@@ -368,6 +397,77 @@ describe("更新する", () => {
     expect((await store.findByNote(REPO, "New/Plan.md"))?.meta.id).toBe(meta.id);
     expect((await store.find(meta.id))!.meta.path).toBe("New/Plan.md");
   });
+
+  test("手放した場所の索引は空のまま残り、名前の情報を持たない。同じ場所へ戻しても、新しく公開しても使える", async () => {
+    const { meta } = await create("A.md");
+    expect(await store.relocate((await store.find(meta.id))!, "B.md")).toBe("moved");
+    expect(bucket.noteIndexes()).toHaveLength(1);
+    expect(bucket.dump()).not.toContain("A.md");
+    expect(await store.relocate((await store.find(meta.id))!, "A.md")).toBe("moved");
+    expect((await store.findByNote(REPO, "A.md"))?.meta.id).toBe(meta.id);
+    const other = await create("B.md");
+    expect(other.status).toBe("created");
+    expect((await store.findByNote(REPO, "B.md"))?.meta.id).toBe(other.meta.id);
+    expect((await store.listRepo(REPO)).map((m) => m.id).sort()).toEqual([meta.id, other.meta.id].sort());
+  });
+
+  test("索引を手放す書き込みが遅れて届いても、そのあいだに同じ場所で始まった新しい公開の索引を消さない", async () => {
+    const old = await create("Plan.md");
+    let arrive = () => {};
+    const delayed = new Promise<void>((resolve) => (arrive = resolve));
+    let waiting = () => {};
+    const reached = new Promise<void>((resolve) => (waiting = resolve));
+    const realPut = bucket.put.bind(bucket);
+    bucket.put = async (key: string, value: any, options?: any) => {
+      if (key.startsWith("x/") && value.length === 0) {
+        waiting();
+        await delayed;
+      }
+      return realPut(key, value, options);
+    };
+    const stopping = store.turnOff(old.meta.id);
+    await reached;
+    const fresh = await create("Plan.md");
+    arrive();
+    await stopping;
+    expect(fresh.meta.id).not.toBe(old.meta.id);
+    expect((await store.findByNote(REPO, "Plan.md"))?.meta.id).toBe(fresh.meta.id);
+  });
+
+  test.each([1, 2])("付け替え先の索引の書き込みが %i 回失敗しても、やり直して、新しい場所から見つかる", async (failures) => {
+    const { meta } = await create("A.md");
+    let left = failures;
+    bucket.beforePut = async (key) => {
+      if (key.startsWith("x/") && bucket.noteIndexes()[0] !== key && left-- > 0) throw new Error("R2 down");
+    };
+    expect(await store.relocate((await store.find(meta.id))!, "B.md")).toBe("moved");
+    bucket.beforePut = undefined;
+    expect((await store.findByNote(REPO, "B.md"))?.meta.id).toBe(meta.id);
+  });
+
+  test("付け替え先の索引を書けないままなら、失敗を記録する", async () => {
+    const failed: unknown[] = [];
+    store = new ShareStore(bucket, (e) => failed.push(e));
+    const { meta } = await create("A.md");
+    const oldKey = bucket.noteIndexes()[0]!;
+    bucket.beforePut = async (key) => {
+      if (key.startsWith("x/") && key !== oldKey) throw new Error("R2 down");
+    };
+    expect(await store.relocate((await store.find(meta.id))!, "B.md")).toBe("moved");
+    expect(failed).toHaveLength(1);
+  });
+
+  test("付け替える先に、オフの公開の索引が残っていたら引き継ぐ。公開中か、作っている最中なら taken", async () => {
+    const moving = await create("A.md");
+    const dead = await create("B.md");
+    await bucket.put("s/" + dead.meta.id + "/meta.json", JSON.stringify({ v: 1, id: dead.meta.id, state: "off", ownerId: "42", offAt: new Date().toISOString() }));
+    expect(await store.relocate((await store.find(moving.meta.id))!, "B.md")).toBe("moved");
+    expect((await store.findByNote(REPO, "B.md"))?.meta.id).toBe(moving.meta.id);
+
+    const live = await create("C.md");
+    expect(await store.relocate((await store.find(moving.meta.id))!, "C.md")).toBe("taken");
+    expect((await store.findByNote(REPO, "C.md"))?.meta.id).toBe(live.meta.id);
+  });
 });
 
 describe("探す・一覧", () => {
@@ -392,6 +492,18 @@ describe("探す・一覧", () => {
     const many = Array.from({ length: 30 }, (_, i) => "N" + i + ".md").concat("A.md");
     expect((await store.findByPaths(REPO, many)).map((f) => f.meta.id)).toEqual([a.meta.id]);
     expect(bucket.lists).toBe(1);
+  });
+
+  test("移動のあとに古い索引が残っていても、21件以上の探し方は、元の場所の公開として返さない", async () => {
+    const moved = await create("Old.md");
+    const oldKey = bucket.noteIndexes()[0]!;
+    const oldIndex = bucket.objects.get(oldKey)!;
+    await store.relocate((await store.find(moved.meta.id))!, "New.md");
+    bucket.objects.set(oldKey, oldIndex);
+    const many = Array.from({ length: 30 }, (_, i) => "N" + i + ".md");
+    expect(await store.findByPaths(REPO, [...many, "Old.md"])).toEqual([]);
+    // 元の場所と今の場所の両方を頼まれても、今の場所の1件だけ
+    expect((await store.findByPaths(REPO, [...many, "Old.md", "New.md"])).map((f) => f.meta.path)).toEqual(["New.md"]);
   });
 });
 
@@ -419,7 +531,7 @@ describe("後始末の失敗", () => {
     // もう一度オフにする（墓標でも続きをやる）
     expect(await store.turnOff(meta.id)).toBe(false);
     expect(pages()).toEqual([]);
-    expect(bucket.keys("x/")).toEqual([]);
+    expect(bucket.noteIndexes()).toEqual([]);
     expect(bucket.keys("u/")).toEqual([]);
   });
 
@@ -439,7 +551,7 @@ describe("後始末の失敗", () => {
     expect(await store.listRepo(REPO)).toEqual([]);
     expect(pages()).toEqual([]);
     expect(bucket.keys("u/")).toEqual([]);
-    expect(bucket.keys("x/")).toEqual([]);
+    expect(bucket.noteIndexes()).toEqual([]);
   });
 
   test("オフに負けた更新の後始末が1回失敗しても、写しは残らない", async () => {

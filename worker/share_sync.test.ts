@@ -1,7 +1,7 @@
 // 保存・移動・削除のあとの公開ページの追従（ShareSync）。GitHub は偽物（画像の確認だけ答える）、R2 はメモリ
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FakeBucket } from "./share_fake_bucket";
-import { createShareSync, type SavedNote } from "./share_sync";
+import { createShareSync, ShareStoreTimeout, type SavedNote } from "./share_sync";
 import { repoKey, ShareStore } from "./share_store";
 
 const repo = { owner: "Acme", repo: "Docs", branch: "main" };
@@ -24,11 +24,13 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const sync = (extra: { auto?: boolean } = {}) =>
+const sync = (extra: { auto?: boolean; waitMs?: number } = {}) =>
   createShareSync({ store, actor: { token: "t", repo }, defer: (job) => void jobs.push(job), report: (kind, error) => reports.push({ kind, error }), ...extra });
 const settle = async () => {
   await Promise.all(jobs.splice(0));
 };
+/** 時計（ミリ秒）を必ず進める。公開を作った時刻で、前のものか新しいものかを見分けるため */
+const tick = () => new Promise((resolve) => setTimeout(resolve, 3));
 async function share(path: string, text = "# Old\n\nold body") {
   const result = await store.create({
     ownerId: "1",
@@ -316,6 +318,7 @@ test("送る前に止める: 止められた場所に、保存のあとで新し
   await s.beforeCommit(["Docs/Plan.md"]);
   expect(await store.find(stale.id)).toBeNull();
   // 保存が済んだあと、持ち主が同じ場所の共有を押した（新しいリンク。GitHub の新しいノートから作られる）
+  await tick();
   const fresh = await share("Docs/Plan.md");
   s.committed([saved("Docs/Plan.md", "# New", true)]);
   await settle();
@@ -415,38 +418,41 @@ test("送る前に止めた移動先は、移動のあとの処理がもう一�
   const stale = await share("R4.md");
   await s.beforeMove("R4.md", false);
   expect(await store.find(stale.id)).toBeNull();
+  await tick();
   const fresh = await share("R4.md");
   s.moved("Private.md", "R4.md", false);
   await settle();
   expect(await store.find(fresh.id)).not.toBeNull();
 });
 
-test("送る前に止めた移動先に、移動のあとで共有された公開があっても、移動元の公開を付け替えるときは、それを止める（1つのノートに2本のリンクにしない）", async () => {
+test("送る前に止めた移動先に、移動のあとで共有された公開があっても、それは残し、付け替えるほうを止める（1つのノートに2本のリンクにしない）", async () => {
   const s = sync();
   const stale = await share("R4.md");
   const moving = await share("Private.md");
   await s.beforeMove("R4.md", false);
   expect(await store.find(stale.id)).toBeNull();
+  await tick();
   const fresh = await share("R4.md");
   s.moved("Private.md", "R4.md", false);
   await settle();
-  expect(await store.find(fresh.id)).toBeNull();
-  expect((await store.findByNote(KEY, "R4.md"))?.meta.id).toBe(moving.id);
-  expect((await store.listRepo(KEY)).map((m) => m.id)).toEqual([moving.id]);
+  expect(await store.find(moving.id)).toBeNull();
+  expect((await store.findByNote(KEY, "R4.md"))?.meta.id).toBe(fresh.id);
+  expect((await store.listRepo(KEY)).map((m) => m.id)).toEqual([fresh.id]);
 });
 
-test("フォルダの移動でも同じ。付け替える先に、移動のあとで共有された公開があれば止める。付け替えに関係ない公開は守る", async () => {
+test("フォルダの移動でも同じ。付け替える先に、移動のあとで共有された公開があれば、付け替えるほうを止める。ほかの公開は守る", async () => {
   const s = sync();
   await share("New/Old.md");
   const moving = await share("Old/A.md");
   await s.beforeMove("New", true);
+  await tick();
   const clash = await share("New/A.md");
   const other = await share("New/Fresh.md");
   s.moved("Old", "New", true);
   await settle();
-  expect(await store.find(clash.id)).toBeNull();
+  expect(await store.find(moving.id)).toBeNull();
   expect(await store.find(other.id)).not.toBeNull();
-  expect((await store.findByNote(KEY, "New/A.md"))?.meta.id).toBe(moving.id);
+  expect((await store.findByNote(KEY, "New/A.md"))?.meta.id).toBe(clash.id);
 });
 
 test("送る前に止める: 墓標は書けて、後片付けで失敗しても、見つけた公開をやり直す（失敗を見落とさず、索引を残さない）", async () => {
@@ -465,6 +471,181 @@ test("送る前に止める: 墓標は書けて、後片付けで失敗しても
   expect(reports).toEqual([]);
   // 本文・画像・索引まで消えている（次に共有を押すと「もう一度」にならない）
   expect(bucket.keys("s/" + stale.id + "/").filter((k) => !k.endsWith("meta.json"))).toEqual([]);
-  expect(bucket.keys("x/")).toEqual([]);
+  expect(bucket.noteIndexes()).toEqual([]);
   expect(bucket.keys("u/")).toEqual([]);
+});
+
+// 置き場（R2）を待つ時間には上限がある。過ぎたら保存と移動は続け、あとから届いた返事は、新しい公開に触らない
+
+/** 条件に合う R2 の操作を、open を呼ぶまで返さない（操作が効くのも、そのとき） */
+function holdStore(match: (op: string, key: string, value?: any) => boolean = () => true) {
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  for (const op of ["get", "head", "put", "delete", "list"] as const) {
+    const real = (bucket[op] as (...args: any[]) => Promise<any>).bind(bucket);
+    (bucket as any)[op] = async (first: any, ...rest: any[]) => {
+      if (match(op, typeof first === "string" ? first : String(first?.prefix ?? first), rest[0])) await gate;
+      return real(first, ...rest);
+    };
+  }
+  return () => open();
+}
+const elapsed = async (job: Promise<unknown>) => {
+  const begun = performance.now();
+  await job;
+  return performance.now() - begun;
+};
+
+test.each([
+  ["新規保存", (s: ReturnType<typeof sync>) => s.beforeCommit(["Docs/Plan.md"])],
+  ["21件以上の新規保存", (s: ReturnType<typeof sync>) => s.beforeCommit(Array.from({ length: 25 }, (_, i) => "Docs/" + i + ".md"))],
+  ["移動", (s: ReturnType<typeof sync>) => s.beforeMove("Docs/Plan.md", false).then(() => s.moved("A.md", "Docs/Plan.md", false))],
+  ["フォルダの移動", (s: ReturnType<typeof sync>) => s.beforeMove("Docs", true).then(() => s.moved("Old", "Docs", true))],
+])("置き場が返事をしなくても、%s は合わせて上限の時間だけ待って進む。stop として1回だけ記録する", async (_name, act) => {
+  const open = holdStore();
+  expect(await elapsed(act(sync({ waitMs: 60 })))).toBeLessThan(200);
+  expect(reports.map((r) => r.kind)).toEqual(["stop"]);
+  expect(reports[0]!.error).toBeInstanceOf(ShareStoreTimeout);
+  open();
+  await settle();
+  expect(reports).toHaveLength(1);
+});
+
+test("上限は、送る前の試行と付け替えを合わせた長さ。確かめ直しで何度呼ばれても延びない", async () => {
+  await share("A.md");
+  // 1つ1つの返事は上限より早いが、足すと超える
+  for (const op of ["get", "head", "put", "delete", "list"] as const) {
+    const real = (bucket[op] as (...args: any[]) => Promise<any>).bind(bucket);
+    (bucket as any)[op] = async (...args: any[]) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return real(...args);
+    };
+  }
+  const s = sync({ waitMs: 100 });
+  const took = await elapsed(
+    (async () => {
+      for (let i = 0; i < 3; i++) await s.beforeMove("B.md", false);
+      await s.moved("A.md", "B.md", false);
+    })(),
+  );
+  expect(took).toBeLessThan(250);
+  await settle();
+  // 待ちきれなかった付け替えも、返事のあとに済む
+  expect(await store.findByNote(KEY, "B.md")).not.toBeNull();
+});
+
+test("上限を過ぎて届いた探した結果で、保存のあとに共有された新しい公開を止めない", async () => {
+  const open = holdStore((op, key) => op === "head" && key.startsWith("x/"));
+  const s = sync({ waitMs: 20 });
+  await s.beforeCommit(["Docs/Plan.md"]);
+  const fresh = await share("Docs/Plan.md");
+  s.committed([saved("Docs/Plan.md", "# New", true)]);
+  open();
+  await settle();
+  expect((await store.findByNote(KEY, "Docs/Plan.md"))?.meta.id).toBe(fresh.id);
+});
+
+test("上限を過ぎたあとの保存の処理は、前の公開だけを止める", async () => {
+  const stale = await share("Docs/Plan.md");
+  const open = holdStore((op, key) => op === "head" && key.startsWith("x/"));
+  const s = sync({ waitMs: 20 });
+  await s.beforeCommit(["Docs/Plan.md"]);
+  expect(await store.find(stale.id)).not.toBeNull();
+  s.committed([saved("Docs/Plan.md", "# New\n\nNEVER-SHARED", true)]);
+  open();
+  await settle();
+  expect(await store.find(stale.id)).toBeNull();
+  expect(bucket.dump()).not.toContain("NEVER-SHARED");
+});
+
+test("止める処理の後片付けが上限を過ぎて届いても、そのあいだに同じ場所で共有された新しい公開を壊さない", async () => {
+  const stale = await share("Docs/Plan.md");
+  // 索引を手放す書き込みだけが返ってこない
+  const open = holdStore((op, key, value) => op === "put" && key.startsWith("x/") && value.length === 0);
+  const s = sync({ waitMs: 20 });
+  await s.beforeCommit(["Docs/Plan.md"]);
+  expect(await store.find(stale.id)).toBeNull();
+  const fresh = await share("Docs/Plan.md");
+  s.committed([saved("Docs/Plan.md", "# New", true)]);
+  open();
+  await settle();
+  expect((await store.findByNote(KEY, "Docs/Plan.md"))?.meta.id).toBe(fresh.id);
+  expect(await store.page((await store.find(fresh.id))!.meta)).toBe("<p>old body</p>");
+});
+
+test("付け替えが上限を過ぎて遅れ、そのあいだに移動先で共有されても、新しいリンク1本だけが残る", async () => {
+  const moving = await share("A.md");
+  const s = sync({ waitMs: 20 });
+  await s.beforeMove("B.md", false);
+  const open = holdStore((op, key) => op === "put" && key === "s/" + moving.id + "/meta.json");
+  await s.moved("A.md", "B.md", false);
+  expect(reports.map((r) => r.kind)).toEqual(["move"]);
+  const fresh = await share("B.md");
+  open();
+  await settle();
+  expect(await store.find(moving.id)).toBeNull();
+  expect((await store.listRepo(KEY)).map((m) => m.id)).toEqual([fresh.id]);
+  expect((await store.findByNote(KEY, "B.md"))?.meta.id).toBe(fresh.id);
+});
+
+// 移動の返事の直後に続けて操作したとき。moved を待った時点（= 返事の時点）で、付け替えが済んでいる
+test("移動の直後: 返事の時点で、公開は新しい場所にあり、元の場所には無い", async () => {
+  const moving = await share("A.md");
+  const s = sync();
+  await s.beforeMove("B.md", false);
+  await s.moved("A.md", "B.md", false);
+  expect((await store.findByNote(KEY, "B.md"))?.meta.id).toBe(moving.id);
+  expect(await store.findByNote(KEY, "A.md")).toBeNull();
+});
+
+test("移動の直後: 移動先を消して（アプリでも外でも）同じ場所に新しいノートを作ると、前の公開は止まる", async () => {
+  const moving = await share("A.md");
+  const s = sync();
+  await s.beforeMove("B.md", false);
+  await s.moved("A.md", "B.md", false);
+  await sync().beforeCommit(["B.md"]);
+  expect(await store.find(moving.id)).toBeNull();
+});
+
+test("移動の直後: 元の場所に新しいノートを作っても、移動したノートの公開は続く", async () => {
+  const moving = await share("A.md");
+  const s = sync();
+  await s.beforeMove("B.md", false);
+  await s.moved("A.md", "B.md", false);
+  const next = sync();
+  await next.beforeCommit(["A.md"]);
+  next.committed([saved("A.md", "# New", true)]);
+  await settle();
+  expect((await store.findByNote(KEY, "B.md"))?.meta.id).toBe(moving.id);
+});
+
+test("移動の直後: フォルダの中のノートも、返事の時点で付け替わっている。古い索引が残っていても1回だけ", async () => {
+  const a = await share("Old/A.md");
+  const b = await share("Old/Sub/B.md");
+  const s = sync();
+  await s.beforeMove("New", true);
+  await s.moved("Old", "New", true);
+  expect((await store.findByNote(KEY, "New/A.md"))?.meta.id).toBe(a.id);
+  expect((await store.findByNote(KEY, "New/Sub/B.md"))?.meta.id).toBe(b.id);
+  expect(bucket.noteIndexes()).toHaveLength(2);
+  expect(reports).toEqual([]);
+});
+
+test("削除のあとの処理が遅れても、同じ場所で作り直して共有された新しい公開は止めない", async () => {
+  const open = holdStore((op, key) => op === "head" && key.startsWith("x/"));
+  sync().deleted("Docs/Plan.md");
+  await tick();
+  const fresh = await share("Docs/Plan.md");
+  open();
+  await settle();
+  expect((await store.findByNote(KEY, "Docs/Plan.md"))?.meta.id).toBe(fresh.id);
+});
+
+test("画像の移動では、R2 に何もしない", async () => {
+  const touched = (["get", "head", "put", "list", "delete"] as const).map((name) => vi.spyOn(bucket, name));
+  const s = sync();
+  await s.beforeMove("img/b.png", false);
+  await s.moved("img/a.png", "img/b.png", false);
+  await settle();
+  for (const spy of touched) expect(spy).not.toHaveBeenCalled();
 });

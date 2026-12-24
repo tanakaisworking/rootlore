@@ -152,3 +152,22 @@ test("the move endpoint returns 409 for a conflict and accepts JSON POST only", 
   expect((await handleMove(new Request("https://app/api/gh/move"), "token", repo, "main")).status).toBe(405);
   expect((await handleMove(new Request("https://app/api/gh/move", { method: "POST", body: JSON.stringify(request) }), "token", repo, "main")).status).toBe(415);
 });
+
+test("移動の返事は、公開の付け替え（moved）が済んでから返す", async () => {
+  github();
+  const order: string[] = [];
+  const sync = {
+    beforeCommit: async () => {},
+    beforeMove: async () => void order.push("beforeMove"),
+    committed: () => {},
+    moved: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      order.push("moved");
+    },
+    deleted: () => {},
+  };
+  const response = await handleMove(new Request("https://x/", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) }), "token", repo, "main", sync);
+  order.push("answer");
+  expect(response.status).toBe(200);
+  expect(order).toEqual(["beforeMove", "moved", "answer"]);
+});

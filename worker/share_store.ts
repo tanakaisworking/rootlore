@@ -5,6 +5,7 @@
 //   s/<id>/<version>/page.html  整形済みの本文。更新のたびに version を変え、meta の version を差し替えて切り替える
 //   s/<id>/a/<assetId>          本文が使う画像
 //   x/<repoHash>/<pathHash>     ノート（リポジトリ+パス）から ID を引く索引。1ノート1リンク。customMetadata に一覧用の情報
+//                               公開をやめた・場所が変わったあとは、中身も情報も空のまま残す（releaseIndex）
 //   u/<ownerId>/<id>            作った本人の一覧用の索引（連携を外したあとでも、一覧から止められる）
 // 公開側の読み取りは、まず meta を読む。オフ・墓標・無いものはどれも同じ「無い」になる。
 //
@@ -184,6 +185,12 @@ const HEAD_LIMIT = 20;
 /** 公開を作っている最中の索引を、別の操作が横取りしないための待ち時間（これを過ぎた索引は放棄されたものとして引き継ぐ） */
 const CLAIM_TTL_MS = 120_000;
 
+/** 公開を作っている最中の索引か（claim が新しい）。古い claim は放棄されたもの */
+function freshClaim(claimedAt: string | undefined): boolean {
+  const at = Date.parse(claimedAt ?? "");
+  return Number.isFinite(at) && Date.now() - at < CLAIM_TTL_MS;
+}
+
 export type Found = { meta: ShareMeta; etag: string };
 
 export class ShareStore {
@@ -267,7 +274,8 @@ export class ShareStore {
     for (const info of await this.listIndex(await repoPrefix(repo))) {
       if (!wanted.has(info.path)) continue;
       const found = await this.find(info.id);
-      if (found && found.meta.repo === repo) out.push(found);
+      // 索引の場所ではなく、公開の今の場所で確かめる（移動のあとに古い索引が残っていると、別の場所の公開を返してしまう）
+      if (found && found.meta.repo === repo && found.meta.path === info.path) out.push(found);
     }
     return out;
   }
@@ -304,10 +312,9 @@ export class ShareStore {
         const stored = await this.read(info.id);
         if (stored?.stored.state === "on") return stored.stored;
         // 作っている最中の索引（meta がまだ無く、claim が新しい）は消さない。古くなった claim は放棄されたものとして消す
-        const claimedAt = Date.parse(info.claimedAt ?? "");
-        if (!stored && Number.isFinite(claimedAt) && Date.now() - claimedAt < CLAIM_TTL_MS) return null;
+        if (!stored && freshClaim(info.claimedAt)) return null;
         // オフになったあとで索引だけ残ったもの、または放棄された claim。読むついでに消す。一覧を取ってからの間に、同じキーが
-        // 別の ID に取り直されていたら消さない（R2 の削除は条件付きにできないので、消す直前に確かめる）
+        // 別の ID に取り直されていたら消さない
         const key = await keyOf(info);
         const current = await this.bucket.head(key).catch(() => null);
         if (current?.customMetadata?.id !== info.id || current.customMetadata.claimedAt !== info.claimedAt) return null;
@@ -324,7 +331,10 @@ export class ShareStore {
             return null;
           }
         }
-        await this.bucket.delete(key).catch(() => {});
+        // ノートの索引は、確かめたときのままなら空にする（releaseIndex と同じ理由で、削除しない）。持ち主の索引は、キーに ID が入っていて
+        // 取り直されないので、消してよい
+        if (key.startsWith("x/")) await this.bucket.put(key, new Uint8Array(0), { onlyIf: { etagMatches: current.etag } }).catch(() => {});
+        else await this.bucket.delete(key).catch(() => {});
         return null;
       }),
     );
@@ -345,18 +355,50 @@ export class ShareStore {
   }
 
   /**
-   * 更新・古い印・場所の変更のあとに、索引を新しい内容にする。ノートの索引は、いま自分の ID のときだけ書く
-   * （そのあいだにオフ→再オンがあって別の ID に取り替わっていたら、上書きして1ノート2リンクにしない）
+   * 更新・古い印・場所の変更のあとに、索引を新しい内容にする。ノートの索引は、ほかの公開のものでないときだけ書く
+   * （そのあいだにオフ→再オンがあって別の ID に取り替わっていたら、上書きして1ノート2リンクにしない）。
+   * ほかの公開のものだったら false
    */
-  private async touchIndexes(meta: ShareMeta): Promise<void> {
+  private async touchIndexes(meta: ShareMeta): Promise<boolean> {
     const customMetadata = indexInfo(meta) as unknown as Record<string, string>;
     const body = new TextEncoder().encode(meta.id);
-    const key = await noteKey(meta.repo, meta.path);
-    const entry = await this.bucket.head(key);
-    if (!entry || entry.customMetadata?.id === meta.id) {
-      await this.bucket.put(key, body, { customMetadata, onlyIf: entry ? { etagMatches: entry.etag } : new Headers({ "If-None-Match": "*" }) as never });
+    const [mine] = await Promise.all([
+      this.takeIndex(await noteKey(meta.repo, meta.path), meta, body, customMetadata),
+      this.bucket.put(ownerKey(meta.ownerId, meta.id), body, { customMetadata }),
+    ]);
+    return mine;
+  }
+
+  /** ノートの索引を自分のものにする。先を越されたか失敗したら、読み直して3回まで試す（失敗のままだと、消したノートの公開を場所から探せない） */
+  private async takeIndex(key: string, meta: ShareMeta, body: Uint8Array, customMetadata: Record<string, string>): Promise<boolean> {
+    let failure: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      failure = undefined;
+      try {
+        const entry = await this.bucket.head(key);
+        const holder = entry?.customMetadata?.id;
+        if (holder && holder !== meta.id) {
+          const other = await this.read(holder);
+          const alive = other ? other.stored.state === "on" && other.stored.repo === meta.repo && other.stored.path === meta.path : freshClaim(entry.customMetadata?.claimedAt);
+          if (alive) return false;
+        }
+        if (await this.bucket.put(key, body, { customMetadata, ...(entry ? { onlyIf: { etagMatches: entry.etag } } : createOnly()) })) return true;
+      } catch (e) {
+        failure = e;
+      }
     }
-    await this.bucket.put(ownerKey(meta.ownerId, meta.id), body, { customMetadata });
+    if (failure) throw failure;
+    return false;
+  }
+
+  /**
+   * ノートの索引を手放す。いまも自分の ID のときだけ、中身も情報も無い空の置き物にする。
+   * R2 の削除は条件付きにできない。返事が遅れた削除があとから効くと、そのあいだに同じ場所で共有された新しい公開の索引を
+   * 消してしまうので、消さずに条件付きで空にする（空の索引は、無いのと同じに扱われる）
+   */
+  private async releaseIndex(key: string, id: string): Promise<void> {
+    const entry = await this.bucket.head(key);
+    if (entry?.customMetadata?.id === id) await this.bucket.put(key, new Uint8Array(0), { onlyIf: { etagMatches: entry.etag } });
   }
 
   private async putAssets(id: string, assets: NewAsset[]): Promise<void> {
@@ -397,8 +439,7 @@ export class ShareStore {
         if (meta.repo === input.repo && meta.path === input.path) return { status: "exists", meta };
       } else if (!stored) {
         // meta がまだ無い索引は、別の操作が作っている最中かもしれない。十分古いもの（止まって放棄された索引）だけ引き継ぐ
-        const claimedAt = Date.parse(existing.customMetadata?.claimedAt ?? "");
-        if (Number.isFinite(claimedAt) && Date.now() - claimedAt < CLAIM_TTL_MS) return { status: "busy" };
+        if (freshClaim(existing.customMetadata?.claimedAt)) return { status: "busy" };
       }
       // オフ（墓標）になったあとに残った索引、または放棄された索引。いまの etag のときだけ引き継ぐ
       claimed = await this.bucket.put(key, claimBody, { ...claim, onlyIf: { etagMatches: existing.etag } });
@@ -448,8 +489,7 @@ export class ShareStore {
       this.onFailure?.(e);
       return;
     }
-    const entry = await this.bucket.head(key).catch(() => null);
-    if (entry?.customMetadata?.id === id) await this.bucket.delete(key).catch(() => {});
+    await this.releaseIndex(key, id).catch(() => {});
   }
 
   /**
@@ -537,16 +577,23 @@ export class ShareStore {
     }
   }
 
-  /** ノートの場所が変わった（名前の変更・移動）。リンクはそのまま */
-  async relocate(found: Found, path: string): Promise<boolean> {
+  /**
+   * ノートの場所が変わった（名前の変更・移動）。リンクはそのまま。
+   * retry は別の更新に先を越された（読み直してもう一度）、taken は移動先でほかの公開がすでに始まっている（meta は移動先を指すが、索引は相手のもの）
+   */
+  async relocate(found: Found, path: string): Promise<"moved" | "retry" | "taken"> {
     const meta: ShareMeta = { ...found.meta, path, updatedAt: new Date().toISOString() };
     const written = await this.bucket.put(metaKey(meta.id), JSON.stringify(meta), { onlyIf: { etagMatches: found.etag }, httpMetadata: json });
-    if (!written) return false;
-    const oldKey = await noteKey(found.meta.repo, found.meta.path);
-    await this.touchIndexes(meta).catch(() => {});
-    const entry = await this.bucket.head(oldKey);
-    if (entry?.customMetadata?.id === meta.id) await this.bucket.delete(oldKey).catch(() => {});
-    return true;
+    if (!written) return "retry";
+    const [mine] = await Promise.all([
+      // 索引を書けなくても、公開は移動先を指している。記録して、付け替えは済んだものとする（次の保存の更新が、索引を書き直す）
+      this.touchIndexes(meta).catch((e) => {
+        this.onFailure?.(e);
+        return true;
+      }),
+      this.releaseIndex(await noteKey(found.meta.repo, found.meta.path), meta.id).catch(() => {}),
+    ]);
+    return mine ? "moved" : "taken";
   }
 
   /**
@@ -560,11 +607,7 @@ export class ShareStore {
       if (current.stored.state !== "on") {
         // 墓標のまま削除が途中で止まったもの。続きをやり、本文・画像が消せたときだけ持ち主の索引を消す（消せなければ例外にして、やり直しを促す）
         await this.deleteContent(id);
-        const index = current.stored.index;
-        if (index) {
-          const entry = await this.bucket.head(index).catch(() => null);
-          if (entry?.customMetadata?.id === id) await this.bucket.delete(index).catch(() => {});
-        }
+        if (current.stored.index) await this.releaseIndex(current.stored.index, id).catch(() => {});
         await this.bucket.delete(ownerKey(current.stored.ownerId, id)).catch(() => {});
         return false;
       }
@@ -575,8 +618,7 @@ export class ShareStore {
       if (!written) continue;
       // ここから先で失敗しても、すでに読めない。本文・画像を消せたときだけ索引を消す（失敗は呼び出し元に伝え、記録に残る）
       await this.deleteContent(id);
-      const entry = await this.bucket.head(key);
-      if (entry?.customMetadata?.id === id) await this.bucket.delete(key);
+      await this.releaseIndex(key, id);
       await this.bucket.delete(ownerKey(meta.ownerId, id));
       return true;
     }

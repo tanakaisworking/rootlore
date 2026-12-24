@@ -65,7 +65,8 @@ export async function handleMove(request: Request, token: string, repo: Repo, br
     // 移動先には、移動を送る時点で何も無い（無ければ move.ts の plan が断る）。そこに残った公開は、送る前に止める
     const before = sync && (() => sync.beforeMove(move.destination, move.folder === true));
     if (!(await moveFile(token, repo, branch, move, before))) return Response.json({ error: "conflict" }, { status: 409, headers });
-    sync?.moved(move.source, move.destination, move.folder === true);
+    // 公開の付け替えは、返事の前に済ませる（待つ時間には上限がある。worker/share_sync.ts）
+    await sync?.moved(move.source, move.destination, move.folder === true);
     return Response.json({ moved: true }, { headers });
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) return Response.json({ error: "refresh" }, { status: 401, headers });
