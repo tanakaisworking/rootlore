@@ -86,8 +86,9 @@ export function ObsidianSetup({ client }: { client: Client }) {
     return () => globalThis.removeEventListener(obsidianSetupOpenEvent, show);
   }, [busy]);
 
-  // すでに同期している人が開いたら、設定の様子を見せる
-  const settled = mode === "open" && step === "folder" && !busy && !!loaded?.configured;
+  // すでに同期している人が開いたら、設定の様子を見せる。始められないとき（部品がない、様子を読めない）も、設定に理由が出る
+  const unable = loaded ? !ready : sync.overview === "error";
+  const settled = desktop && mode === "open" && step === "folder" && !busy && (!!loaded?.configured || unable);
   useEffect(() => {
     if (settled) showSettings();
   }, [settled]);
@@ -331,7 +332,7 @@ function FolderPath({ client, folder, children }: { client: Client; folder: stri
         <p className="vw-sync-path">{folder}</p>
       </div>
       <div className="vw-ob-path-buttons">
-        <CopyButton client={client} label={label} text={folder} />
+        <CopyButton client={client} label={label} text={folder} context="copy sync folder" />
         {children}
       </div>
     </div>

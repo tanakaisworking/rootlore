@@ -44,7 +44,13 @@ export function localMcpConfigPath(userAgent: string): string {
 }
 
 /** 「コピー」のボタン。label は何をコピーするか（読み上げ用） */
-export function CopyButton({ client, label, text }: { client: Client; label: string; text: string }) {
+export function CopyButton({ client, label, text, context }: {
+  client: Client;
+  label: string;
+  text: string;
+  /** コピーできなかったときの、エラーの報告に付ける名前 */
+  context: string;
+}) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -53,7 +59,7 @@ export function CopyButton({ client, label, text }: { client: Client; label: str
       globalThis.setTimeout(() => setCopied(false), 1800);
       client.ui.flashNotification(t("コピーしました", "Copied"), "info");
     } catch (e) {
-      client.reportError(e, "copy mcp setting");
+      client.reportError(e, context);
       client.ui.flashNotification(
         t("コピーできませんでした。文字を選んでコピーしてください。", "Couldn't copy. Select the text and copy it."),
         "error",
@@ -99,7 +105,7 @@ function CopyRow({
           spellcheck={false}
           onFocus={(e) => e.currentTarget.select()}
         />
-        <CopyButton client={client} label={label} text={text} />
+        <CopyButton client={client} label={label} text={text} context="copy mcp setting" />
       </div>
     </div>
   );

@@ -243,11 +243,12 @@ pub fn in_obsidian(list: &Path, folder: &Path) -> Option<bool> {
     // 一度も保管庫を開いていないと、vaults の欄が無い
     let Some(vaults) = value.as_object()?.get("vaults") else { return Some(false) };
     let folder = real_path(folder);
-    let mut found = false;
-    for vault in vaults.as_object()?.values() {
-        found |= real_path(Path::new(vault.get("path")?.as_str()?)) == folder;
+    let paths: Vec<Option<&str>> = vaults.as_object()?.values().map(|vault| vault.get("path")?.as_str()).collect();
+    if paths.iter().flatten().any(|path| real_path(Path::new(path)) == folder) {
+        return Some(true);
     }
-    Some(found)
+    // 読めない項目があれば、それがこのフォルダかもしれない
+    paths.iter().all(Option::is_some).then_some(false)
 }
 
 /// ログインしたら常駐が動くよう登録してあるか（macOS は LaunchAgent の plist、Windows は HKCU の Run の値）
@@ -873,6 +874,8 @@ mod tests {
         assert_eq!(in_obsidian(&list, &folder), None);
         write(serde_json::json!({ "vaults": { "a": { "location": folder } } }));
         assert_eq!(in_obsidian(&list, &folder), None);
+        write(serde_json::json!({ "vaults": { "a": { "location": root }, "b": { "path": folder } } }));
+        assert_eq!(in_obsidian(&list, &folder), Some(true));
         fs::write(&list, "{broken").unwrap();
         assert_eq!(in_obsidian(&list, &folder), None);
     }
