@@ -194,12 +194,16 @@ The log records only counts and kinds of events, never file names or note text.
 
 ## Data and permissions
 
-- Rootlore does not store note bodies on its servers, with one exception: a note you share with a link (see [Share a note with a link](#share-a-note-with-a-link)). While a note is shared, Rootlore keeps a copy of that note and the images it shows, and deletes the copy when you turn sharing off. Every other note travels only between GitHub and your browser.
-- Rootlore keeps only what it needs for sign-in, and the name of the repository you chose, inside your encrypted session cookie. There is no note database.
-- When you connect an AI app over MCP, Rootlore's server keeps that connection so the app can keep working: your GitHub login name and an encrypted copy of your sign-in and repository choice. Tokens are stored only as hashes. Note bodies pass between GitHub and the app and are not stored.
-- On the web version, the operator can technically access the repository you connect. We minimize permissions and store only the notes you choose to share. If you prefer that no server is involved, use the Mac app with your own token.
+- Rootlore does not store note bodies on its servers, with one exception: a note you share with a link (see [Share a note with a link](#share-a-note-with-a-link)). Every other note travels only between GitHub and your browser.
+- **Shared notes.** While a note is shared, Rootlore keeps a copy of its text and the images it shows in Cloudflare R2. Next to the copy it keeps the sharer's GitHub user ID and login name, the repository name, the note's path, and its title. Turning sharing off, deleting the note in Rootlore, or an admin stopping the page deletes the copy. What stays is the link ID, the owner's ID, the time it was turned off, and a hashed value for the note's place. Signing out of Rootlore or removing the GitHub App does not turn sharing off by itself.
+- **Sign-in.** Rootlore keeps what it needs for sign-in, and the name of the repository you chose, inside your encrypted session cookie. There is no user or note database.
+- **AI apps over MCP.** When you connect an AI app, Rootlore's server keeps that connection so the app can keep working: your GitHub login name and an encrypted copy of your sign-in and repository choice, in Cloudflare KV. Access tokens for the AI app are stored only as hashes. Note bodies pass between GitHub and the app and are not stored.
+- **Feedback.** What you send from the app's feedback form is stored with your login name, the time, and your browser type. Only the operator reads it.
+- **Viewers of a shared page.** No sign-in or cookie is involved, and Rootlore's code does not record views or viewers. The connecting IP address is used to limit how often a page can be requested. Cloudflare, which runs the server, keeps its own request logs.
+- On the web version, the operator can technically access the repository you connect. We minimize permissions, and beyond the sign-in data above, the only note content we store is what you choose to share. If you prefer that no server is involved, use the Mac app with your own token.
 - You can revoke access from GitHub at any time.
-- The app sends error reports (the error type, the stack trace, and browser error messages) to help fix problems. Note contents, file names, and page locations are removed before they leave Rootlore's server. Turn it off in Settings → Error reports. Self-hosted instances send nothing unless they set their own Sentry DSN.
+- The app sends error reports (the error type, the stack trace, the browser's own error message, the browser type, and the version number) to help fix problems. Note contents, file names, and page locations are removed before they leave Rootlore's server. Turn it off in Settings → Error reports. Self-hosted instances send nothing unless they set their own Sentry DSN.
+- Rootlore's code includes no analytics service.
 
 ## How it works
 

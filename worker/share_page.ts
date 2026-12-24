@@ -87,6 +87,8 @@ function head(lang: Lang, title: string): string {
 }
 
 const SITE = "https://rootlore.app/";
+/** 問題のあるページを知らせる窓口（LP の利用条件のページ）。本文より目立たせず、フッターの小さなリンクにする */
+const REPORT = SITE + "terms#report";
 
 function date(iso: string, lang: Lang): string {
   const time = Date.parse(iso);
@@ -105,10 +107,12 @@ export function sharePage(input: { lang: Lang; title: string; body: string; upda
   const updated = date(input.updatedAt, lang);
   const note = lang === "ja" ? (updated ? "最終更新 " + updated + " ・ " : "") : updated ? "Updated " + updated + " · " : "";
   const brand = lang === "ja" ? "Rootlore で共有" : "Shared with Rootlore";
+  const report = lang === "ja" ? "このページを報告" : "Report this page";
   return (
     head(lang, input.title) +
     "<body><main><article>" + input.body + "</article></main><footer>" + note +
-    '<a href="' + SITE + '" rel="noopener noreferrer">' + brand + "</a></footer></body></html>"
+    '<a href="' + SITE + '" rel="noopener noreferrer">' + brand + "</a>" + (lang === "ja" ? " ・ " : " · ") +
+    '<a href="' + REPORT + '" rel="noopener noreferrer">' + report + "</a></footer></body></html>"
   );
 }
 
@@ -119,4 +123,3 @@ export function shareGonePage(acceptLanguage: string | undefined): string {
   const text = lang === "ja" ? "リンクが無効になったか、公開が終わった可能性があります。共有した人に確かめてください。" : "The link may be turned off or no longer shared. Ask the person who sent it.";
   return head(lang, title) + '<body><main class="gone"><h1>' + escapeHtml(title) + "</h1><p>" + escapeHtml(text) + "</p></main></body></html>";
 }
-
