@@ -66,7 +66,7 @@ export function ObsidianSetup({ client }: { client: Client }) {
 
   const showSettings = () => {
     close();
-    void openVaultWebPage(client, "settings").catch((e) => client.reportError(e, "open page"));
+    void openVaultWebPage(client, "settings").then(showSyncSection, (e) => client.reportError(e, "open page"));
   };
 
   // すでに同期している人には、続きを出さない
@@ -317,6 +317,13 @@ export function ObsidianSetup({ client }: { client: Client }) {
       )}
     </OnboardingShell>
   );
+}
+
+/** 設定のページが描かれたら、「Obsidian との連携」まで送る（ページは移ったあとに描かれるので、少し待つ） */
+function showSyncSection(tries = 20): void {
+  const section = document.querySelector(".vw-sync");
+  if (section) section.scrollIntoView({ block: "start" });
+  else if (tries > 0) setTimeout(() => showSyncSection(tries - 1), 100);
 }
 
 /** 保管庫にするフォルダの場所。省略せず、入りきらなければ折り返す */

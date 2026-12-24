@@ -3599,6 +3599,17 @@ html[data-theme="dark"] {
   min-height: min(calc(100dvh - 32px), 680px);
 
   .vw-ob-bottom { margin-top: auto; }
+
+  // 低い窓では中身がはみ出すことがある。ボタンはいつも見えるよう、下に留める
+  @media (max-height: 760px) {
+    .vw-ob-bottom {
+      position: sticky;
+      bottom: -16px;
+      gap: 10px;
+      padding: 10px 0 12px;
+      background: var(--root-background-color);
+    }
+  }
 }
 
 .vw-ob-eyebrow {
