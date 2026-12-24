@@ -20,6 +20,7 @@ import type { BootConfig } from "./types/ui.ts";
 import { BoxProxy } from "./lib/box_proxy.ts";
 import { exportKey, importKey } from "@silverbulletmd/silverbullet/lib/crypto";
 import "./debug.ts";
+import { loadWithRetry, reportSlowBoot, showBootFailed } from "./vault_web_boot.ts";
 import { waitForControl } from "./vault_web_service_worker.ts";
 import { registerVaultWebHome } from "./vault_web_home.ts";
 import { language, t } from "./vault_web_i18n.ts";
@@ -75,8 +76,10 @@ async function findEncryptionKey(
 }
 
 // vault-web: safeRun は例外を console に出すだけなので、起動が止まった例外をここで報告する
+reportSlowBoot();
 safeRun(() => bootApp().catch((e) => {
   reportException(e);
+  showBootFailed();
   throw e;
 }));
 
@@ -98,18 +101,21 @@ async function bootApp() {
   const clientProxy = new BoxProxy({});
   let bootstrapLuaScriptPages: string[] = [];
   try {
-    let configJSONText: string;
-    [configJSONText, ...bootstrapLuaScriptPages] = await Promise.all([
-      cachedFetch(".config"),
-      cachedFetch(".fs/Library/Std/APIs/Schema.md"),
-      cachedFetch(".fs/Library/Std/Config.md"),
-      cachedFetch(".fs/Library/Std/APIs/Tag.md"),
-      // vault-web: 更新ボタン。初回の索引を待たずに出す
-      cachedFetch(".fs/Library/Std/Rootlore/Home.md"),
-      // vault-web: vault の CONFIG.md の Lua は動かさない（最後の1つは CONFIG として扱われるので空を置く）
-      Promise.resolve(""),
-    ]);
-    bootConfig = JSON.parse(configJSONText);
+    // vault-web: 失敗したら、ここだけをやり直す（vault_web_boot.ts）
+    await loadWithRetry(async () => {
+      let configJSONText: string;
+      [configJSONText, ...bootstrapLuaScriptPages] = await Promise.all([
+        cachedFetch(".config"),
+        cachedFetch(".fs/Library/Std/APIs/Schema.md"),
+        cachedFetch(".fs/Library/Std/Config.md"),
+        cachedFetch(".fs/Library/Std/APIs/Tag.md"),
+        // vault-web: 更新ボタン。初回の索引を待たずに出す
+        cachedFetch(".fs/Library/Std/Rootlore/Home.md"),
+        // vault-web: vault の CONFIG.md の Lua は動かさない（最後の1つは CONFIG として扱われるので空を置く）
+        Promise.resolve(""),
+      ]);
+      bootConfig = JSON.parse(configJSONText);
+    });
     // vault-web: 画面の言語を、同梱の見本（デモ）を選ぶのに使う（Service Worker に届ける）
     bootConfig!.uiLanguage = language;
     if (!navigator.serviceWorker) bootConfig!.disableServiceWorker = true;
@@ -121,23 +127,18 @@ async function bootApp() {
       bootConfig!.githubRepo ?? { owner: "", repo: "", branch: "", disconnected: true },
     );
   } catch (e: any) {
-    if (e.message === offlineError.message) {
-      alert(
-        "Could not process config and no cached copy, please connect to the Internet",
-      );
-      return;
-    }
     if (e.message === notAuthenticatedError.message) {
       // A redirect to the login page is already under way; stop booting.
       return;
     }
-    // Anything else (e.g. no space is bound at this URL, so `.config` 404s and
+    // Offline without a cached copy, or anything else (e.g. no space is bound at this URL, so `.config` 404s and
     // parses as empty) leaves bootConfig undefined. Falling through would throw
     // an opaque TypeError further down and bury the real cause — stop here and
     // report what actually failed.
     console.error("Could not load boot config:", e);
     reportException(e);
-    alert(`Could not load this space: ${e.message}`);
+    // vault-web: デスクトップ版では alert が出ない（アプリの許可が無い）ので、画面の中に出す
+    showBootFailed();
     return;
   }
   // vault-web: アプリでも開いてみる。ログインしていないときは、見本のノートかもしれないので content_manager.ts が決める
@@ -166,9 +167,8 @@ async function bootApp() {
       );
     } catch (e: any) {
       console.error("Boot error", e);
-      alert(
-        "Could not load boot scripts, even without CONFIG, check your browser's logs",
-      );
+      reportException(e);
+      showBootFailed();
       return;
     }
   }
