@@ -974,7 +974,11 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, at).unwrap();
         #[cfg(windows)]
-        assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(target).stdout(Stdio::null()).status().unwrap().success());
+        {
+            // mklink は、場所の中の / をオプションの始まりと読む。区切りを \ にそろえて渡す
+            let plain = |p: &Path| p.components().collect::<PathBuf>();
+            assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(plain(at)).arg(plain(target)).stdout(Stdio::null()).status().unwrap().success());
+        }
     }
 
     #[test]
