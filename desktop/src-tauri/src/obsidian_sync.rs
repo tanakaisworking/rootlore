@@ -125,9 +125,22 @@ impl Places {
 
 fn load_config(places: &Places) -> Option<SyncConfig> {
     let text = std::fs::read_to_string(places.config.join("sync.json")).ok()?;
-    let config: SyncConfig = serde_json::from_str(&text).ok()?;
+    let mut config: SyncConfig = serde_json::from_str(&text).ok()?;
+    if let Some(path) = plain_path(&config.path.to_string_lossy()) {
+        config.path = path.into();
+    }
     // id は状態の置き場所の名前になる。英数字だけ受け付ける（ほかの場所を読まない）
     (!config.id.is_empty() && config.id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(config)
+}
+
+/// Windows の CLI は、同期フォルダを \\?\C:\… の形（canonicalize の結果）で覚える。この形のままだと、Obsidian は登録済みの保管庫と
+/// 見分けられず「Vault not found.」を出し、フォルダを選ぶ画面にも貼り付けられない。ふだんの形（C:\…、\\server\…）に直す
+fn plain_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    match rest.strip_prefix(r"UNC\") {
+        Some(share) => Some(format!(r"\\{share}")),
+        None => (rest.as_bytes().get(1) == Some(&b':')).then(|| rest.to_string()),
+    }
 }
 
 /// 常駐が動いているか。CLI の常駐は daemon.lock を持ち続ける（強制終了しても OS が外す）。
@@ -811,6 +824,15 @@ mod tests {
         assert_eq!(o.default_folder, root.join("home").join("Documents").join("Rootlore").join("vault").to_string_lossy());
         assert_eq!(default_folder(Path::new("/h"), true, Some("..")), Path::new("/h/Documents/Rootlore"));
         assert_eq!(default_folder(Path::new("/h"), true, Some("a/b")), Path::new("/h/Documents/Rootlore"));
+    }
+
+    #[test]
+    fn windows_long_path_prefixes_are_removed() {
+        assert_eq!(plain_path(r"\\?\C:\Users\me\Vault").as_deref(), Some(r"C:\Users\me\Vault"));
+        assert_eq!(plain_path(r"\\?\UNC\server\share\Vault").as_deref(), Some(r"\\server\share\Vault"));
+        assert_eq!(plain_path(r"\\?\Volume{1}\x"), None);
+        assert_eq!(plain_path(r"C:\Users\me"), None);
+        assert_eq!(plain_path("/Users/me/Vault"), None);
     }
 
     #[test]
