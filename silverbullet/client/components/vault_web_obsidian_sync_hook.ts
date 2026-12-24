@@ -5,6 +5,7 @@ import type { Client } from "../client.ts";
 import {
   type CheckedPreview,
   type FailureKind,
+  type FolderState,
   failureKind,
   failureText,
   openResultText,
@@ -12,7 +13,6 @@ import {
   type SyncAction,
   type SyncActionResult,
   type SyncOverview,
-  type SyncPreview,
   type SyncProgress,
   syncNative,
 } from "../vault_web_obsidian_sync.ts";
@@ -24,7 +24,7 @@ const REFRESH_MS = 5000;
 const PROGRESS_MS = 500;
 
 /** preview は初回の「比べる」の失敗（初回の画面では、その手順の中に出す） */
-export type SyncMessage = { text: string; detail?: string; login?: boolean; preview?: boolean };
+export type SyncMessage = { text: string; /** 失敗ではなく、次にすることの案内 */ info?: boolean; detail?: string; login?: boolean; preview?: boolean };
 
 /** 取り込み（init）の間だけ、本体から進み具合を読み直す。それ以外は null */
 function useInitProgress(client: Client, busy: SyncAction | null): SyncProgress | null {
@@ -121,25 +121,46 @@ export function useObsidianSync(client: Client, active = true) {
    * 始める前に、何も変えずにフォルダと GitHub を比べる（rootlore sync init --dry-run --json）。
    * login を渡すと、ログインが要るときはブラウザでのログインに続けて、もう一度比べる
    */
-  const check = async ({ login = false } = {}): Promise<SyncPreview | null> => {
+  const check = async ({ login = false } = {}): Promise<CheckedPreview | null> => {
     setMessage(null);
     setChecked(null);
-    try {
-      let step = await runOne({ action: "preview", folder });
+    let target = folder;
+    const compare = async () => {
+      let step = await runOne({ action: "preview", folder: target });
       if (login && step.failed === "login") {
         setMessage(null);
         if ((await runOne({ action: "login" })).failed) return null;
-        step = await runOne({ action: "preview", folder });
+        step = await runOne({ action: "preview", folder: target });
       }
       if (!step.result) return null;
       const preview = parsePreview(step.result.output);
       if (!preview) {
         client.reportError(new Error("obsidian sync preview: unreadable output"), "obsidian sync action");
         setMessage({ text: failureText("other"), preview: true });
-        return null;
       }
-      setChecked({ folder, preview });
       return preview;
+    };
+    try {
+      let preview = await compare();
+      if (!preview) return null;
+      if (picked === null) {
+        // 同期のログインで選んだリポジトリがアプリと違うと、既定のフォルダ名もそのリポジトリの名前に変わる。そのフォルダで比べ直す
+        const next = await syncNative.overview();
+        setOverview(next);
+        if (next.defaultFolder !== target) {
+          target = next.defaultFolder;
+          preview = await compare();
+          if (!preview) return null;
+        }
+      }
+      // 様子を確かめられないときは、ファイルがあるものとして確認を取る
+      const state = await syncNative.folderState(target).catch((e): FolderState => {
+        client.reportError(e, "obsidian sync folder state");
+        return { new: false, cloud: false };
+      });
+      const result = { folder: target, preview, state };
+      setChecked(result);
+      return result;
     } catch (e) {
       client.reportError(e, "obsidian sync action");
       setMessage({ text: failureText("other"), preview: true });
@@ -149,11 +170,11 @@ export function useObsidianSync(client: Client, active = true) {
     }
   };
 
-  /** 同期を始める（取り込みと、自動起動の登録） */
-  const start = async (): Promise<boolean> => {
+  /** 同期を始める（取り込みと、自動起動の登録）。target は比べ終えたフォルダ */
+  const start = async (target: string): Promise<boolean> => {
     setStarting(true);
     try {
-      return await run(startActions(loaded ?? { configured: false }).map((action) => action === "init" ? { action, folder } : { action }));
+      return await run(startActions(loaded ?? { configured: false }).map((action) => action === "init" ? { action, folder: target } : { action }));
     } finally {
       setStarting(false);
     }
@@ -176,7 +197,7 @@ export function useObsidianSync(client: Client, active = true) {
     try {
       const result = await syncNative.openInObsidian(note);
       const text = openResultText(result);
-      if (text) setMessage({ text });
+      if (text) setMessage({ text, info: result === "choose" });
       return result;
     } catch (e) {
       client.reportError(e, "open in obsidian");

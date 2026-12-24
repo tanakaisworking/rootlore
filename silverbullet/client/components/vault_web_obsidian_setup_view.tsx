@@ -2,7 +2,7 @@
 // 出し分けと文言は vault_web_obsidian_setup.ts、同期を始める処理は設定の「Obsidian との連携」と共通（vault_web_obsidian_sync_hook.ts）。
 // 閉じても、始めた同期は続く（この部品は画面を閉じても残り、開き直すと途中の様子が出る）。
 import { Button } from "@silverbulletmd/silverbullet/ui";
-import type { ComponentChildren } from "preact";
+import { type ComponentChildren, Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AlertTriangle, Check, Download, ExternalLink, Folder } from "preact-feather";
 import type { Client } from "../client.ts";
@@ -20,7 +20,7 @@ import {
   shouldShowObsidianSetup,
 } from "../vault_web_obsidian_setup.ts";
 import { isDesktopApp } from "./vault_web_feedback_view.tsx";
-import { CopyRow } from "./vault_web_mcp_section.tsx";
+import { CopyButton } from "./vault_web_mcp_section.tsx";
 import { useObsidianSync } from "./vault_web_obsidian_sync_hook.ts";
 import { PreviewTable, StartProgress, SyncOffCheck } from "./vault_web_obsidian_sync_section.tsx";
 import { ObsidianArt } from "./vault_web_onboarding_art.tsx";
@@ -49,7 +49,11 @@ export function ObsidianSetup({ client }: { client: Client }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const sync = useObsidianSync(client, desktop && mode !== "closed");
-  const { loaded, busy, message } = sync;
+  const { busy, message } = sync;
+  // 様子を1回読めなかっただけで、開いている画面を閉じない
+  const last = useRef(sync.loaded);
+  if (sync.loaded) last.current = sync.loaded;
+  const loaded = last.current;
   const ready = !!loaded?.supported && loaded.cli;
   const visible = mode !== "closed" && (!desktop || (ready && (mode === "open" || !loaded.configured)));
 
@@ -101,32 +105,36 @@ export function ObsidianSetup({ client }: { client: Client }) {
 
   if (!visible || settled) return null;
 
-  const go = async () => {
+  const go = async (target: string) => {
     setStep("progress");
-    if (await sync.start()) setStep("open");
+    if (await sync.start(target)) setStep("open");
   };
   const begin = async ({ login = false } = {}) => {
     // 取り込みまで済んでいるやり直し（自動起動の登録だけが残っている）は、比べ直さない
-    if (loaded?.configured) return go();
+    if (loaded?.configured) return go(sync.folder);
     setStep("progress");
     if (login && !(await sync.run([{ action: "login" }]))) return;
-    const preview = await sync.check({ login: true });
-    if (!preview) return;
-    // 様子を確かめられないときは、ファイルがあるものとして確認を取る
-    const state = await syncNative.folderState(sync.folder).catch(() => "used" as const);
-    const why = reviewNeeded(state, preview, client.bootConfig.githubRepo);
+    const checked = await sync.check({ login: true });
+    if (!checked) return;
+    const why = reviewNeeded(checked, client.bootConfig.githubRepo);
     setReview(why);
     if (why) return setStep("review");
-    return go();
+    return go(checked.folder);
   };
   const change = async () => {
     if (await sync.pick()) setStep("folder");
   };
 
   const failed = step === "progress" && busy === null && !sync.starting && message !== null;
-  const text = setupText(!desktop ? "app" : failed ? "failed" : step, review);
+  const registered = !!loaded?.inObsidian;
+  const text = setupText(!desktop ? "app" : failed ? "failed" : step, { review, registered });
+  const { checked } = sync;
   const folder = loaded?.folder ?? sync.folder;
-  const preview = sync.checked?.preview;
+  const pathField = (
+    <FolderPath client={client} folder={folder}>
+      {step === "folder" && <Button onClick={() => void change()}>{t("変更…", "Change…")}</Button>}
+    </FolderPath>
+  );
 
   let content: ComponentChildren = null;
   let actions: ComponentChildren;
@@ -140,20 +148,18 @@ export function ObsidianSetup({ client }: { client: Client }) {
   } else if (step === "folder") {
     content = (
       <div className="vw-ob-panel">
-        <CopyRow client={client} label={t("保管庫にするフォルダ", "Folder for your vault")} icon={<Folder size={14} />} text={folder}>
-          <Button onClick={() => void change()}>{t("変更…", "Change…")}</Button>
-        </CopyRow>
+        {pathField}
         <p className="vw-dialog-note">
           {t("今の保管庫を使うときは「変更」で選びます。", "To use a vault you already have, choose it with Change.")}
         </p>
       </div>
     );
     actions = <Button variant="primary" class="vw-ob-action" onClick={() => void begin()}>{t("同期を始める", "Start syncing")}</Button>;
-  } else if (step === "review" && preview) {
+  } else if (step === "review" && checked) {
     content = (
       <div className="vw-ob-panel">
-        <p className="vw-sync-path">{folder}</p>
-        <PreviewTable preview={preview} />
+        <p className="vw-sync-path">{breakable(checked.folder)}</p>
+        <PreviewTable checked={checked} />
         {review?.used && (
           <div className="vw-ob-panel-gap">
             <SyncOffCheck checked={sync.syncOff} onChange={sync.setSyncOff} />
@@ -164,23 +170,23 @@ export function ObsidianSetup({ client }: { client: Client }) {
     actions = (
       <>
         {review?.repo
-          ? <Button class="vw-ob-action" onClick={() => void begin({ login: true })}>{t("リポジトリを選び直す", "Choose again")}</Button>
-          : <Button class="vw-ob-action" onClick={() => void change()}>{t("フォルダを変更…", "Change folder…")}</Button>}
-        <Button variant="primary" class="vw-ob-action" disabled={review?.used && !sync.syncOff} onClick={() => void go()}>
-          {t("この内容で始める", "Start syncing")}
+          ? <Button variant="primary" class="vw-ob-action" onClick={() => void begin({ login: true })}>{t("リポジトリを選び直す", "Choose repository again")}</Button>
+          : <Button variant={review?.cloud ? "primary" : undefined} class="vw-ob-action" onClick={() => void change()}>{t("フォルダを変更…", "Change folder…")}</Button>}
+        <Button
+          variant={review?.repo || review?.cloud ? undefined : "primary"}
+          class="vw-ob-action"
+          disabled={review?.used && !sync.syncOff}
+          onClick={() => void go(checked.folder)}
+        >
+          {review?.repo || review?.cloud ? t("このまま始める", "Start anyway") : t("この内容で始める", "Start syncing")}
         </Button>
       </>
     );
   } else if (step === "progress") {
     content = (
       <div className="vw-ob-panel">
-        <ProgressSteps busy={busy} failed={failed} configured={!!loaded?.configured} checked={!!preview} />
-        {busy === "login" && (
-          <p className="vw-dialog-note">
-            {t("ブラウザで GitHub にログインし、同じリポジトリを選んでください", "In your browser, sign in with GitHub and choose the same repository")}
-            {client.bootConfig.githubRepo && <strong> {client.bootConfig.githubRepo.owner}/{client.bootConfig.githubRepo.repo}</strong>}
-          </p>
-        )}
+        <ProgressSteps busy={busy} failed={failed} configured={!!loaded?.configured} checked={!!checked} />
+        {busy === "login" && <SignInNote repo={client.bootConfig.githubRepo} />}
         <StartProgress view={startProgressView(busy, sync.progress)} />
         {failed && (
           <div className="vw-sync-message" role="alert">
@@ -195,7 +201,13 @@ export function ObsidianSetup({ client }: { client: Client }) {
         )}
       </div>
     );
-    actions = failed && (
+    actions = busy === "login"
+      ? (
+        <Button class="vw-ob-action" onClick={() => void syncNative.cancelLogin().catch((e) => client.reportError(e, "cancel sync login"))}>
+          {t("ログインをやめる", "Cancel sign-in")}
+        </Button>
+      )
+      : failed && (
       <>
         {!loaded?.configured && (
           <Button class="vw-ob-action" onClick={() => void change()}>{t("フォルダを変更…", "Change folder…")}</Button>
@@ -207,7 +219,7 @@ export function ObsidianSetup({ client }: { client: Client }) {
     const missing = opened === "not-installed";
     content = (
       <div className="vw-ob-panel">
-        {missing
+        {registered ? null : missing
           ? (
             <p className="vw-connect-error" role="alert">
               {t(
@@ -226,9 +238,9 @@ export function ObsidianSetup({ client }: { client: Client }) {
               <li>{t("このフォルダを選ぶ", "Choose this folder")}</li>
             </ol>
           )}
-        <CopyRow client={client} label={t("保管庫にするフォルダ", "Folder for your vault")} icon={<Folder size={14} />} text={folder} />
-        {!missing && <p className="vw-dialog-note">{pasteHint()}</p>}
-        {message && !missing && <p className="vw-connect-error" role="alert">{message.text}</p>}
+        {pathField}
+        {!missing && !registered && <p className="vw-dialog-note">{pasteHint()}</p>}
+        {message && !message.info && !missing && <p className="vw-connect-error" role="alert">{message.text}</p>}
       </div>
     );
     const openObsidian = () => void sync.open().then(setOpened);
@@ -259,8 +271,8 @@ export function ObsidianSetup({ client }: { client: Client }) {
       <div className="vw-ob-panel">
         <p className="vw-dialog-note">
           {t(
-            "Rootlore を閉じても、同期は続きます。同じフォルダで Obsidian Sync や iCloud を使うと変更がぶつかるため、オフのままにしてください。",
-            "Sync keeps going after you close Rootlore. Leave Obsidian Sync and iCloud off for this folder, because their changes would collide.",
+            "同じフォルダで Obsidian Sync や iCloud を使うと変更がぶつかるため、オフのままにしてください。",
+            "Leave Obsidian Sync and iCloud off for this folder, because their changes would collide.",
           )}
         </p>
       </div>
@@ -281,14 +293,21 @@ export function ObsidianSetup({ client }: { client: Client }) {
   return (
     <OnboardingShell
       dialogRef={dialogRef}
+      steady
       stageKey={step}
       skipLabel={desktop && step === "folder" ? t("あとで", "Not now") : t("閉じる", "Close")}
       onSkip={close}
       dots={desktop ? { index: dotOf[step], count: 3 } : undefined}
       actions={actions}
     >
-      {step !== "review" && <ObsidianArt stage={step === "done" && loaded?.inObsidian ? "done" : step === "done" || step === "open" ? "open" : "plan"} />}
-      <SlideText title={text.title} body={text.body} headingRef={headingRef} compact />
+      {step !== "review" && <ObsidianArt stage={step === "done" ? (registered ? "done" : "folder") : step === "open" ? "open" : "plan"} />}
+      <SlideText
+        eyebrow={t("Obsidian のセットアップ", "Set up Obsidian")}
+        title={text.title}
+        body={text.body}
+        headingRef={headingRef}
+        compact
+      />
       {content}
       {desktop && step === "folder" && (
         <p className="vw-dialog-note vw-ob-later">
@@ -299,11 +318,59 @@ export function ObsidianSetup({ client }: { client: Client }) {
   );
 }
 
-/** 選ぶ画面に、写した場所を貼り付ける方法 */
+/** 長い場所を、区切りで折り返せるようにする */
+function breakable(path: string): ComponentChildren {
+  return path.split(/(?<=[/\\])/).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ));
+}
+
+/** 保管庫にするフォルダの場所。省略せず、入りきらなければ折り返す */
+function FolderPath({ client, folder, children }: { client: Client; folder: string; children?: ComponentChildren }) {
+  const label = t("保管庫にするフォルダ", "Folder for your vault");
+  return (
+    <div className="vw-ob-path" data-wide={children ? "" : undefined}>
+      <div>
+        <p className="vw-mcp-label">
+          <span className="vw-mcp-label-icon" aria-hidden="true"><Folder size={14} /></span>
+          <span>{label}</span>
+        </p>
+        <p className="vw-sync-path">{breakable(folder)}</p>
+      </div>
+      <div className="vw-ob-path-buttons">
+        <CopyButton client={client} label={label} text={folder} />
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** 同期用のログインが、もう一度要る理由 */
+function SignInNote({ repo }: { repo?: { owner: string; repo: string } | null }) {
+  return (
+    <p className="vw-dialog-note">
+      {t("同期用に、もう一度ログインします。", "Sync needs its own sign-in. ")}
+      {repo
+        ? (
+          <>
+            {t("ブラウザで、同じ ", "In your browser, choose the same repository, ")}
+            <strong>{repo.owner}/{repo.repo}</strong>
+            {t(" を選んでください。", ".")}
+          </>
+        )
+        : t("ブラウザで続けてください。", "Continue in your browser.")}
+    </p>
+  );
+}
+
+/** 選ぶ画面に、コピーした場所を貼り付ける方法 */
 function pasteHint(): string {
   return /Windows/.test(globalThis.navigator?.userAgent ?? "")
-    ? t("「写す」で写した場所は、選ぶ画面の「フォルダー」欄に貼り付けられます。", "Tip: Copy the location, then paste it into the Folder box.")
-    : t("「写す」で写した場所は、選ぶ画面で ⌘⇧G を押すと貼り付けられます。", "Tip: Copy the location, press ⌘⇧G in the file window, then paste.");
+    ? t("「コピー」した場所は、選ぶ画面の「フォルダー」欄に貼り付けられます。", "Tip: Copy the location, then paste it into the Folder box.")
+    : t("「コピー」した場所は、選ぶ画面で ⌘⇧G を押すと貼り付けられます。", "Tip: Copy the location, press ⌘⇧G in the file window, then paste.");
 }
 
 function LinkButton({ href, icon, children }: { href: string; icon: ComponentChildren; children: ComponentChildren }) {

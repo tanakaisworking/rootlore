@@ -120,6 +120,8 @@ export function OnboardingShell(p: {
   /** 変わると、中身を入れ替えて最初から見せる */
   stageKey: string | number;
   skipLabel: string;
+  /** 中身の高さが画面ごとに違っても、ロゴとボタンの位置を動かさない */
+  steady?: boolean;
   onSkip: () => void;
   dots?: { index: number; count: number };
   actions: ComponentChildren;
@@ -133,7 +135,7 @@ export function OnboardingShell(p: {
       aria-labelledby="vw-ob-title"
       ref={p.dialogRef}
     >
-      <div className="vw-ob-inner">
+      <div className="vw-ob-inner" data-steady={p.steady ? "" : undefined}>
         <div className="vw-ob-top">
           <span className="vw-ob-brand">
             <img
@@ -180,7 +182,9 @@ export function OnboardingShell(p: {
 }
 
 /** 見出しと本文。本文は文ごとに折り返す。compact は、下に操作が続く画面用（行数をそろえる余白を取らない） */
-export function SlideText({ title, body, headingRef, compact }: {
+export function SlideText({ eyebrow, title, body, headingRef, compact }: {
+  /** 見出しの上に小さく添える、案内の名前 */
+  eyebrow?: string;
   title: string;
   body: string;
   headingRef?: { current: HTMLHeadingElement | null };
@@ -188,6 +192,7 @@ export function SlideText({ title, body, headingRef, compact }: {
 }) {
   return (
     <>
+      {eyebrow && <p className="vw-ob-eyebrow">{eyebrow}</p>}
       <h2 id="vw-ob-title" className="vw-ob-title" data-compact={compact ? "" : undefined} tabIndex={-1} ref={headingRef}>
         {title}
       </h2>

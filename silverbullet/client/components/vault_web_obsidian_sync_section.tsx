@@ -41,7 +41,6 @@ import {
   type SyncAction,
   type OpenResult,
   type SyncOverview,
-  type SyncPreview,
   type SyncProgress,
   type StartProgressView,
   startProgressView,
@@ -86,8 +85,8 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
   const current = syncScreen(overview);
   const screen = starting && current === "ready" ? "setup" : current;
   const messageView = message && (
-    <div className="vw-sync-message" role="alert">
-      <p className="vw-connect-error">{message.text}</p>
+    <div className="vw-sync-message" role={message.info ? "status" : "alert"}>
+      <p className={message.info ? "vw-dialog-note" : "vw-connect-error"}>{message.text}</p>
       {message.login && (
         <Button disabled={busy !== null} onClick={() => void run([{ action: "login" }])}>
           <IconLabel icon={<LogIn size={14} />}>
@@ -138,7 +137,7 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
           onSyncOff={setSyncOff}
           onCheck={() => void check()}
           onPick={() => void pick()}
-          onStart={() => void start()}
+          onStart={() => void start(folder)}
         />
       )}
       {screen === "ready" && loaded && (
@@ -202,7 +201,7 @@ function SetupView({ folder, busy, progress, checked, checkMessage, syncOff, onS
         </div>
         {checkMessage}
         {preview && (
-          <PreviewTable preview={preview} />
+          <PreviewTable checked={checked!} />
         )}
       </li>
       <li data-done={syncOff ? "" : undefined}>
@@ -230,9 +229,17 @@ function SetupView({ folder, busy, progress, checked, checkMessage, syncOff, onS
 }
 
 /** 比べた結果。何を送り、取り込み、食い違いをどうするかの件数（設定と案内の両方が、始める前に出す） */
-export function PreviewTable({ preview }: { preview: SyncPreview }) {
+export function PreviewTable({ checked: { preview, state } }: { checked: CheckedPreview }) {
   return (
     <>
+      {state.cloud && (
+        <p className="vw-connect-error" role="alert">
+          {t(
+            "このフォルダは、iCloud か OneDrive が同期している場所にあります。同じファイルを2つのサービスが同期すると、食い違いや消失が起きることがあります。別の場所を選ぶことをおすすめします。",
+            "This folder is in a place that iCloud or OneDrive syncs. When two services sync the same files, you can get conflicts or lose files. We recommend choosing another location.",
+          )}
+        </p>
+      )}
       <p className="vw-sync-preview-repo">
         {t("リポジトリ", "Repository")}: {preview.repo} ({preview.branch})
       </p>

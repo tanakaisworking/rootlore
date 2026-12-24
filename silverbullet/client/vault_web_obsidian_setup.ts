@@ -6,7 +6,7 @@
 // - 飛ばした・終えたら印を「済み」にして、二度と自動では出さない。設定からはいつでも開ける
 import { t } from "./vault_web_i18n.ts";
 import { isHomePath, type OnboardingBoot, type OnboardingEntry } from "./vault_web_onboarding.ts";
-import type { SyncAction, SyncOverview, SyncPreview } from "./vault_web_obsidian_sync.ts";
+import type { CheckedPreview, SyncAction, SyncOverview } from "./vault_web_obsidian_sync.ts";
 
 export const obsidianSetupKey = "vw-obsidian-setup";
 /** 設定と案内のボタンが出す合図。画面の部品が受ける */
@@ -62,11 +62,8 @@ export function startActions(overview: Pick<SyncOverview, "configured">): SyncAc
   return overview.configured ? ["install"] : ["init", "install"];
 }
 
-/** フォルダの様子（本体の sync_folder_state）。new は、まだ無いか空で、ほかの保管庫の中でもないフォルダ */
-export type FolderState = "new" | "used";
-
-/** 確認が要る理由。used は、すでにファイルがある。repo は、アプリと同期のログインで選んだリポジトリが違う（両方の名前） */
-export type Review = { used: boolean; repo: { app: string; sync: string } | null };
+/** 確認が要る理由。used は、すでにファイルがある。cloud は、iCloud や OneDrive が同期している場所にある。repo は、アプリと同期のログインで選んだリポジトリが違う（両方の名前） */
+export type Review = { used: boolean; cloud: boolean; repo: { app: string; sync: string } | null };
 
 /**
  * 始める前に、比べた結果を見せて確認を取るか。null なら、そのまま始めてよい。
@@ -75,22 +72,24 @@ export type Review = { used: boolean; repo: { app: string; sync: string } | null
  * 同期のログインで選んだリポジトリが、アプリで開いているものと違うときも、取り違えに気づけるよう止める
  */
 export function reviewNeeded(
-  folder: FolderState,
-  preview: SyncPreview,
+  { preview, state }: Pick<CheckedPreview, "preview" | "state">,
   appRepo: { owner: string; repo: string } | null | undefined,
 ): Review | null {
   const app = appRepo ? `${appRepo.owner}/${appRepo.repo}` : null;
   const repo = app && preview.repo.toLowerCase() !== app.toLowerCase() ? { app, sync: preview.repo } : null;
   const touched = preview.same + preview.localOnly + preview.differ + preview.held + preview.paused + preview.other;
-  const used = folder !== "new" || touched > 0;
-  return used || repo ? { used, repo } : null;
+  const used = !state.new || touched > 0;
+  return used || state.cloud || repo ? { used, cloud: state.cloud, repo } : null;
 }
 
 export type SetupStep = "folder" | "progress" | "review" | "open" | "done";
 
 export type SetupText = { title: string; body: string };
 
-export function setupText(step: SetupStep | "app" | "failed", review: Review | null = null): SetupText {
+export function setupText(
+  step: SetupStep | "app" | "failed",
+  { review = null, registered = false }: { review?: Review | null; registered?: boolean } = {},
+): SetupText {
   switch (step) {
     case "folder":
       return {
@@ -121,22 +120,24 @@ export function setupText(step: SetupStep | "app" | "failed", review: Review | n
         }
         : {
           title: t("始める前に確認してください", "Check before you start"),
-          body: t(
-            "このフォルダには、すでにファイルがあります。\nまだ何も変えていません。",
-            "This folder already has files.\nNothing has changed yet.",
-          ),
+          body: (review?.used ? t("このフォルダには、すでにファイルがあります。\n", "This folder already has files.\n") : "") +
+            t("まだ何も変えていません。", "Nothing has changed yet."),
         };
     case "open":
       return {
         title: t("Obsidian でフォルダを開く", "Open the folder in Obsidian"),
-        body: t("最初の1回だけ、保管庫として登録します。", "You only need to add it as a vault once."),
+        body: registered
+          ? t("このフォルダは、もう保管庫として登録されています。", "This folder is already a vault in Obsidian.")
+          : t("最初の1回だけ、保管庫として登録します。", "You only need to add it as a vault once."),
       };
     case "done":
       return {
-        title: t("フォルダと GitHub がつながりました", "Your folder is connected to GitHub"),
+        title: registered
+          ? t("Obsidian と GitHub がつながりました", "Obsidian and GitHub are connected")
+          : t("フォルダと GitHub がつながりました", "Your folder is connected to GitHub"),
         body: t(
-          "フォルダの変更は、書き終えて数秒ほどで GitHub へ。\nGitHub の変更は、1分ほどでフォルダへ届きます。",
-          "Edits in the folder reach GitHub a few seconds after you stop typing.\nChanges on GitHub usually arrive in the folder within a minute.",
+          "これからも、Rootlore を閉じても同期は続きます。\nフォルダの変更は、書き終えて数秒ほどで GitHub へ。\nGitHub の変更は、1分ほどでフォルダへ届きます。",
+          "Sync keeps going from now on, even after you close Rootlore.\nEdits in the folder reach GitHub a few seconds after you stop typing.\nChanges on GitHub usually arrive in the folder within a minute.",
         ),
       };
     case "app":

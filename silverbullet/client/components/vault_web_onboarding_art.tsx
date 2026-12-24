@@ -343,9 +343,10 @@ function CheckBadge({ x, y }: { x: number; y: number }) {
 
 /**
  * Obsidian のセットアップ: GitHub ⇄ パソコンのフォルダ ⇄ Obsidian。
- * 今の画面で作るつながりをアクセント色にし、できたつながりには印を付ける
+ * 今の画面で作るつながりをアクセント色にし、できたつながりには印を付ける。
+ * folder は、フォルダまではつながり、Obsidian での登録を確かめられていない終わりの画面
  */
-export function ObsidianArt({ stage }: { stage: "plan" | "open" | "done" }) {
+export function ObsidianArt({ stage }: { stage: "plan" | "open" | "folder" | "done" }) {
   const y = 62;
   return (
     <svg viewBox="0 0 390 130" className="vw-ob-art vw-ob-art-flat" aria-hidden="true" focusable="false">
@@ -353,7 +354,7 @@ export function ObsidianArt({ stage }: { stage: "plan" | "open" | "done" }) {
       <BothWays from={112} to={158} y={y} on={stage !== "open"} />
       <FolderNode x={204} y={y} />
       <Label x={204} y={y + 48} text={t("フォルダ", "Folder")} />
-      <BothWays from={250} to={296} y={y} on={stage !== "plan"} />
+      <BothWays from={250} to={296} y={y} on={stage === "open" || stage === "done"} />
       <g transform={`translate(338 ${y}) scale(1.6)`}>
         <Gem x={0} y={0} />
       </g>

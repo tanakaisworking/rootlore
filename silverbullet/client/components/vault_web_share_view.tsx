@@ -32,12 +32,12 @@ export function ShareView({ client }: { client: Client }) {
     try {
       await copyToClipboard(post);
       setCopied(true);
-      client.ui.flashNotification(t("投稿文を写しました", "Copied the post"), "info");
+      client.ui.flashNotification(t("投稿文をコピーしました", "Copied the post"), "info");
     } catch (e) {
       client.reportError(e, "copy share text");
       client.ui.flashNotification(
         t(
-          "投稿文を写せませんでした。下の欄を選んで写してください。",
+          "投稿文をコピーできませんでした。下の欄を選んでコピーしてください。",
           "Couldn't copy the post. Select the text below and copy it.",
         ),
         "error",
@@ -72,7 +72,7 @@ export function ShareView({ client }: { client: Client }) {
         />
         <div className="vw-share-actions">
           <Button onClick={() => void copy()}>
-            {copied ? t("写しました", "Copied") : t("投稿文を写す", "Copy post")}
+            {copied ? t("コピーしました", "Copied") : t("投稿文をコピー", "Copy post")}
           </Button>
         </div>
       </section>

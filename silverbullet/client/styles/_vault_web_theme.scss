@@ -3587,14 +3587,49 @@ html[data-theme="dark"] {
 // Obsidian のセットアップ（components/vault_web_obsidian_setup_view.tsx）。下に操作が続くので、絵と文の高さを詰める
 .vw-ob-art-flat {
   aspect-ratio: 390 / 130;
-  max-height: clamp(84px, calc(100dvh - 520px), 140px);
+  max-height: clamp(84px, calc(100dvh - 575px), 140px);
   margin-top: 8px;
 }
 
 .vw-ob-link-on { color: var(--ui-accent-color); }
 .vw-ob-link-on path { opacity: 1; }
 
-.vw-ob-title[data-compact] { min-height: 0; margin: 10px 0 6px; }
+// 画面ごとに中身の高さが違っても、ロゴ・絵・ボタンを動かさない。高さは、いちばん長い画面が収まる値
+.vw-ob-inner[data-steady] {
+  min-height: min(calc(100dvh - 32px), 680px);
+
+  .vw-ob-bottom { margin-top: auto; }
+}
+
+.vw-ob-eyebrow {
+  margin: 10px 0 0;
+  color: var(--ui-accent-text-color, var(--ui-accent-color));
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.vw-ob-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--panel-border-color);
+  border-radius: 8px;
+  background: var(--root-background-color);
+
+  > div:first-child { flex: 1 1 240px; min-width: 0; }
+  p { margin: 0; }
+  .vw-sync-path { margin-top: 4px; font-size: 14px; line-height: 1.6; user-select: text; }
+}
+
+// 変更のボタンもある画面では、場所に1行をまるごと使う
+.vw-ob-path[data-wide] > div:first-child { flex-basis: 100%; }
+
+.vw-ob-path-buttons { display: flex; gap: 6px; }
+
+.vw-ob-title[data-compact] { min-height: 0; margin: 2px 0 6px; }
 .vw-ob-body[data-compact] { min-height: 0; }
 
 .vw-ob-panel {

@@ -43,35 +43,47 @@ export function localMcpConfigPath(userAgent: string): string {
     : "~/Library/Application Support/jp.hibachi.rootlore/mcp.json";
 }
 
-export function CopyRow({
-  client,
-  label,
-  icon,
-  text,
-  children,
-}: {
-  client: Client;
-  label: string;
-  icon?: ComponentChildren;
-  text: string;
-  /** 「写す」の右に並べるボタン */
-  children?: ComponentChildren;
-}) {
+/** 「コピー」のボタン。label は何をコピーするか（読み上げ用） */
+export function CopyButton({ client, label, text }: { client: Client; label: string; text: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
       await copyToClipboard(text);
       setCopied(true);
       globalThis.setTimeout(() => setCopied(false), 1800);
-      client.ui.flashNotification(t("写しました", "Copied"), "info");
+      client.ui.flashNotification(t("コピーしました", "Copied"), "info");
     } catch (e) {
       client.reportError(e, "copy mcp setting");
       client.ui.flashNotification(
-        t("写せませんでした。欄を選んで写してください。", "Couldn't copy. Select the text and copy it."),
+        t("コピーできませんでした。文字を選んでコピーしてください。", "Couldn't copy. Select the text and copy it."),
         "error",
       );
     }
   };
+  return (
+    <Button
+      class="vw-copy-button"
+      aria-label={`${copied ? t("コピーしました", "Copied") : t("コピー", "Copy")}: ${label}`}
+      onClick={() => void copy()}
+    >
+      <IconLabel icon={copied ? <Check size={14} /> : <Copy size={14} />}>
+        {copied ? t("コピーしました", "Copied") : t("コピー", "Copy")}
+      </IconLabel>
+    </Button>
+  );
+}
+
+function CopyRow({
+  client,
+  label,
+  icon,
+  text,
+}: {
+  client: Client;
+  label: string;
+  icon?: ComponentChildren;
+  text: string;
+}) {
   return (
     <div className="vw-mcp-row">
       <span className="vw-mcp-label">
@@ -87,16 +99,7 @@ export function CopyRow({
           spellcheck={false}
           onFocus={(e) => e.currentTarget.select()}
         />
-        <Button
-          class="vw-copy-button"
-          aria-label={`${copied ? t("写しました", "Copied") : t("写す", "Copy")}: ${label}`}
-          onClick={() => void copy()}
-        >
-          <IconLabel icon={copied ? <Check size={14} /> : <Copy size={14} />}>
-            {copied ? t("写しました", "Copied") : t("写す", "Copy")}
-          </IconLabel>
-        </Button>
-        {children}
+        <CopyButton client={client} label={label} text={text} />
       </div>
     </div>
   );
