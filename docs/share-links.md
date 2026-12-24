@@ -121,16 +121,16 @@ Shared pages are served from the same site as the app, so each response is locke
 
 ## Turning it on
 
-The feature ships turned off: `SHARE_ENABLED` is `"false"` in `wrangler.jsonc`. While it is false, `/s/` answers 404 for everything, the share controls do not show, and saves do not touch R2.
+`SHARE_ENABLED` in `wrangler.jsonc` has been `"true"` since 2026-12-24, and only the people in `SHARE_LOGINS` can turn sharing on. On a new instance, set it to `"false"` first and follow the steps below. While it is false, `/s/` answers 404 for everything, the share controls do not show, and saves do not touch R2.
 
 1. Create the bucket once with `npx wrangler r2 bucket create rootlore-shares`. The Worker cannot be deployed before it exists, because the binding is in `wrangler.jsonc`.
 2. Deploy the Worker with `npm run deploy`, with `SHARE_ENABLED` still `"false"`.
 3. Deploy the landing-page Worker (rootlore-bff) so that `/s` reaches this Worker.
 4. Check on the real site (with `SHARE_ENABLED` still `"false"`, nothing shows).
 5. Say who may turn sharing on. `SHARE_LOGINS` is not in `wrangler.jsonc` (the repository is public, so it does not hold account names). To test with a few people, store their logins as a secret before the deploy that turns sharing on: `npx wrangler secret put SHARE_LOGINS` (type `login1,login2` when it asks). A secret stays across deploys. Until it is set, nobody sees the controls. To change the list, run the command again. To open it to everyone, add `"SHARE_LOGINS": "*"` to `vars` in `wrangler.jsonc` and merge that to main. A variable and a secret cannot share a name: per Cloudflare's documentation, deploying the variable replaces the secret, and if the deploy refuses the name, run `npx wrangler secret delete SHARE_LOGINS` first. This switch has not been run against the real account yet, so check `/v/.config` after it.
-6. Turn it on by setting `SHARE_ENABLED` to `"true"` in `wrangler.jsonc`, merging that to main, and deploying with `npm run deploy`. Always deploy with `npm run deploy`, which builds the screen first. `npx wrangler deploy` alone does not build, so an old `dist` ships an old screen. A `--var` given only on the command line is lost at the next deploy (`SHARE_ENABLED` would go back to `"false"` and every shared page would answer 404), so change `SHARE_ENABLED` in the file.
+6. Turn it on by setting `SHARE_ENABLED` to `"true"` in `wrangler.jsonc`, merging that to main, and deploying with `npm run deploy`. Always deploy with `npm run deploy`, which builds the screen first. `npx wrangler deploy` alone does not build, so an old `dist` ships an old screen. A `--var` given only on the command line is lost at the next deploy, which uses the value in the file again, so change `SHARE_ENABLED` in the file.
 
-To turn it off again, set `SHARE_ENABLED` back to `"false"` and deploy. Shared pages stop being served at once, and the copies stay in the bucket until the owners turn sharing off. To delete everything, empty the bucket.
+To turn it off again, set `SHARE_ENABLED` back to `"false"`, deploy, and merge the same change to main. If main still says `"true"`, the next deploy turns sharing on again. Shared pages stop being served at once, and the copies stay in the bucket until the owners turn sharing off. To delete everything, empty the bucket.
 
 The Mac app does not show the controls yet, because its local server does not send `shareEnabled` in `/.config`. A later version will add the share endpoints to its allowlist (`desktop/src-tauri/src/local.rs`).
 

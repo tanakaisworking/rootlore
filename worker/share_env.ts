@@ -1,4 +1,4 @@
-// 公開機能が使う設定の読み取り。SHARE_ENABLED（wrangler.jsonc の vars。既定は false）が "true" で、R2 のバケット（SHARES）があるときだけ動く。
+// 公開機能が使う設定の読み取り。SHARE_ENABLED（wrangler.jsonc の vars。未設定なら止まっている）が "true" で、R2 のバケット（SHARES）があるときだけ動く。
 // false のあいだは、/s/ は何も返さず（どれも「無い」）、公開の操作と保存のあとの自動更新も動かない。切り戻しはこの値を false にするだけ
 
 import type { Env } from "./env";
