@@ -46,8 +46,6 @@ The Mac app also has a built-in MCP server for AI apps on the same computer. It 
 
 ## Share a note with a link
 
-On rootlore.app, a few people are trying this feature now. If you don't see the link icon, it isn't available on your account yet.
-
 Open a note on the web and choose **Share with a link** (the link icon in the top bar, or under the ⋯ menu on a phone). Turn it on to get a `https://rootlore.app/s/…` link. Anyone with the link can read the note in a browser with no GitHub or Rootlore account. Turn it off and the link stops working.
 
 - Only that note is shared: its text and the images it shows. Frontmatter, other notes, and links to other notes are left out (a link to another note shows as plain text). A note that contains a comment mark (`%%` or `<!--`, also inside code) is not shared, because Rootlore does not guess where a comment ends. The dialog says which line has the first mark. Remove the marks and it can be shared. A closing `-->` alone is fine.

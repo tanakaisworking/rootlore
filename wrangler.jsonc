@@ -60,12 +60,14 @@
   // 2026-11-12: 誰でもログインでき、開くリポジトリは各自が選ぶ（worker/repos.ts）。
   // 自分だけに絞るときは "ALLOWED_LOGINS": "your-login" を足す
   "vars": {
-    // 公開機能（ノートをリンクで公開）の全体の切り替え。"true" のときだけ動く。2026-12-24 に有効にした（使えるのは SHARE_LOGINS の人だけ）。
+    // 公開機能（ノートをリンクで公開）の全体の切り替え。"true" のときだけ動く。2026-12-24 に有効にした。
     // 止めるときは "false" に戻して配備し、同じ変更を main にも入れる（main が "true" のままだと、次の配備でまた有効になる。/s/ はすべて「無い」になり、保存のあとの自動更新も止まる）
     "SHARE_ENABLED": "true",
-    // 公開をオンにできる人（SHARE_LOGINS。GitHub のログイン名をカンマ区切り。全員に開くときは "*"）は、ここに書かない。未設定なら、SHARE_ENABLED が "true" でも誰にも出ない。
-    // 公開リポジトリに個人のアカウント名を増やさないよう、試す間は npx wrangler secret put SHARE_LOGINS で入れる。全員に開くときだけ、"SHARE_LOGINS": "*" をここに書いて main に入れる
-    // （同じ名前の変数と secret は両立しない。配備で変数が secret に替わる。拒まれたら先に secret を消す。docs/share-links.md）
+    // 公開をオンにできる人。"*" は全員（誰でも、書き込めるリポジトリのノートを公開できる）。全員に開く（この変更を配備した時点から）。
+    // 絞るときは、GitHub のログイン名をカンマ区切りで入れる。ただし公開リポジトリにアカウント名を増やさないよう、絞る間は
+    // この行を消して npx wrangler secret put SHARE_LOGINS で入れる（空や未設定は誰にも出さない）。
+    // 同じ名前の変数と secret は両立しない。配備で変数が secret に替わる（docs/share-links.md）
+    "SHARE_LOGINS": "*",
     // 管理画面（/v/admin）を見てよいアカウント
     "ADMIN_LOGINS": "tanakaisworking"
   }
