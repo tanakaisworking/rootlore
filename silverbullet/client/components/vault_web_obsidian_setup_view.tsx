@@ -66,7 +66,7 @@ export function ObsidianSetup({ client }: { client: Client }) {
 
   const showSettings = () => {
     close();
-    void openVaultWebPage(client, "settings").then(showSyncSection, (e) => client.reportError(e, "open page"));
+    void openVaultWebPage(client, "settings").then(() => showSyncSection(), (e) => client.reportError(e, "open page"));
   };
 
   // すでに同期している人には、続きを出さない
