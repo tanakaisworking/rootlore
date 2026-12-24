@@ -59,11 +59,16 @@ export function openObsidianSetup(target: Pick<EventTarget, "dispatchEvent"> = g
 
 /**
  * 同期を始めるときに動かす操作。CLI は取り込みの前に設定を書くので、設定があっても取り込みが済んだとは限らない。
- * 済んでいなければ取り込みの続きから、済んでいれば（自動起動の登録だけ失敗したやり直し）登録だけにする
+ * 済んでいなければ取り込みの続きから、済んでいれば（自動起動の登録だけ失敗したやり直し）登録だけにする。
+ * 設定のフォルダが無くなっているときは、選んだフォルダで最初から始める（続きは、設定のフォルダにしか取り込めない）。
+ * downloadFailed は、この画面で動かした取り込みが失敗したまま。前に同期していた記録が残っていても、済んだとみなさない
  */
-export function startActions(overview: Pick<SyncOverview, "configured" | "synced">): SyncAction[] {
-  if (!overview.configured) return ["init", "install"];
-  return downloadPending(overview) ? ["pull", "install"] : ["install"];
+export function startActions(
+  overview: Pick<SyncOverview, "configured" | "folderOk" | "synced">,
+  { downloadFailed = false } = {},
+): SyncAction[] {
+  if (!overview.configured || !overview.folderOk) return ["init", "install"];
+  return downloadFailed || downloadPending(overview) ? ["pull", "install"] : ["install"];
 }
 
 export type StepMark = "done" | "now" | "failed" | "todo";

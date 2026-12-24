@@ -8,6 +8,10 @@ import { build } from "esbuild";
 type Native = {
   configured: boolean;
   synced: boolean;
+  /** 設定にあるフォルダ */
+  folder: string;
+  /** 設定のフォルダが無くなっている */
+  folderGone: boolean;
   autostart: boolean;
   /** 取り込みの通信が失敗している */
   offline: boolean;
@@ -70,6 +74,7 @@ async function open(page: Page, script: string, { which = "setup", mark = "pendi
     localStorage.setItem("vw-language", "ja");
     if (mark) localStorage.setItem("vw-obsidian-setup", mark as string);
     const m = Object.assign({
+      folder: "/Users/me/Documents/Rootlore/notes", folderGone: false,
       configured: false, synced: false, autostart: false, offline: false, signedOut: false, installFails: false, silent: false, lastError: null,
       preview: {}, state: { new: true, vault: false, cloud: false }, calls: [],
     }, native) as any;
@@ -89,8 +94,8 @@ async function open(page: Page, script: string, { which = "setup", mark = "pendi
       invoke: async (command: string, args: any) => {
         if (command === "sync_overview") {
           return {
-            supported: true, cli: true, configured: m.configured, folder: m.configured ? "/Users/me/Documents/Rootlore/notes" : null,
-            folderOk: m.configured, repo: m.configured ? "me/notes (main)" : null, obsidian: false, allowPublic: false,
+            supported: true, cli: true, configured: m.configured, folder: m.configured ? m.folder : null,
+            folderOk: m.configured && !m.folderGone, repo: m.configured ? "me/notes (main)" : null, obsidian: false, allowPublic: false,
             autostart: m.autostart, daemon: m.autostart ? "running" : "stopped", inObsidian: false,
             status: m.autostart ? { conflicts: [], held: [], lastPullAt: m.synced ? 1798000000 : null, pending: 0, stopReason: null, lastError: m.lastError } : null,
             defaultFolder: "/Users/me/Documents/Rootlore/notes",
@@ -98,6 +103,7 @@ async function open(page: Page, script: string, { which = "setup", mark = "pendi
           };
         }
         if (command === "sync_folder_state") return m.state;
+        if (command === "sync_pick_folder") return "/Users/me/Notes";
         if (command === "sync_progress") return null;
         if (command === "sync_open_in_obsidian") return "choose";
         if (command !== "sync_action") return null;
@@ -113,8 +119,11 @@ async function open(page: Page, script: string, { which = "setup", mark = "pendi
             return answer(true);
           case "init":
             m.configured = true;
+            m.folder = args.folder;
+            m.folderGone = false;
             return download();
           case "pull":
+            if (m.folderGone) return answer(false, "同期フォルダが見つかりません");
             return download();
           case "install":
             if (m.installFails) return answer(false, "launchctl: 5");
@@ -179,6 +188,27 @@ test("続きの途中でログインが切れていたら、案内の中でロ�
   await button(page, "ログイン").click();
   await expect(page.getByText("Obsidian でフォルダを開く")).toBeVisible();
   expect(await calls(page)).toEqual(["pull", "login", "pull", "install"]);
+});
+
+test("取り込みの途中でフォルダが無くなっていたら、選び直したフォルダで最初から始める", async ({ page, script }) => {
+  await open(page, script, { configured: true, synced: false, folderGone: true });
+  await button(page, "変更…").click();
+  await expect(page.locator(".vw-ob-path .vw-sync-path")).toHaveText("/Users/me/Notes");
+  await button(page, "同期を始める").click();
+  await expect(page.getByText("Obsidian でフォルダを開く")).toBeVisible();
+  expect(await calls(page)).toEqual(["preview", "init", "install"]);
+});
+
+test("前に同期していた記録が残っていても、失敗した取り込みを済んだとみなさない", async ({ page, script }) => {
+  await open(page, script, { synced: true, offline: true });
+  await button(page, "同期を始める").click();
+  await button(page, "もう一度試す").click();
+  await expect.poll(async () => (await calls(page)).length).toBeGreaterThan(2);
+  await expect(page.getByText("同期を始められませんでした")).toBeVisible();
+  await change(page, { offline: false });
+  await button(page, "もう一度試す").click();
+  await expect(page.getByText("Obsidian でフォルダを開く")).toBeVisible();
+  expect(await calls(page)).toEqual(["preview", "init", "pull", "pull", "install"]);
 });
 
 test("設定でも、取り込みが済むまでは済んだと見せず、続けられる", async ({ page, script }) => {

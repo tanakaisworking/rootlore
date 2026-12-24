@@ -78,15 +78,21 @@ test("終わりの見出しは、Obsidian での登録を確かめられたと�
 });
 
 test("取り込みまで済んでいるやり直しは、自動起動の登録だけにする", () => {
-  expect(startActions({ configured: false })).toEqual(["init", "install"]);
-  expect(startActions({ configured: true, synced: true })).toEqual(["install"]);
+  expect(startActions({ configured: false, folderOk: false })).toEqual(["init", "install"]);
+  expect(startActions({ configured: true, folderOk: true, synced: true })).toEqual(["install"]);
   // 取り込みの記録を確かめられないときも、前から同期している人として扱う
-  expect(startActions({ configured: true, synced: null })).toEqual(["install"]);
-  expect(startActions({ configured: true })).toEqual(["install"]);
+  expect(startActions({ configured: true, folderOk: true, synced: null })).toEqual(["install"]);
+  expect(startActions({ configured: true, folderOk: true })).toEqual(["install"]);
 });
 
 test("取り込みが済んでいないやり直しは、取り込みの続きから始める", () => {
-  expect(startActions({ configured: true, synced: false })).toEqual(["pull", "install"]);
+  expect(startActions({ configured: true, folderOk: true, synced: false })).toEqual(["pull", "install"]);
+  // 前に同期していた記録が残っていても、いまの取り込みが失敗していれば続きから
+  expect(startActions({ configured: true, folderOk: true, synced: true }, { downloadFailed: true })).toEqual(["pull", "install"]);
+});
+
+test("設定のフォルダが無くなっていたら、選んだフォルダで最初から始める", () => {
+  expect(startActions({ configured: true, folderOk: false, synced: false })).toEqual(["init", "install"]);
 });
 
 test("手順の印は、実際に動かした操作に付く", () => {

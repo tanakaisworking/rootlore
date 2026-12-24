@@ -152,7 +152,8 @@ export function ObsidianSetup({ client }: { client: Client }) {
   const registered = !!loaded?.inObsidian;
   const text = setupText(!desktop ? "app" : failed ? "failed" : stopped ? "unfinished" : step, { review, registered });
   const { checked } = sync;
-  const folder = loaded?.folder ?? sync.folder;
+  // 設定のフォルダが無くなっているときは、選び直したフォルダを見せる
+  const folder = loaded?.folderOk && loaded.folder ? loaded.folder : sync.folder;
   const pathField = (
     <FolderPath client={client} folder={folder}>
       {step === "folder" && <Button onClick={() => void change()}>{t("変更…", "Change…")}</Button>}

@@ -1,6 +1,6 @@
 // vault-web: Obsidian 用フォルダの同期を始める・続ける操作（状態と、本体への呼び出しの順番）。
 // 設定の「Obsidian との連携」と、案内の「Obsidian のセットアップ」の両方が、この1つを使う。
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { recordError } from "../vault_web_error_reports.ts";
 import {
   type CheckedPreview,
@@ -59,6 +59,8 @@ export function useObsidianSync(active = true) {
   const [busy, setBusy] = useState<SyncAction | null>(null);
   /** いま動いているか、最後に動かした操作 */
   const [last, setLast] = useState<SyncAction | null>(null);
+  /** 取り込みが失敗したまま（やり直しで、取り込みを飛ばさないため） */
+  const downloadFailed = useRef(false);
   /** 「同期を始める」の途中。CLI は取り込みの前に設定を書くので、終わるまで始める前の画面を出したままにする */
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState<SyncMessage | null>(null);
@@ -87,6 +89,7 @@ export function useObsidianSync(active = true) {
     setBusy(step.action);
     setLast(step.action);
     const result = await syncNative.action(step.action, step.folder);
+    if (step.action === "init" || step.action === "pull") downloadFailed.current = result === "busy" || !result.ok;
     if (result !== "busy" && result.ok) return { result };
     const kind = failureKind(result);
     // 見分けられない失敗と時間切れは、種類と終了コードだけを送る（CLI の出力はパスを含むので送らない）
@@ -178,7 +181,8 @@ export function useObsidianSync(active = true) {
   const start = async (target: string): Promise<boolean> => {
     setStarting(true);
     try {
-      return await run(startActions(loaded ?? { configured: false }).map((action) => action === "init" ? { action, folder: target } : { action }));
+      const actions = startActions(loaded ?? { configured: false, folderOk: false }, { downloadFailed: downloadFailed.current });
+      return await run(actions.map((action) => action === "init" ? { action, folder: target } : { action }));
     } finally {
       setStarting(false);
     }
