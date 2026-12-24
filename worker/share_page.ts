@@ -87,8 +87,8 @@ function head(lang: Lang, title: string): string {
 }
 
 const SITE = "https://rootlore.app/";
-/** 問題のあるページを知らせる窓口（LP の利用条件のページ）。本文より目立たせず、フッターの小さなリンクにする */
-const REPORT = SITE + "terms#report";
+/** 問題のあるページを知らせる窓口（LP の利用規約のページの「お問い合わせ・違反の報告」）。本文より目立たせず、フッターの小さなリンクにする */
+const REPORT = SITE + "terms#contact";
 
 function date(iso: string, lang: Lang): string {
   const time = Date.parse(iso);
@@ -107,7 +107,7 @@ export function sharePage(input: { lang: Lang; title: string; body: string; upda
   const updated = date(input.updatedAt, lang);
   const note = lang === "ja" ? (updated ? "最終更新 " + updated + " ・ " : "") : updated ? "Updated " + updated + " · " : "";
   const brand = lang === "ja" ? "Rootlore で共有" : "Shared with Rootlore";
-  const report = lang === "ja" ? "このページを報告" : "Report this page";
+  const report = lang === "ja" ? "問題を報告" : "Report abuse";
   return (
     head(lang, input.title) +
     "<body><main><article>" + input.body + "</article></main><footer>" + note +

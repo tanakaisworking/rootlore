@@ -83,6 +83,10 @@ export function page(lang: Lang, title: string, body: string, { wide = false }: 
 <body><main${wide ? ' class="wide"' : ""}><p class="brand">Rootlore</p>${body}</main></body></html>`;
 }
 
+/** 利用規約とプライバシーポリシー（LP の rootlore-bff が配る）。ログイン画面から小さなリンクで案内する */
+const LEGAL_TERMS = "https://rootlore.app/terms";
+const LEGAL_PRIVACY = "https://rootlore.app/privacy";
+
 /** returnPath は、ログインのあとに開くノート（worker/return_to.ts で確かめたもの）。ボタンの先へ渡す */
 export function loginPage(lang: Lang, returnPath?: string): string {
   const title = tr(lang, "ログイン", "Sign in");
@@ -92,7 +96,8 @@ export function loginPage(lang: Lang, returnPath?: string): string {
     title,
     `<h1>${title}</h1>
 <p>${tr(lang, "GitHubアカウントで本人確認を行います。リポジトリへのアクセスは、次の画面で個別に許可します。", "Sign in with your GitHub account. You'll grant access to the repository separately on the next screen.")}</p>
-<a class="button" href="${escapeHtml(href)}">${tr(lang, "GitHubでログイン", "Sign in with GitHub")}</a>`,
+<a class="button" href="${escapeHtml(href)}">${tr(lang, "GitHubでログイン", "Sign in with GitHub")}</a>
+<p class="account-note">${tr(lang, `ログインすると、<a href="${LEGAL_TERMS}">利用規約</a>と<a href="${LEGAL_PRIVACY}">プライバシーポリシー</a>に同意したものとみなされます。`, `By signing in, you agree to the <a href="${LEGAL_TERMS}">Terms of Service</a> and <a href="${LEGAL_PRIVACY}">Privacy Policy</a>.`)}</p>`,
   );
 }
 

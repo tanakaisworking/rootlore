@@ -17,3 +17,14 @@ test("login page is written in the chosen language", () => {
   expect(loginPage("en")).toContain("Sign in with GitHub");
   expect(loginPage("ja")).toContain("GitHubでログイン");
 });
+
+test("the sign-in page links to the terms and the privacy policy without adding a step", () => {
+  const en = loginPage("en");
+  expect(en).toContain('<a href="https://rootlore.app/terms">Terms of Service</a>');
+  expect(en).toContain('<a href="https://rootlore.app/privacy">Privacy Policy</a>');
+  expect(en.match(/<a /g)).toHaveLength(3); // sign-in button and the two links
+  const ja = loginPage("ja");
+  expect(ja).toContain(">利用規約</a>と<");
+  expect(ja).toContain(">プライバシーポリシー</a>に同意したものとみなされます。");
+});
+
