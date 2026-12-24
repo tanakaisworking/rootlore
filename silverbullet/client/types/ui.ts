@@ -183,6 +183,8 @@ export type BootConfig = {
   githubRepo?: { owner: string; repo: string; branch: string } | null;
   /** vault-web: ノートをリンクで公開する機能が有効か（Worker の SHARE_ENABLED。デスクトップ版の画面には無い。client/vault_web_link_share.ts） */
   shareEnabled?: boolean;
+  /** vault-web: 当社の利用規約へのリンクを出すか（Worker の LEGAL_HOST と同じホストのときだけ true。自分のサーバーとデスクトップ版には無い） */
+  legalLinks?: boolean;
   /** vault-web: GitHub に繋がっているか（繋いでいなくても画面は開ける） */
   connected?: boolean;
   /** vault-web: 画面の言語。同梱の見本（デモ）を、この言語で出す */

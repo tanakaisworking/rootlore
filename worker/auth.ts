@@ -22,6 +22,7 @@ import { APP_PREFIX } from "./paths";
 import { findRepo, listInstalledRepos, RepoListRejected, type RepoChoice } from "./repos";
 import { randomToken, seal, unseal, type Session, type SessionRepo } from "./session";
 import { finishMcpLogin, MCP_HANDOFF_ID, mcpConsent, mcpDecide } from "./mcp_auth";
+import { legalLinks } from "./legal";
 import { returnCookieValue, safeReturnPath } from "./return_to";
 import type { Env } from "./env";
 
@@ -179,7 +180,7 @@ auth.get("/", async (c) => {
   if (!(await app(c))) {
     return html(c, messageFor(lang(c), messages(lang(c)).notReady));
   }
-  return html(c, loginPage(lang(c), back));
+  return html(c, loginPage(lang(c), back, legalLinks(c.env, c.req.url)));
 });
 
 /** ブラウザのログインを始めるときに、戻し先を覚える。無ければ、前に放っておいた戻し先を消す */

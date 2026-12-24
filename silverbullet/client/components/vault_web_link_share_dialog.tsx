@@ -12,6 +12,7 @@ import {
   blockedMessage,
   errorMessage,
   isSharablePath,
+  legalLinksShown,
   linkShares,
   skippedMessages,
   type ShareErrorCode,
@@ -194,13 +195,11 @@ export function LinkShareDialog({ client }: { client: Client }) {
                 )}
               </p>
             )}
-            <p className="vw-dialog-note">
-              {t("共有すると、", "By sharing, you agree to the ")}
-              <a href="https://rootlore.app/terms" target="_blank" rel="noopener noreferrer">{t("利用規約", "Terms of Service")}</a>
-              {t("と", " and ")}
-              <a href="https://rootlore.app/privacy" target="_blank" rel="noopener noreferrer">{t("プライバシーポリシー", "Privacy Policy")}</a>
-              {t("に同意したものとみなされます。", ".")}
-            </p>
+            {legalLinksShown(client) && (
+              <p className="vw-dialog-note vw-share-legal">
+                <a href="https://rootlore.app/terms" target="_blank" rel="noopener noreferrer">{t("利用規約", "Terms")}</a>
+              </p>
+            )}
             {error && <p className="vw-share-error" role="alert">{errorMessage(error.code, error.line)}</p>}
           </>
         )}

@@ -19,12 +19,17 @@ test("login page is written in the chosen language", () => {
 });
 
 test("the sign-in page links to the terms and the privacy policy without adding a step", () => {
-  const en = loginPage("en");
+  const en = loginPage("en", undefined, true);
   expect(en).toContain('<a href="https://rootlore.app/terms">Terms of Service</a>');
   expect(en).toContain('<a href="https://rootlore.app/privacy">Privacy Policy</a>');
   expect(en.match(/<a /g)).toHaveLength(3); // sign-in button and the two links
-  const ja = loginPage("ja");
+  const ja = loginPage("ja", undefined, true);
   expect(ja).toContain(">利用規約</a>と<");
   expect(ja).toContain(">プライバシーポリシー</a>に同意したものとみなされます。");
 });
 
+
+test("the sign-in page shows no terms links unless the host is ours", () => {
+  expect(loginPage("en")).not.toContain("Terms of Service");
+  expect(loginPage("ja", undefined, false)).not.toContain("利用規約");
+});

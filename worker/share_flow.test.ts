@@ -858,3 +858,41 @@ describe("SHARE_LOGINS", () => {
     expect((await call("/s/" + idOf(second))).status).toBe(404);
   });
 });
+
+// 当社（rootlore.app）の規約へのリンクは、LEGAL_HOST と同じホストで動いているときだけ出す（worker/legal.ts）。自分のサーバーでは出さない
+describe("LEGAL_HOST", () => {
+  const configLegal = async () => ((await (await call("/v/.config", { cookie: await cookie() })).json()) as { legalLinks: boolean }).legalLinks;
+
+  test("未設定（自分のサーバー）なら、ログイン画面・公開ページ・画面の設定のどこにも出ない", async () => {
+    delete env.LEGAL_HOST;
+    const id = idOf(await share(await enable("Docs/Plan.md")));
+    const page = await (await call("/s/" + id)).text();
+    expect(page).not.toContain("rootlore.app/terms");
+    expect(page).not.toContain("Report abuse");
+    expect(await configLegal()).toBe(false);
+    const login = await (await call("/.auth")).text();
+    expect(login).toContain("Sign in with GitHub");
+    expect(login).not.toContain("rootlore.app/terms");
+  });
+
+  test("別のホストを指しているときも出ない", async () => {
+    env.LEGAL_HOST = "rootlore.app";
+    const id = idOf(await share(await enable("Docs/Plan.md")));
+    expect(await (await call("/s/" + id)).text()).not.toContain("Report abuse");
+    expect(await configLegal()).toBe(false);
+    expect(await (await call("/.auth")).text()).not.toContain("rootlore.app/terms");
+  });
+
+  test("同じホストなら、公開ページの「問題を報告」・ログイン画面・画面の設定に出る", async () => {
+    env.LEGAL_HOST = "APP.example";
+    const id = idOf(await share(await enable("Docs/Plan.md")));
+    const page = await call("/s/" + id);
+    expect(await page.text()).toContain('<a href="https://rootlore.app/terms#contact" rel="noopener noreferrer">Report abuse</a>');
+    expect(page.headers.get("Content-Security-Policy")).not.toContain("allow-same-origin");
+    expect(await configLegal()).toBe(true);
+    const login = await (await call("/.auth")).text();
+    expect(login).toContain('<a href="https://rootlore.app/terms">Terms of Service</a>');
+    expect(login).toContain('<a href="https://rootlore.app/privacy">Privacy Policy</a>');
+  });
+});
+

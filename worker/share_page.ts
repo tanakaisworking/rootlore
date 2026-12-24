@@ -7,6 +7,7 @@
 // リンクを知っている人だけが読めるので、Referrer-Policy: no-referrer で、外のリンクを押しても URL が漏れない。
 // Cache-Control: no-store で、オフにしたあとブラウザやキャッシュから読み続けられない。検索には載せない（X-Robots-Tag と meta の両方）
 
+import { REPORT_URL } from "./legal";
 import { escapeHtml, pageLang, type Lang } from "./pages";
 
 const css = [
@@ -87,8 +88,6 @@ function head(lang: Lang, title: string): string {
 }
 
 const SITE = "https://rootlore.app/";
-/** 問題のあるページを知らせる窓口（LP の利用規約のページの「お問い合わせ・違反の報告」）。本文より目立たせず、フッターの小さなリンクにする */
-const REPORT = SITE + "terms#contact";
 
 function date(iso: string, lang: Lang): string {
   const time = Date.parse(iso);
@@ -101,8 +100,11 @@ function date(iso: string, lang: Lang): string {
   }).format(time);
 }
 
-/** body は worker/share_render.ts が作った、許可した HTML だけの本文 */
-export function sharePage(input: { lang: Lang; title: string; body: string; updatedAt: string }): string {
+/**
+ * body は worker/share_render.ts が作った、許可した HTML だけの本文。
+ * legal は、当社の規約へのリンク（「問題を報告」）を出してよいか（worker/legal.ts。自分のサーバーでは出さない）。本文より目立たせず、フッターの小さなリンクにする
+ */
+export function sharePage(input: { lang: Lang; title: string; body: string; updatedAt: string; legal?: boolean }): string {
   const { lang } = input;
   const updated = date(input.updatedAt, lang);
   const note = lang === "ja" ? (updated ? "最終更新 " + updated + " ・ " : "") : updated ? "Updated " + updated + " · " : "";
@@ -111,8 +113,9 @@ export function sharePage(input: { lang: Lang; title: string; body: string; upda
   return (
     head(lang, input.title) +
     "<body><main><article>" + input.body + "</article></main><footer>" + note +
-    '<a href="' + SITE + '" rel="noopener noreferrer">' + brand + "</a>" + (lang === "ja" ? " ・ " : " · ") +
-    '<a href="' + REPORT + '" rel="noopener noreferrer">' + report + "</a></footer></body></html>"
+    '<a href="' + SITE + '" rel="noopener noreferrer">' + brand + "</a>" +
+    (input.legal ? (lang === "ja" ? " ・ " : " · ") + '<a href="' + REPORT_URL + '" rel="noopener noreferrer">' + report + "</a>" : "") +
+    "</footer></body></html>"
   );
 }
 

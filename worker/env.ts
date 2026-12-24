@@ -52,6 +52,10 @@ export type Env = {
   SHARE_WRITE_LIMIT?: RateLimit;
   /** 公開ページの閲覧の回数の上限。接続元の IP ごと（wrangler.jsonc の ratelimits） */
   SHARE_VIEW_LIMIT?: RateLimit;
+  /**
+   * 当社の利用規約・プライバシーポリシーへのリンクを出すホスト名（本番は rootlore.app）。自分のサーバーで動かす人は未設定のままにし、リンクは出ない（worker/legal.ts）
+   */
+  LEGAL_HOST?: string;
   /** MCP のクライアント登録（/.auth/mcp/register）の回数の上限（wrangler.jsonc の ratelimits、worker/main.ts） */
   MCP_REGISTER_LIMIT?: RateLimit;
 };

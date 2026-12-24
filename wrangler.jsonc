@@ -67,6 +67,9 @@
     // 公開リポジトリに個人のアカウント名を増やさないよう、試す間は npx wrangler secret put SHARE_LOGINS で入れる。全員に開くときだけ、"SHARE_LOGINS": "*" をここに書いて main に入れる
     // （同じ名前の変数と secret は両立しない。配備で変数が secret に替わる。拒まれたら先に secret を消す。docs/share-links.md）
     // 管理画面（/v/admin）を見てよいアカウント
-    "ADMIN_LOGINS": "tanakaisworking"
+    "ADMIN_LOGINS": "tanakaisworking",
+    // 当社の利用規約・プライバシーポリシーへのリンク（ログイン画面、共有の画面、公開ページの「問題を報告」）を出すホスト名。
+    // 自分のサーバーで動かす人は、この行を消す（リンクは出ない。worker/legal.ts）
+    "LEGAL_HOST": "rootlore.app"
   }
 }

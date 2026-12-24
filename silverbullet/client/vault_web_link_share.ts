@@ -75,6 +75,11 @@ export function shareAvailable(client: Pick<Client, "bootConfig">): boolean {
   return config.shareEnabled === true && !!config.githubRepo && config.connected !== false;
 }
 
+/** 共有の画面に、当社の利用規約へのリンクを出すか（Worker が rootlore.app で動いているときだけ true にする） */
+export function legalLinksShown(client: Pick<Client, "bootConfig">): boolean {
+  return (client.bootConfig as { legalLinks?: boolean }).legalLinks === true;
+}
+
 /**
  * 公開中のノートの一覧・オフ・更新を出す画面か。上に加えて、SHARE_LOGINS に載っていないが、前に公開したノートが残っている人
  * （shareManage）。この人には、オンにする操作は出さない
