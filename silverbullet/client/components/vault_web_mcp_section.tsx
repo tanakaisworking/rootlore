@@ -43,16 +43,19 @@ export function localMcpConfigPath(userAgent: string): string {
     : "~/Library/Application Support/jp.hibachi.rootlore/mcp.json";
 }
 
-function CopyRow({
+export function CopyRow({
   client,
   label,
   icon,
   text,
+  children,
 }: {
   client: Client;
   label: string;
   icon?: ComponentChildren;
   text: string;
+  /** 「写す」の右に並べるボタン */
+  children?: ComponentChildren;
 }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
@@ -93,6 +96,7 @@ function CopyRow({
             {copied ? t("写しました", "Copied") : t("写す", "Copy")}
           </IconLabel>
         </Button>
+        {children}
       </div>
     </div>
   );

@@ -3525,7 +3525,7 @@ html[data-theme="dark"] {
 
 // ボタンは共通の Button（primary と default）。承認済みの大きさ（15px・余白 11px 22px）を保つため、
 // 案内の中だけ、共通のボタンの変数を上書きする
-.vw-ob {
+.vw-ob-bottom {
   --vw-button-font-size: 15px;
   --vw-button-padding-y: 11px;
   --vw-button-padding-x: 22px;
@@ -3537,7 +3537,7 @@ html[data-theme="dark"] {
 }
 
 // 共通の主なボタンは、透明な枠を1pxもつ。承認済みの大きさ（枠なしで余白 11px 22px）に合わせ、余白をその分だけ減らす
-#sb-main .vw-ob .sb-button-primary {
+#sb-main .vw-ob-bottom .sb-button-primary {
   padding: calc(var(--vw-button-padding-y) - 1px) calc(var(--vw-button-padding-x) - 1px);
 }
 
@@ -3583,6 +3583,129 @@ html[data-theme="dark"] {
 .vw-ob-row-ai { fill: var(--ui-accent-color); fill-opacity: 0.12; stroke: var(--ui-accent-color); stroke-opacity: 0.55; stroke-width: 1.5; }
 .vw-ob-date { fill: var(--subtle-color); font-size: 12px; }
 .vw-ob-commit { fill: var(--root-color); font-size: 13px; font-weight: 600; }
+
+// Obsidian のセットアップ（components/vault_web_obsidian_setup_view.tsx）。下に操作が続くので、絵と文の高さを詰める
+.vw-ob-art-flat {
+  aspect-ratio: 390 / 130;
+  max-height: clamp(84px, calc(100dvh - 520px), 140px);
+  margin-top: 8px;
+}
+
+.vw-ob-link-on { color: var(--ui-accent-color); }
+.vw-ob-link-on path { opacity: 1; }
+
+.vw-ob-title[data-compact] { min-height: 0; margin: 10px 0 6px; }
+.vw-ob-body[data-compact] { min-height: 0; }
+
+.vw-ob-panel {
+  width: 100%;
+  margin-top: 14px;
+  text-align: left;
+
+  .vw-dialog-note { margin: 8px 0 0; }
+  .vw-mcp-row { margin: 0; }
+}
+
+.vw-ob-panel,
+.vw-ob-later { margin-bottom: 14px; }
+
+.vw-ob-panel-gap { margin-top: 14px; }
+.vw-ob-later { text-align: center; }
+
+a.vw-ob-action {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.vw-ob-steps,
+.vw-ob-progress {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.vw-ob-steps { counter-reset: vw-ob-step; }
+
+.vw-ob-steps > li {
+  position: relative;
+  counter-increment: vw-ob-step;
+  padding-left: 32px;
+
+  &::before {
+    content: counter(vw-ob-step);
+    position: absolute;
+    left: 0;
+    top: 1px;
+  }
+}
+
+.vw-ob-panel .vw-connect-error { margin: 0 0 12px; }
+
+.vw-ob-steps > li::before,
+.vw-ob-progress-mark {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--panel-border-color);
+  border-radius: 50%;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.vw-ob-progress > li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--subtle-color);
+
+  &[data-state="now"] { color: var(--root-color); font-weight: 600; }
+  &[data-state="done"] { color: var(--root-color); }
+  &[data-state="failed"] { color: var(--root-color); font-weight: 600; }
+  &[data-state="now"] .vw-ob-progress-mark { border-color: var(--ui-accent-color); color: var(--ui-accent-color); }
+  &[data-state="done"] .vw-ob-progress-mark { border-color: var(--ui-accent-color); background: var(--ui-accent-color); color: var(--ui-accent-contrast-color); }
+  &[data-state="failed"] .vw-ob-progress-mark { border-color: #d97706; color: #d97706; }
+}
+
+// Obsidian の選ぶ画面の見取り図。押す行だけを目立たせる
+.vw-ob-picker {
+  display: block;
+  max-width: 340px;
+  margin-top: 6px;
+  border: 1px solid var(--panel-border-color);
+  border-radius: 8px;
+  font-size: 12px;
+
+  > span {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 10px;
+    color: var(--subtle-color);
+  }
+
+  > span + span { border-top: 1px solid var(--panel-border-color); }
+  > span[data-target] { color: var(--root-color); font-weight: 600; }
+}
+
+.vw-ob-picker-button {
+  flex: none;
+  padding: 1px 12px;
+  border-radius: 5px;
+  background: var(--subtle-background-color);
+}
+
+[data-target] > .vw-ob-picker-button { outline: 2px solid var(--ui-accent-color); }
 
 @keyframes vw-ob-in {
   from { opacity: 0; transform: translateY(8px); }

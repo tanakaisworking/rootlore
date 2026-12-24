@@ -34,6 +34,8 @@ export type SyncOverview = {
   daemon: "running" | "paused" | "stopped";
   status: SyncStatus | null;
   defaultFolder: string;
+  /** 同期フォルダが、Obsidian に保管庫として登録されているか */
+  inObsidian?: boolean;
 };
 
 export type SyncAction =
@@ -168,7 +170,8 @@ export function canStart(checked: CheckedPreview | null, folder: string, obsidia
   return checked !== null && checked.folder === folder && obsidianSyncOff;
 }
 
-export type OpenResult = "opened" | "not-installed" | "failed" | "missing" | "not-set-up";
+/** choose は、保管庫としての登録がまだなので、保管庫を選ぶ画面を開いた */
+export type OpenResult = "opened" | "choose" | "not-installed" | "failed" | "missing" | "not-set-up";
 
 /** 画面の大きな分かれ目 */
 export type SyncScreen = "loading" | "error" | "unsupported" | "no-cli" | "setup" | "ready";
@@ -310,6 +313,7 @@ export function obsidianToggle(
 export function openResultText(result: OpenResult): string | null {
   switch (result) {
     case "opened":
+    case "choose":
       return null;
     case "not-installed":
       return t(
@@ -349,6 +353,8 @@ function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise
 export const syncNative = {
   overview: () => invoke<SyncOverview>("sync_overview"),
   pickFolder: () => invoke<string | null>("sync_pick_folder", { title: t("同期するフォルダを選ぶ", "Choose a folder to sync") }),
+  /** フォルダが新しい（無いか空）か、使っているものか */
+  folderState: (folder: string) => invoke<"new" | "used">("sync_folder_state", { folder }),
   /** 本体が "busy" を返したら、ほかの操作の途中 */
   action: (action: SyncAction, folder?: string) =>
     invoke<SyncActionResult>("sync_action", { action, folder: folder ?? null }).catch((e: unknown): "busy" => {

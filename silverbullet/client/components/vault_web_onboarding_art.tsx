@@ -310,3 +310,56 @@ export function ConnectArt() {
     </svg>
   );
 }
+
+function FolderNode({ x, y }: { x: number; y: number }) {
+  return (
+    <g transform={`translate(${x} ${y})`} {...stroke} className="vw-ob-node">
+      <path d="M-32 -20a5 5 0 015-5h16l8 9h30a5 5 0 015 5v31a5 5 0 01-5 5h-54a5 5 0 01-5-5z" />
+      <path d="M-18 2h36M-18 12h24" />
+    </g>
+  );
+}
+
+/** 双方向のつながり。上の矢印が右へ、下の矢印が左へ */
+function BothWays({ from, to, y, on }: { from: number; to: number; y: number; on: boolean }) {
+  return (
+    <g className={on ? "vw-ob-link-on" : undefined}>
+      <path d={`M${from} ${y - 9}H${to}`} className="vw-ob-line vw-ob-flow" />
+      <path d={`M${to - 7} ${y - 16}l7 7-7 7`} {...stroke} className="vw-ob-head" />
+      <path d={`M${to} ${y + 9}H${from}`} className="vw-ob-line vw-ob-flow" />
+      <path d={`M${from + 7} ${y + 2}l-7 7 7 7`} {...stroke} className="vw-ob-head" />
+    </g>
+  );
+}
+
+function CheckBadge({ x, y }: { x: number; y: number }) {
+  return (
+    <g transform={`translate(${x} ${y})`}>
+      <circle r="11" className="vw-ob-repo" />
+      <path d="M-5 0l4 4 7-8" {...stroke} className="vw-ob-repo-mark" />
+    </g>
+  );
+}
+
+/**
+ * Obsidian のセットアップ: GitHub ⇄ パソコンのフォルダ ⇄ Obsidian。
+ * 今の画面で作るつながりをアクセント色にし、できたつながりには印を付ける
+ */
+export function ObsidianArt({ stage }: { stage: "plan" | "open" | "done" }) {
+  const y = 62;
+  return (
+    <svg viewBox="0 0 390 130" className="vw-ob-art vw-ob-art-flat" aria-hidden="true" focusable="false">
+      <Repo x={56} y={y} />
+      <BothWays from={112} to={158} y={y} on={stage !== "open"} />
+      <FolderNode x={204} y={y} />
+      <Label x={204} y={y + 48} text={t("フォルダ", "Folder")} />
+      <BothWays from={250} to={296} y={y} on={stage !== "plan"} />
+      <g transform={`translate(338 ${y}) scale(1.6)`}>
+        <Gem x={0} y={0} />
+      </g>
+      <Label x={338} y={y + 48} text="Obsidian" />
+      {stage !== "plan" && <CheckBadge x={135} y={y - 34} />}
+      {stage === "done" && <CheckBadge x={273} y={y - 34} />}
+    </svg>
+  );
+}
