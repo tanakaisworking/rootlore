@@ -6,6 +6,22 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.23",
+    date: "2026-12-25",
+    ja: [
+      "リポジトリをつないだあとに、続けて「Obsidian のセットアップ」ができるようになりました。パソコンのフォルダとの同期を始めて、同じノートを Obsidian で開けます。設定の「Obsidian との連携」からも始められます。",
+      "Mac で、初めて開いたときに「読み込んでいます…」のまま進まないことがある問題を修正しました。起動に時間がかかるときは、「再読み込み」のボタンが出ます。",
+      "Windows で、Obsidian に登録済みの保管庫が「Obsidian で開く」で開かない問題を修正しました。",
+      "小さい画面でも、アプリの窓が画面に収まるようになりました。",
+    ],
+    en: [
+      "After you connect a repository, you can go on to \"Set up Obsidian\". It syncs your notes with a folder on your computer, so you can open the same notes in Obsidian. You can also start it from \"Work with Obsidian\" in Settings.",
+      "On Mac, fixed the app sometimes staying on \"Loading…\" the first time you open it. If starting takes a while, a \"Reload\" button appears.",
+      "On Windows, fixed \"Open in Obsidian\" not opening a vault that Obsidian already knows.",
+      "The app window now fits on small screens.",
+    ],
+  },
+  {
     version: "0.0.22",
     date: "2026-12-24",
     ja: [
