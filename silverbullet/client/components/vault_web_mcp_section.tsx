@@ -19,6 +19,7 @@ import {
 } from "preact-feather";
 import type { Client } from "../client.ts";
 import { copyToClipboard } from "../clipboard.ts";
+import { recordError } from "../vault_web_error_reports.ts";
 import { t } from "../vault_web_i18n.ts";
 import { IconLabel, SettingsSection } from "./vault_web_settings_ui.tsx";
 import { isDesktopApp } from "./vault_web_feedback_view.tsx";
@@ -59,7 +60,7 @@ export function CopyButton({ client, label, text, context }: {
       globalThis.setTimeout(() => setCopied(false), 1800);
       client.ui.flashNotification(t("コピーしました", "Copied"), "info");
     } catch (e) {
-      client.reportError(e, context);
+      recordError(e, context);
       client.ui.flashNotification(
         t("コピーできませんでした。文字を選んでコピーしてください。", "Couldn't copy. Select the text and copy it."),
         "error",

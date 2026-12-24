@@ -103,6 +103,15 @@ export function reportException(e: unknown): void {
   }
 }
 
+/**
+ * 記録だけして、通知は出さない（client.reportError は、例外の文をそのまま画面の通知に出す）。
+ * 何が起きて次に何をすればよいかを、画面が自分で出しているときに使う
+ */
+export function recordError(e: unknown, context: string): void {
+  console.error(`Error during ${context}:`, e);
+  reportException(e);
+}
+
 export function errorReportsEnabled(): boolean {
   return readErrorReportsSetting(storage());
 }

@@ -3598,19 +3598,23 @@ html[data-theme="dark"] {
 .vw-ob-inner[data-steady] {
   min-height: min(calc(100dvh - 32px), 680px);
 
-  .vw-ob-bottom { margin-top: auto; }
+  // 中身が窓より高いとき（確認の画面で行が多い、窓が低い）も、ボタンはいつも見えるよう、下に留める。
+  // 上の端はぼかして、はみ出していない画面で帯に見えないようにする
+  .vw-ob-bottom {
+    position: sticky;
+    bottom: -16px;
+    margin-top: auto;
+    padding: 14px 0 12px;
+    background: linear-gradient(transparent, var(--root-background-color) 14px);
+  }
 
-  // 低い窓では中身がはみ出すことがある。ボタンはいつも見えるよう、下に留める
   @media (max-height: 760px) {
-    .vw-ob-bottom {
-      position: sticky;
-      bottom: -16px;
-      gap: 10px;
-      padding: 10px 0 12px;
-      background: var(--root-background-color);
-    }
+    .vw-ob-bottom { gap: 10px; }
   }
 }
+
+// 送った先の欄が、下に留めたボタンの裏に入らないようにする
+.vw-ob:has(.vw-ob-inner[data-steady]) { scroll-padding-bottom: 110px; }
 
 .vw-ob-eyebrow {
   margin: 10px 0 0;
