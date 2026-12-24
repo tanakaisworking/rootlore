@@ -9,7 +9,8 @@ import type { Client } from "../client.ts";
 import { t } from "../vault_web_i18n.ts";
 import { onboardingArrival } from "../vault_web_onboarding.ts";
 import { hasDesktopApp } from "../vault_web_open_in_app.ts";
-import { type OpenResult, startProgressView, type SyncAction, syncNative } from "../vault_web_obsidian_sync.ts";
+import { downloadPending, type OpenResult, startProgressView, syncNative } from "../vault_web_obsidian_sync.ts";
+import { recordError } from "../vault_web_error_reports.ts";
 import {
   finishObsidianSetup,
   obsidianSetupOpenEvent,
@@ -17,6 +18,8 @@ import {
   reviewNeeded,
   type SetupStep,
   setupText,
+  type StepMark,
+  stepMarks,
   shouldShowObsidianSetup,
 } from "../vault_web_obsidian_setup.ts";
 import { isDesktopApp } from "./vault_web_feedback_view.tsx";
@@ -48,14 +51,19 @@ export function ObsidianSetup({ client }: { client: Client }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const sync = useObsidianSync(client, desktop && mode !== "closed");
+  const sync = useObsidianSync(desktop && mode !== "closed");
   const { busy, message } = sync;
   // 様子を1回読めなかっただけで、開いている画面を閉じない
   const last = useRef(sync.loaded);
   if (sync.loaded) last.current = sync.loaded;
   const loaded = last.current;
   const ready = !!loaded?.supported && loaded.cli;
-  const visible = mode !== "closed" && (!desktop || (ready && (mode === "open" || !loaded.configured)));
+  // 設定はあっても、最初の取り込みが済んでいなければ、続きから始められるようにする
+  const pending = !!loaded && downloadPending(loaded);
+  const setUp = !!loaded?.configured && !pending;
+  /** 設定のフォルダがある（確かめられなかったときも、無いとはみなさない） */
+  const kept = !!loaded?.configured && loaded.folderOk !== false;
+  const visible = mode !== "closed" && (!desktop || (ready && (mode === "open" || !setUp)));
 
   const close = () => {
     finishObsidianSetup(browserStorage());
@@ -71,9 +79,9 @@ export function ObsidianSetup({ client }: { client: Client }) {
 
   // すでに同期している人には、続きを出さない
   useEffect(() => {
-    if (mode === "auto" && !visible && loaded?.configured) close();
+    if (mode === "auto" && !visible && setUp) close();
     else if (mode === "auto" && visible) setMode("open");
-  }, [mode, visible, loaded?.configured]);
+  }, [mode, visible, setUp]);
 
   // 設定の「使い方」「Obsidian との連携」のボタン
   useEffect(() => {
@@ -88,7 +96,7 @@ export function ObsidianSetup({ client }: { client: Client }) {
 
   // すでに同期している人が開いたら、設定の様子を見せる。始められないとき（部品がない、様子を読めない）も、設定に理由が出る
   const unable = loaded ? !ready : sync.overview === "error";
-  const settled = desktop && mode === "open" && step === "folder" && !busy && (!!loaded?.configured || unable);
+  const settled = desktop && mode === "open" && step === "folder" && !busy && (setUp || unable);
   useEffect(() => {
     if (settled) showSettings();
   }, [settled]);
@@ -104,6 +112,19 @@ export function ObsidianSetup({ client }: { client: Client }) {
 
   useOnboardingKeys({ open: visible, dialogRef, headingRef, index: 0, count: 1, onClose: close, onMove: () => {} });
 
+  // 途中で止まった取り込みがあれば、フォルダを選ぶ画面の代わりに、続きの画面から始める（フォルダが無くなっていれば、選び直す）
+  const unfinished = step === "folder" && pending && kept;
+  useEffect(() => {
+    if (visible && unfinished) setStep("progress");
+  }, [visible, unfinished]);
+
+  // 続きの画面を開いている間に、裏の同期が取り込みを終えたら、次へ進む
+  const idle = step === "progress" && busy === null && !sync.starting;
+  const arrived = idle && message === null && setUp && kept;
+  useEffect(() => {
+    if (visible && arrived) setStep("open");
+  }, [visible, arrived]);
+
   if (!visible || settled) return null;
 
   const go = async (target: string) => {
@@ -111,8 +132,15 @@ export function ObsidianSetup({ client }: { client: Client }) {
     if (await sync.start(target)) setStep("open");
   };
   const begin = async ({ login = false } = {}) => {
-    // 取り込みまで済んでいるやり直し（自動起動の登録だけが残っている）は、比べ直さない
-    if (loaded?.configured) return go(sync.folder);
+    // 設定まで済んでいるやり直し（取り込みの続きか、自動起動の登録だけが残っている）は、比べ直さない
+    if (kept) {
+      // 続きの途中でログインが切れていたら、先にログインし直す
+      if (message?.login) {
+        setStep("progress");
+        if (!(await sync.run([{ action: "login" }]))) return;
+      }
+      return go(sync.folder);
+    }
     setStep("progress");
     if (login && !(await sync.run([{ action: "login" }]))) return;
     const checked = await sync.check({ login: true });
@@ -126,11 +154,14 @@ export function ObsidianSetup({ client }: { client: Client }) {
     if (await sync.pick()) setStep("folder");
   };
 
-  const failed = step === "progress" && busy === null && !sync.starting && message !== null;
+  const failed = idle && message !== null;
+  // 失敗の知らせが無いまま止まっている（アプリを開き直した、など）
+  const stopped = idle && !failed && pending;
   const registered = !!loaded?.inObsidian;
-  const text = setupText(!desktop ? "app" : failed ? "failed" : step, { review, registered });
+  const text = setupText(!desktop ? "app" : failed ? "failed" : stopped ? "unfinished" : step, { review, registered });
   const { checked } = sync;
-  const folder = loaded?.folder ?? sync.folder;
+  // 設定のフォルダが無くなっているときは、選び直したフォルダを見せる
+  const folder = kept && loaded?.folder ? loaded.folder : sync.folder;
   const pathField = (
     <FolderPath client={client} folder={folder}>
       {step === "folder" && <Button onClick={() => void change()}>{t("変更…", "Change…")}</Button>}
@@ -186,7 +217,7 @@ export function ObsidianSetup({ client }: { client: Client }) {
   } else if (step === "progress") {
     content = (
       <div className="vw-ob-panel">
-        <ProgressSteps busy={busy} failed={failed} configured={!!loaded?.configured} checked={!!checked} />
+        <ProgressSteps marks={stepMarks(stopped ? "pull" : sync.last, failed || stopped)} />
         {busy === "login" && <SignInNote repo={client.bootConfig.githubRepo} />}
         <StartProgress view={startProgressView(busy, sync.progress)} />
         {failed && (
@@ -204,16 +235,18 @@ export function ObsidianSetup({ client }: { client: Client }) {
     );
     actions = busy === "login"
       ? (
-        <Button class="vw-ob-action" onClick={() => void syncNative.cancelLogin().catch((e) => client.reportError(e, "cancel sync login"))}>
+        <Button class="vw-ob-action" onClick={() => void syncNative.cancelLogin().catch((e) => recordError(e, "cancel sync login"))}>
           {t("ログインをやめる", "Cancel sign-in")}
         </Button>
       )
-      : failed && (
+      : (failed || stopped) && (
       <>
-        {!loaded?.configured && (
+        {!kept && (
           <Button class="vw-ob-action" onClick={() => void change()}>{t("フォルダを変更…", "Change folder…")}</Button>
         )}
-        <Button variant="primary" class="vw-ob-action" onClick={() => void begin()}>{t("もう一度試す", "Try again")}</Button>
+        <Button variant="primary" class="vw-ob-action" onClick={() => void begin()}>
+          {stopped ? t("取り込みを続ける", "Continue download") : message?.login ? t("ログイン", "Sign in") : t("もう一度試す", "Try again")}
+        </Button>
       </>
     );
   } else if (step === "open") {
@@ -380,13 +413,7 @@ function LinkButton({ href, icon, children }: { href: string; icon: ComponentChi
 }
 
 /** 「同期を始める」の3つの手順。済み・途中・失敗を、色だけでなく印でも示す */
-function ProgressSteps({ busy, failed, configured, checked }: {
-  busy: SyncAction | null;
-  failed: boolean;
-  configured: boolean;
-  checked: boolean;
-}) {
-  const current = busy === "install" || (failed && configured) ? 2 : busy === "init" || (checked && busy !== "preview" && busy !== "login") ? 1 : 0;
+function ProgressSteps({ marks }: { marks: StepMark[] }) {
   const labels = [
     t("ログインとフォルダを確認", "Check sign-in and folder"),
     t("GitHub のノートを取り込む", "Download notes from GitHub"),
@@ -395,7 +422,7 @@ function ProgressSteps({ busy, failed, configured, checked }: {
   return (
     <ol className="vw-ob-progress">
       {labels.map((label, i) => {
-        const state = i < current ? "done" : i > current ? "todo" : failed ? "failed" : "now";
+        const state = marks[i];
         return (
           <li key={label} data-state={state} aria-current={state === "now" ? "step" : undefined}>
             <span className="vw-ob-progress-mark" aria-hidden="true">

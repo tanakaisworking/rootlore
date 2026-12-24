@@ -26,13 +26,16 @@ export type SyncOverview = {
   cli: boolean;
   configured: boolean;
   folder: string | null;
-  folderOk: boolean;
+  /** 同期フォルダがあるか。時間内に確かめられないとき（遅いネットワークなど）は null */
+  folderOk: boolean | null;
   repo: string | null;
   obsidian: boolean;
   allowPublic: boolean;
   autostart: boolean;
   daemon: "running" | "paused" | "stopped";
   status: SyncStatus | null;
+  /** 最初の取り込みが済んだか。確かめられないときは null */
+  synced?: boolean | null;
   defaultFolder: string;
   /** 同期フォルダが、Obsidian に保管庫として登録されているか。確かめられないときは null */
   inObsidian?: boolean | null;
@@ -42,6 +45,8 @@ export type SyncAction =
   | "login"
   | "preview"
   | "init"
+  /** 途中で止まった最初の取り込みの続き */
+  | "pull"
   | "install"
   | "uninstall"
   | "pause"
@@ -66,7 +71,7 @@ export type StartProgressView = {
 /** 「同期を始める」の途中の表示。取り込み（init）と自動起動の登録（install）の間だけ。数えた件数が届くまでは割合を出さない */
 export function startProgressView(busy: SyncAction | null, progress: SyncProgress | null): StartProgressView | null {
   if (busy === "install") return { label: t("自動起動を登録中…", "Turning on background sync…"), count: null, percent: null };
-  if (busy !== "init") return null;
+  if (busy !== "init" && busy !== "pull") return null;
   const label = t("ノートを取り込み中…", "Downloading notes…");
   const known = progress !== null && Number.isInteger(progress.done) && Number.isInteger(progress.total) &&
     progress.total > 0 && progress.done >= 0 && progress.done <= progress.total;
@@ -165,8 +170,8 @@ export function previewRows(p: SyncPreview): PreviewRow[] {
 /** 画面で確かめた結果と、そのとき選んでいたフォルダ（CLI が返すパスは OS が書き直すことがあるので、画面の値で比べる） */
 export type CheckedPreview = { folder: string; preview: SyncPreview; state: FolderState };
 
-/** フォルダの様子（本体の sync_folder_state）。new は、まだ無いか空で、ほかの保管庫の中でもない。cloud は、iCloud や OneDrive が同期している（か、macOS で確かめられない）場所 */
-export type FolderState = { new: boolean; cloud: boolean };
+/** フォルダの様子（本体の sync_folder_state）。new は、まだ無いか空で、ほかの保管庫の中でもない。vault は、別の保管庫の中（リンクの先も見る）。cloud は、iCloud や OneDrive が同期している（か、macOS で確かめられない）場所 */
+export type FolderState = { new: boolean; vault: boolean; cloud: boolean };
 
 /** 「同期を始める」を押せるか。今のフォルダで確かめ終えて、Obsidian Sync を切断したと確かめたときだけ */
 export function canStart(checked: CheckedPreview | null, folder: string, obsidianSyncOff: boolean): boolean {
@@ -187,11 +192,20 @@ export function syncScreen(overview: SyncOverview | null | "error"): SyncScreen 
   return overview.configured ? "ready" : "setup";
 }
 
+/**
+ * 設定はあるが、最初の取り込みが済んでいない（通信の失敗、途中でアプリを閉じた、など）。
+ * 確かめられないとき（null と、項目を返さない本体）は、済んでいないと言わない
+ */
+export function downloadPending(o: Pick<SyncOverview, "configured" | "synced">): boolean {
+  return o.configured && o.synced === false;
+}
+
 /** 常駐の様子。tone は印の色（ok・warn・off） */
-export function daemonLabel(o: Pick<SyncOverview, "daemon" | "status">): { text: string; tone: "ok" | "warn" | "off" } {
+export function daemonLabel(o: Pick<SyncOverview, "configured" | "synced" | "daemon" | "status">): { text: string; tone: "ok" | "warn" | "off" } {
   if (o.daemon === "paused") return { text: t("一時停止中", "Paused"), tone: "warn" };
   if (o.daemon === "stopped") return { text: t("停止中", "Stopped"), tone: "off" };
   if (o.status?.stopReason) return { text: t("同期を止めています", "Sync on hold"), tone: "warn" };
+  if (downloadPending(o)) return { text: t("最初の取り込みの途中", "First download not finished"), tone: "warn" };
   return { text: t("動作中", "Running"), tone: "ok" };
 }
 
@@ -258,6 +272,7 @@ export function failureKind(result: SyncActionResult | "busy"): FailureKind {
   if (out.includes("--allow-public")) return "public";
   if (out.includes("もう同期しています")) return "already";
   if (out.includes("リポジトリが空です")) return "empty";
+  if (out.includes("終わるのを待ちきれませんでした")) return "busy";
   if (/キャッシュ領域|クラウド同期フォルダ|状態の置き場所|フォルダではありません/.test(out)) return "folder";
   return "other";
 }

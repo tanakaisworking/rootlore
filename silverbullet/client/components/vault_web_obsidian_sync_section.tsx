@@ -34,6 +34,7 @@ import {
   canStart,
   type CheckedPreview,
   daemonLabel,
+  downloadPending,
   formatSyncTime,
   heldNameReason,
   obsidianToggle,
@@ -49,7 +50,7 @@ import {
   syncScreen,
 } from "../vault_web_obsidian_sync.ts";
 import { IconLabel, SettingsSection, Switch } from "./vault_web_settings_ui.tsx";
-import { openObsidianSetup } from "../vault_web_obsidian_setup.ts";
+import { openObsidianSetup, startActions } from "../vault_web_obsidian_setup.ts";
 import { useObsidianSync } from "./vault_web_obsidian_sync_hook.ts";
 
 /** 同期していないファイルを一覧に出す数（残りは件数だけ） */
@@ -79,7 +80,7 @@ function useRepoPrivate(client: Client, repo: string | null): boolean | undefine
 
 export function ObsidianSyncSection({ client }: { client: Client }) {
   const { overview, loaded, folder, busy, starting, progress, message, checked, syncOff, setSyncOff, run, check, start, pick, open } =
-    useObsidianSync(client);
+    useObsidianSync();
   const repoPrivate = useRepoPrivate(client, loaded?.repo ?? null);
 
   const current = syncScreen(overview);
@@ -141,7 +142,7 @@ export function ObsidianSyncSection({ client }: { client: Client }) {
         />
       )}
       {screen === "ready" && loaded && (
-        <ReadyView overview={loaded} busy={busy} repoPrivate={repoPrivate} run={run} open={open} />
+        <ReadyView overview={loaded} busy={busy} repoPrivate={repoPrivate} progress={progress} run={run} open={open} />
       )}
       {!inSetupStep && messageView}
     </SettingsSection>
@@ -330,9 +331,10 @@ export function StartProgress({ view }: { view: StartProgressView | null }) {
   );
 }
 
-function ReadyView({ overview: o, busy, repoPrivate, run, open }: {
+function ReadyView({ overview: o, busy, progress, repoPrivate, run, open }: {
   overview: SyncOverview;
   busy: SyncAction | null;
+  progress: SyncProgress | null;
   repoPrivate: boolean | undefined;
   run: (steps: { action: SyncAction }[]) => Promise<boolean>;
   open: (note?: string) => Promise<OpenResult>;
@@ -394,6 +396,17 @@ function ReadyView({ overview: o, busy, repoPrivate, run, open }: {
         </div>
       </dl>
       {stop && <p className="vw-connect-error" role="alert">{stop}</p>}
+      {downloadPending(o) && (
+        <div className="vw-sync-message">
+          <p className="vw-connect-error" role="alert">
+            {t("最初の取り込みがまだ終わっていません。このフォルダには、GitHub のノートがそろっていません。", "The first download isn't finished. Some notes on GitHub aren't in this folder yet.")}
+          </p>
+          <Button variant="primary" disabled={busy !== null || o.folderOk === false} onClick={() => void run(startActions(o).map((action) => ({ action })))}>
+            <IconLabel icon={<Download size={14} />}>{t("取り込みを続ける", "Continue download")}</IconLabel>
+          </Button>
+          <StartProgress view={startProgressView(busy, progress)} />
+        </div>
+      )}
       {o.status?.stopReason === "login" && (
         <div className="vw-sync-actions">
           <Button disabled={busy !== null} onClick={() => void run([{ action: "login" }])}>
@@ -410,10 +423,10 @@ function ReadyView({ overview: o, busy, repoPrivate, run, open }: {
         </details>
       )}
       <div className="vw-sync-actions">
-        <Button variant="primary" disabled={!o.folderOk} onClick={() => void open()}>
+        <Button variant={downloadPending(o) ? undefined : "primary"} disabled={o.folderOk === false} onClick={() => void open()}>
           <IconLabel icon={<ExternalLink size={15} />}>{t("Obsidian で開く", "Open in Obsidian")}</IconLabel>
         </Button>
-        <Button disabled={!o.folderOk} onClick={() => void syncNative.revealFolder().catch(() => false)}>
+        <Button disabled={o.folderOk === false} onClick={() => void syncNative.revealFolder().catch(() => false)}>
           <IconLabel icon={<Folder size={15} />}>{t("フォルダを表示", "Show folder")}</IconLabel>
         </Button>
       </div>

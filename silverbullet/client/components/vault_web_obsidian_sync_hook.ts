@@ -1,7 +1,7 @@
 // vault-web: Obsidian 用フォルダの同期を始める・続ける操作（状態と、本体への呼び出しの順番）。
 // 設定の「Obsidian との連携」と、案内の「Obsidian のセットアップ」の両方が、この1つを使う。
-import { useEffect, useState } from "preact/hooks";
-import type { Client } from "../client.ts";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { recordError } from "../vault_web_error_reports.ts";
 import {
   type CheckedPreview,
   type FailureKind,
@@ -27,7 +27,7 @@ const PROGRESS_MS = 500;
 export type SyncMessage = { text: string; /** 失敗ではなく、次にすることの案内 */ info?: boolean; detail?: string; login?: boolean; preview?: boolean };
 
 /** 取り込み（init）の間だけ、本体から進み具合を読み直す。それ以外は null */
-function useInitProgress(client: Client, busy: SyncAction | null): SyncProgress | null {
+function useInitProgress(busy: SyncAction | null): SyncProgress | null {
   const [progress, setProgress] = useState<SyncProgress | null>(null);
   useEffect(() => {
     if (busy !== "init") return;
@@ -38,7 +38,7 @@ function useInitProgress(client: Client, busy: SyncAction | null): SyncProgress 
         (p) => !stopped && setProgress(p),
         (e) => {
           // 読めなくても取り込みは続く（割合を出さず、動き続ける帯のまま）。知らせるのは最初の1回だけ
-          if (!reported) client.reportError(e, "obsidian sync progress");
+          if (!reported) recordError(e, "obsidian sync progress");
           reported = true;
         },
       );
@@ -53,10 +53,14 @@ function useInitProgress(client: Client, busy: SyncAction | null): SyncProgress 
   return progress;
 }
 
-export function useObsidianSync(client: Client, active = true) {
+export function useObsidianSync(active = true) {
   const [overview, setOverview] = useState<SyncOverview | null | "error">(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [busy, setBusy] = useState<SyncAction | null>(null);
+  /** いま動いているか、最後に動かした操作 */
+  const [last, setLast] = useState<SyncAction | null>(null);
+  /** 取り込みが失敗したまま（やり直しで、取り込みを飛ばさないため） */
+  const downloadFailed = useRef(false);
   /** 「同期を始める」の途中。CLI は取り込みの前に設定を書くので、終わるまで始める前の画面を出したままにする */
   const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState<SyncMessage | null>(null);
@@ -66,11 +70,11 @@ export function useObsidianSync(client: Client, active = true) {
   const [syncOff, setSyncOff] = useState(false);
   const loaded = overview && overview !== "error" ? overview : null;
   const folder = picked ?? loaded?.defaultFolder ?? "";
-  const progress = useInitProgress(client, busy);
+  const progress = useInitProgress(busy);
 
   const refresh = () =>
     syncNative.overview().then(setOverview, (e) => {
-      client.reportError(e, "obsidian sync overview");
+      recordError(e, "obsidian sync overview");
       setOverview("error");
     });
   useEffect(() => {
@@ -83,12 +87,14 @@ export function useObsidianSync(client: Client, active = true) {
   /** CLI の操作を1つ動かす。失敗したら知らせて、その種類を返す */
   const runOne = async (step: { action: SyncAction; folder?: string }): Promise<{ result?: SyncActionResult; failed?: FailureKind }> => {
     setBusy(step.action);
+    setLast(step.action);
     const result = await syncNative.action(step.action, step.folder);
+    if (step.action === "init" || step.action === "pull") downloadFailed.current = result === "busy" || !result.ok;
     if (result !== "busy" && result.ok) return { result };
     const kind = failureKind(result);
     // 見分けられない失敗と時間切れは、種類と終了コードだけを送る（CLI の出力はパスを含むので送らない）
     if (result !== "busy" && (kind === "other" || kind === "timeout")) {
-      client.reportError(new Error(`obsidian sync ${step.action} failed: ${kind}, exit ${result.code}`), "obsidian sync action");
+      recordError(new Error(`obsidian sync ${step.action} failed: ${kind}, exit ${result.code}`), "obsidian sync action");
     }
     setMessage({
       text: failureText(kind),
@@ -108,7 +114,7 @@ export function useObsidianSync(client: Client, active = true) {
       }
       return true;
     } catch (e) {
-      client.reportError(e, "obsidian sync action");
+      recordError(e, "obsidian sync action");
       setMessage({ text: failureText("other") });
       return false;
     } finally {
@@ -135,7 +141,7 @@ export function useObsidianSync(client: Client, active = true) {
       if (!step.result) return null;
       const preview = parsePreview(step.result.output);
       if (!preview) {
-        client.reportError(new Error("obsidian sync preview: unreadable output"), "obsidian sync action");
+        recordError(new Error("obsidian sync preview: unreadable output"), "obsidian sync action");
         setMessage({ text: failureText("other"), preview: true });
       }
       return preview;
@@ -156,14 +162,14 @@ export function useObsidianSync(client: Client, active = true) {
       }
       // 様子を確かめられないときは、ファイルがあるものとして確認を取る
       const state = await syncNative.folderState(target).catch((e): FolderState => {
-        client.reportError(e, "obsidian sync folder state");
-        return { new: false, cloud: false };
+        recordError(e, "obsidian sync folder state");
+        return { new: false, vault: false, cloud: false };
       });
       const result = { folder: target, preview, state };
       setChecked(result);
       return result;
     } catch (e) {
-      client.reportError(e, "obsidian sync action");
+      recordError(e, "obsidian sync action");
       setMessage({ text: failureText("other"), preview: true });
       return null;
     } finally {
@@ -175,7 +181,8 @@ export function useObsidianSync(client: Client, active = true) {
   const start = async (target: string): Promise<boolean> => {
     setStarting(true);
     try {
-      return await run(startActions(loaded ?? { configured: false }).map((action) => action === "init" ? { action, folder: target } : { action }));
+      const actions = startActions(loaded ?? { configured: false, folderOk: false }, { downloadFailed: downloadFailed.current });
+      return await run(actions.map((action) => action === "init" ? { action, folder: target } : { action }));
     } finally {
       setStarting(false);
     }
@@ -192,7 +199,8 @@ export function useObsidianSync(client: Client, active = true) {
       }
       return !!chosen;
     } catch (e) {
-      client.reportError(e, "pick sync folder");
+      recordError(e, "pick sync folder");
+      setMessage({ text: failureText("other") });
       return false;
     }
   };
@@ -205,11 +213,11 @@ export function useObsidianSync(client: Client, active = true) {
       if (text) setMessage({ text, info: result === "choose" });
       return result;
     } catch (e) {
-      client.reportError(e, "open in obsidian");
+      recordError(e, "open in obsidian");
       setMessage({ text: openResultText("failed")! });
       return "failed" as const;
     }
   };
 
-  return { overview, loaded, folder, busy, starting, progress, message, checked, syncOff, setSyncOff, run, check, start, pick, open };
+  return { overview, loaded, folder, busy, last, starting, progress, message, checked, syncOff, setSyncOff, run, check, start, pick, open };
 }

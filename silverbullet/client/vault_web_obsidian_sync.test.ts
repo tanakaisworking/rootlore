@@ -41,6 +41,8 @@ test("画面の分かれ目", () => {
 
 test("常駐の様子と、止めている理由", () => {
   expect(daemonLabel(base).tone).toBe("ok");
+  expect(daemonLabel({ ...base, synced: false }).tone).toBe("warn");
+  expect(daemonLabel({ ...base, synced: null }).tone).toBe("ok");
   expect(daemonLabel({ ...base, daemon: "paused" }).tone).toBe("warn");
   expect(daemonLabel({ ...base, daemon: "stopped" }).tone).toBe("off");
   expect(daemonLabel({ ...base, status: { ...base.status!, stopReason: "login" } }).tone).toBe("warn");
@@ -121,7 +123,7 @@ test("初回の確認（--dry-run --json）を読む", () => {
 });
 
 test("比べ終えて Obsidian Sync を切断したときだけ始められる", () => {
-  const checked = { folder: "/Users/me/Vault", preview: parsePreview(previewLine)!, state: { new: false, cloud: false } };
+  const checked = { folder: "/Users/me/Vault", preview: parsePreview(previewLine)!, state: { new: false, vault: false, cloud: false } };
   expect(canStart(null, "/Users/me/Vault", true)).toBe(false);
   expect(canStart(checked, "/Users/me/Vault", false)).toBe(false);
   expect(canStart(checked, "/Users/me/Vault", true)).toBe(true);

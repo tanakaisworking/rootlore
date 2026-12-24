@@ -5,6 +5,7 @@
 //! - obsidian://open?path=… で同期フォルダや食い違ったノートを Obsidian で開く
 //! Windows では、CLI を窓なし（CREATE_NO_WINDOW）で動かし、自動起動の登録は HKCU の Run の値で確かめる（cli/src/sync/windows_run.rs）。
 //! ログには段階と操作の名前と終了コードだけを残し、パスや CLI の出力は残さない。
+use std::collections::BTreeSet;
 use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
@@ -81,7 +82,7 @@ pub struct Overview {
     pub configured: bool,
     pub folder: Option<String>,
     /// フォルダがあって、この同期の目印があるか
-    pub folder_ok: bool,
+    pub folder_ok: Option<bool>,
     pub repo: Option<String>,
     pub obsidian: bool,
     pub allow_public: bool,
@@ -90,6 +91,8 @@ pub struct Overview {
     /// running / paused / stopped（cli/src/sync/status.rs の daemon_of と同じ判定）
     pub daemon: &'static str,
     pub status: Option<Status>,
+    /// 最初の取り込みが済んだか。確かめられないときは None（済んでいないとは言わない）
+    pub synced: Option<bool>,
     /// 同期フォルダの既定の候補（default_folder）
     pub default_folder: String,
     /// 同期フォルダが Obsidian に保管庫として登録されているか。確かめられないときは None
@@ -209,6 +212,8 @@ fn finder_flag(result: &ActionResult) -> Option<bool> {
 pub struct FolderState {
     /// まだ無いか空で、Obsidian の保管庫の中でもない
     pub new: bool,
+    /// 別の保管庫の中にある（リンクをたどった先も見る）
+    pub vault: bool,
     /// iCloud や OneDrive が同期している（か、していないと確かめられない）場所にある
     pub cloud: bool,
 }
@@ -220,9 +225,10 @@ pub fn folder_state(folder: &Path, synced_roots: &[PathBuf]) -> FolderState {
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     };
     // 親の保管庫が Obsidian Sync などで同期されていると、その中の空のフォルダも同期される
-    let in_vault = folder.ancestors().any(|dir| dir.join(".obsidian").is_dir());
+    // 途中がシンボリックリンクやジャンクションのときは、書き込む先はリンクの先なので、両方の親を見る
     let real = real_path(folder);
-    FolderState { new: empty && !in_vault, cloud: synced_roots.iter().any(|root| real.starts_with(real_path(root))) }
+    let vault = [folder, &real].iter().any(|path| path.parent().is_some_and(|parent| parent.ancestors().any(|dir| dir.join(".obsidian").is_dir())));
+    FolderState { new: empty && !vault, vault, cloud: synced_roots.iter().any(|root| real.starts_with(real_path(root))) }
 }
 
 /// リンクをたどった先。まだ無いフォルダは、ある親までたどる
@@ -244,6 +250,65 @@ fn synced_roots(home: &Path) -> Vec<PathBuf> {
     roots
 }
 
+/// 届かないネットワークの場所は、確かめるだけで数十秒止まることがある。別のスレッドで確かめ、limit を過ぎたら None を返す。
+/// 前の確認がまだ止まっている間は、重ねて始めずに None を返す（様子の読み直しのたびにスレッドが増えないように）
+fn bounded<T: Send + 'static>(name: &str, path: &Path, limit: Duration, probe: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    static WAITING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let key = format!("{name}:{}", path.display());
+    if !crate::guard::lock(&WAITING).insert(key.clone()) {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = crate::guard::run("sync-probe", probe);
+        crate::guard::lock(&WAITING).remove(&key);
+        let _ = tx.send(result);
+    });
+    rx.recv_timeout(limit).ok().flatten()
+}
+
+/// 画面が待てる長さ。様子の読み込みは、フォルダと保管庫の一覧の2つを確かめて3秒以内に返す
+const PROBE_LIMIT: Duration = Duration::from_millis(1200);
+
+/// 同期フォルダがあり、目印も合っているか。時間内に確かめられないとき（遅いネットワークなど）は None（無いとは言わない）
+fn folder_ok(folder: &Path, id: &str) -> Option<bool> {
+    let (path, id) = (folder.to_path_buf(), id.to_string());
+    bounded("folder", folder, PROBE_LIMIT, move || path.is_dir() && marker_id(&path).as_deref() == Some(id.as_str()))
+}
+
+fn listed_in_obsidian(places: &Places, folder: &Path) -> Option<bool> {
+    let (list, path) = (places.obsidian.clone(), folder.to_path_buf());
+    bounded("obsidian", folder, PROBE_LIMIT, move || in_obsidian(&list, &path)).flatten()
+}
+
+/// 文字だけの比較に使う形。Windows は大文字と小文字、/ と \\、\\\\?\\ の有無を区別しない
+fn comparable(path: &str) -> String {
+    let path = plain_path(path).unwrap_or_else(|| path.to_string());
+    let path = if cfg!(windows) { path.replace('/', "\\").to_lowercase() } else { path };
+    path.trim_end_matches(['/', '\\']).to_string()
+}
+
+/// ネットワークの場所なら、その共有の名前（\\\\server\\share か、割り当てたドライブの z:）
+#[cfg(windows)]
+fn network_share(path: &str) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const NO_ROOT: u32 = 1;
+    const REMOTE: u32 = 4;
+    let path = comparable(path);
+    if let Some(rest) = path.strip_prefix(r"\\") {
+        return Some(rest.splitn(3, '\\').take(2).collect::<Vec<_>>().join("\\"));
+    }
+    let drive = path.get(..2).filter(|d| d.ends_with(':'))?.to_string();
+    let root: Vec<u16> = format!("{drive}\\").encode_utf16().chain(Some(0)).collect();
+    // SAFETY: root は NUL で終わる UTF-16
+    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, NO_ROOT | REMOTE).then_some(drive)
+}
+
+#[cfg(not(windows))]
+fn network_share(_path: &str) -> Option<String> {
+    None
+}
+
 /// Obsidian の保管庫の一覧に、このフォルダがあるか。一覧がまだ無ければ登録なし。読めない・形が違うときは None。
 /// ほかの保管庫の名前や場所は、返さず、ログにも残さない
 pub fn in_obsidian(list: &Path, folder: &Path) -> Option<bool> {
@@ -255,9 +320,16 @@ pub fn in_obsidian(list: &Path, folder: &Path) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     // 一度も保管庫を開いていないと、vaults の欄が無い
     let Some(vaults) = value.as_object()?.get("vaults") else { return Some(false) };
-    let folder = real_path(folder);
     let paths: Vec<Option<&str>> = vaults.as_object()?.values().map(|vault| vault.get("path")?.as_str()).collect();
-    if paths.iter().flatten().any(|path| real_path(Path::new(path)) == folder) {
+    // ほとんどの場合は、文字の比較で見つかる。場所をたどるのは、見つからないとき（リンク越しに登録した、など）だけ
+    let text = folder.to_string_lossy();
+    if paths.iter().flatten().any(|path| comparable(path) == comparable(&text)) {
+        return Some(true);
+    }
+    // ネットワークの保管庫は、届かないと1つで十秒以上止まる。同期フォルダと同じ共有にあるものだけをたどる
+    let share = network_share(&text);
+    let folder = real_path(folder);
+    if paths.iter().flatten().any(|path| network_share(path).is_none_or(|s| Some(s) == share) && real_path(Path::new(path)) == folder) {
         return Some(true);
     }
     // 読めない項目があれば、それがこのフォルダかもしれない
@@ -291,6 +363,25 @@ fn registry_value_exists(root: windows_sys::Win32::System::Registry::HKEY, key: 
     status == ERROR_SUCCESS
 }
 
+/// 最初の取り込みが済んだか。CLI は取り込みの前に設定を書くので、設定があるだけでは済んだと言えない。
+/// status.json は常駐だけが書くので、まだ無いときは周回のたびに書かれる state.json（cli/src/sync/state.rs の SyncState）を見る。
+/// last_ok_at は最初の版の CLI から、うまくいった周回だけが書く
+fn first_download_done(state_root: &Path, status: Option<&Status>) -> Option<bool> {
+    #[derive(Deserialize)]
+    struct State {
+        #[serde(default)]
+        last_ok_at: Option<u64>,
+    }
+    if status.is_some_and(|s| s.last_pull_at.is_some()) {
+        return Some(true);
+    }
+    match std::fs::read_to_string(state_root.join("state.json")) {
+        Ok(text) => Some(serde_json::from_str::<State>(&text).ok()?.last_ok_at.is_some()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 pub fn overview(places: &Places, supported: bool, cli: bool, autostart: bool, app_repo: Option<&str>) -> Overview {
     let config = load_config(places);
     let default = default_folder(&places.home, places.documents_local, config.as_ref().map(|c| c.repo.as_str()).or(app_repo));
@@ -300,13 +391,14 @@ pub fn overview(places: &Places, supported: bool, cli: bool, autostart: bool, ap
             cli,
             configured: false,
             folder: None,
-            folder_ok: false,
+            folder_ok: Some(false),
             repo: None,
             obsidian: false,
             allow_public: false,
             autostart: false,
             daemon: "stopped",
             status: None,
+            synced: None,
             default_folder: default.to_string_lossy().into_owned(),
             in_obsidian: None,
         };
@@ -317,16 +409,17 @@ pub fn overview(places: &Places, supported: bool, cli: bool, autostart: bool, ap
         supported,
         cli,
         configured: true,
-        folder_ok: config.path.is_dir() && marker_id(&config.path).as_deref() == Some(config.id.as_str()),
+        folder_ok: folder_ok(&config.path, &config.id),
         folder: Some(config.path.to_string_lossy().into_owned()),
         repo: Some(format!("{}/{} ({})", config.owner, config.repo, config.branch)),
         obsidian: config.obsidian,
         allow_public: config.allow_public,
         autostart,
         daemon: daemon_of(&root),
+        synced: first_download_done(&root, status.as_ref()),
         status,
         default_folder: default.to_string_lossy().into_owned(),
-        in_obsidian: in_obsidian(&places.obsidian, &config.path),
+        in_obsidian: listed_in_obsidian(places, &config.path),
     }
 }
 
@@ -334,6 +427,8 @@ pub fn overview(places: &Places, supported: bool, cli: bool, autostart: bool, ap
 pub fn cli_args(action: &str, folder: Option<&Path>) -> Result<Vec<String>, String> {
     let words: &[&str] = match action {
         "login" => &["login"],
+        // 取り込みが途中で止まったときの続き（init は設定があるとやり直せない）
+        "pull" => &["sync", "once"],
         "install" => &["sync", "install"],
         "uninstall" => &["sync", "uninstall"],
         "pause" => &["sync", "pause"],
@@ -355,10 +450,15 @@ pub fn cli_args(action: &str, folder: Option<&Path>) -> Result<Vec<String>, Stri
     Ok(words.iter().map(|w| w.to_string()).collect())
 }
 
+/// 終了コードから見た成否。sync once は、取り込みが済んでも食い違いが残っていれば 3 で終わる（cli/src/main.rs の EXIT_CONFLICT）
+fn succeeded(action: &str, code: Option<i32>) -> bool {
+    code == Some(0) || (action == "pull" && code == Some(3))
+}
+
 /// 待つ長さ。初回の init は全ノートを取り込む（preview も全ノートを読んで比べる）。login はブラウザでのログインを待つ（CLI は 5 分で諦める）
 fn timeout_for(action: &str) -> Duration {
     match action {
-        "init" | "preview" => Duration::from_secs(20 * 60),
+        "init" | "pull" | "preview" => Duration::from_secs(20 * 60),
         "login" => Duration::from_secs(6 * 60),
         _ => Duration::from_secs(2 * 60),
     }
@@ -680,7 +780,8 @@ pub async fn sync_action(app: tauri::AppHandle, action: String, folder: Option<S
             let result = crate::guard::run("sync-cli", || run_cli_with(&cli, &args, timeout_for(&action), on_progress, cancel));
             *crate::guard::lock(&ui.progress) = None;
             *crate::guard::lock(&ui.busy) = false;
-            let result = result.ok_or("panic")?;
+            let mut result = result.ok_or("panic")?;
+            result.ok = succeeded(&action, result.code);
             if action == "preview" && result.ok {
                 *crate::guard::lock(&ui.compared_repo) = compared_repo(&result.output);
             }
@@ -707,7 +808,8 @@ pub async fn sync_folder_state(app: tauri::AppHandle, folder: String) -> Result<
             let places = Places::of(&app).ok_or("places")?;
             let folder = PathBuf::from(folder);
             check_allowed(&app, &places, &folder)?;
-            Ok(folder_state(&folder, &synced_roots(&places.home)))
+            let (path, home) = (folder.clone(), places.home.clone());
+            bounded("state", &folder, Duration::from_secs(10), move || folder_state(&path, &synced_roots(&home))).ok_or_else(|| "timeout".to_string())
         })
         .unwrap_or_else(|| Err("panic".into()))
     })
@@ -732,10 +834,11 @@ pub async fn sync_open_in_obsidian(app: tauri::AppHandle, note: Option<String>) 
             let places = Places::of(&app).ok_or("places")?;
             let Some(config) = load_config(&places) else { return Ok("not-set-up") };
             let Some(path) = note_path(&config.path, note.as_deref()) else { return Ok("missing") };
-            if !path.exists() {
+            let probe = path.clone();
+            if bounded("note", &path, PROBE_LIMIT, move || probe.exists()) != Some(true) {
                 return Ok("missing");
             }
-            let registered = in_obsidian(&places.obsidian, &config.path) == Some(true);
+            let registered = listed_in_obsidian(&places, &config.path) == Some(true);
             let opened = if obsidian_installed(&places.home) {
                 let url = if registered { obsidian_url(&path) } else { CHOOSE_VAULT.to_string() };
                 app.opener().open_url(url, None::<&str>)
@@ -766,7 +869,7 @@ pub async fn sync_reveal_folder(app: tauri::AppHandle) -> Result<bool, String> {
         crate::guard::run("sync-reveal-folder", || {
             let places = Places::of(&app).ok_or("places")?;
             let Some(config) = load_config(&places) else { return Ok(false) };
-            Ok(config.path.is_dir() && app.opener().reveal_item_in_dir(&config.path).is_ok())
+            Ok(folder_ok(&config.path, &config.id) == Some(true) && app.opener().reveal_item_in_dir(&config.path).is_ok())
         })
         .unwrap_or_else(|| Err("panic".into()))
     })
@@ -867,6 +970,125 @@ mod tests {
         assert!(!state(&root.join("vault/missing")));
     }
 
+    /// その OS の、フォルダへのリンク（Windows は管理者でなくても作れるジャンクション）
+    fn link(target: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+        #[cfg(windows)]
+        {
+            // mklink は、場所の中の / をオプションの始まりと読む。区切りを \ にそろえて渡す
+            let plain = |p: &Path| p.components().collect::<PathBuf>();
+            assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(plain(at)).arg(plain(target)).stdout(Stdio::null()).status().unwrap().success());
+        }
+    }
+
+    #[test]
+    fn a_link_into_another_vault_is_not_new() {
+        let root = temp("linked-vault");
+        fs::create_dir_all(root.join("vault/.obsidian")).unwrap();
+        fs::create_dir_all(root.join("vault/empty")).unwrap();
+        fs::create_dir_all(root.join("plain/empty")).unwrap();
+        link(&root.join("vault/empty"), &root.join("Rootlore"));
+        link(&root.join("plain/empty"), &root.join("Elsewhere"));
+        let state = |p: &str| folder_state(&root.join(p), &[]);
+        // リンクそのものと、その中のまだ無いフォルダ
+        assert!(!state("Rootlore").new && !state("Rootlore/notes").new);
+        assert!(state("Rootlore/notes").vault);
+        // 保管庫の外へのリンクは、これまでどおり新しいフォルダ
+        assert!(state("Elsewhere/notes").new && !state("Elsewhere/notes").vault);
+        // 保管庫の中に置いたリンク（先は外）も、保管庫の中とみなす
+        link(&root.join("plain/empty"), &root.join("vault/out"));
+        assert!(!state("vault/out").new);
+    }
+
+    #[test]
+    fn a_vault_registered_through_a_link_is_found() {
+        let root = temp("linked-list");
+        let (list, folder) = (root.join("obsidian.json"), root.join("real"));
+        fs::create_dir_all(&folder).unwrap();
+        link(&folder, &root.join("alias"));
+        fs::write(&list, serde_json::json!({ "vaults": { "a": { "path": root.join("alias") } } }).to_string()).unwrap();
+        assert_eq!(in_obsidian(&list, &folder), Some(true));
+    }
+
+    /// 192.0.2.0/24 は、どこにも届かない例示用のアドレス
+    #[cfg(windows)]
+    #[test]
+    fn unreachable_network_places_do_not_hold_up_the_overview() {
+        let root = temp("network");
+        let (p, folder, state) = set_up(&root);
+        fs::write(state.join("status.json"), r#"{"lastPullAt":90}"#).unwrap();
+        let list = |own: bool| {
+            let mut vaults = serde_json::json!({ "a": { "path": r"\\192.0.2.1\notes\a" }, "b": { "path": r"\\192.0.2.2\notes\b" } });
+            if own {
+                vaults["c"] = serde_json::json!({ "path": folder });
+            }
+            fs::write(&p.obsidian, serde_json::json!({ "vaults": vaults }).to_string()).unwrap();
+        };
+        for own in [true, false] {
+            list(own);
+            let started = Instant::now();
+            let o = overview(&p, true, true, false, None);
+            assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+            assert_eq!(o.folder_ok, Some(true));
+            assert_eq!(o.in_obsidian, Some(own));
+        }
+        // 同期フォルダ自体が届かない共有にあるとき
+        fs::write(p.config.join("sync.json"), serde_json::json!({ "id": "abc123", "path": r"\\192.0.2.3\notes\mine", "owner": "me", "repo": "notes", "branch": "main" }).to_string()).unwrap();
+        fs::write(&p.obsidian, serde_json::json!({ "vaults": { "a": { "path": r"\\192.0.2.3\notes\other" } } }).to_string()).unwrap();
+        for _ in 0..3 {
+            let started = Instant::now();
+            let o = overview(&p, true, true, false, None);
+            assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+            assert!(o.configured && o.folder_ok != Some(true));
+        }
+    }
+
+    #[test]
+    fn a_stuck_check_is_given_up_and_not_started_again() {
+        let path = Path::new("/stuck");
+        let started = Instant::now();
+        let limit = Duration::from_millis(200);
+        assert_eq!(bounded("test", path, limit, || std::thread::sleep(Duration::from_secs(2))), None);
+        // 止まっている間は、待たずに戻る
+        assert_eq!(bounded("test", path, limit, || ()), None);
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        assert_eq!(bounded("test", Path::new("/other"), Duration::from_secs(5), || 7), Some(7));
+        std::thread::sleep(Duration::from_millis(2300));
+        assert_eq!(bounded("test", path, Duration::from_secs(5), || 8), Some(8));
+    }
+
+    #[test]
+    fn the_first_download_is_done_only_after_a_successful_round() {
+        let root = temp("first-download");
+        let (p, _, state) = set_up(&root);
+        let synced = || overview(&p, true, true, false, None).synced;
+        // init が設定を書いた直後（state.json はまだ無い）
+        assert_eq!(synced(), Some(false));
+        fs::write(state.join("state.json"), r#"{"files":{},"last_run_at":80,"last_ok_at":null,"last_error":"HTTP 500"}"#).unwrap();
+        assert_eq!(synced(), Some(false));
+        // 常駐が動いていても、取り込めていなければ済んでいない
+        fs::write(state.join("status.json"), r#"{"lastPullAt":null,"lastError":"HTTP 500"}"#).unwrap();
+        assert_eq!(synced(), Some(false));
+        fs::write(state.join("state.json"), r#"{"files":{"a.md":{"sha":"x"}},"last_run_at":90,"last_ok_at":90}"#).unwrap();
+        assert_eq!(synced(), Some(true));
+        // 前から同期している人は、いま通信に失敗していても済んでいる
+        fs::write(state.join("status.json"), r#"{"lastPullAt":90,"lastError":"timeout"}"#).unwrap();
+        fs::remove_file(state.join("state.json")).unwrap();
+        assert_eq!(synced(), Some(true));
+        // 読めないときは、済んでいないと決めつけない
+        fs::write(state.join("status.json"), "{broken").unwrap();
+        fs::write(state.join("state.json"), "{broken").unwrap();
+        assert_eq!(synced(), None);
+    }
+
+    #[test]
+    fn a_retried_download_that_leaves_conflicts_is_a_success() {
+        assert!(succeeded("pull", Some(0)) && succeeded("pull", Some(3)) && succeeded("init", Some(0)));
+        assert!(!succeeded("pull", Some(1)) && !succeeded("init", Some(3)) && !succeeded("pull", None));
+        assert_eq!(cli_args("pull", None).unwrap(), ["sync", "once"]);
+    }
+
     #[test]
     fn folders_inside_a_synced_place_are_reported() {
         let root = temp("cloud");
@@ -935,7 +1157,7 @@ mod tests {
         )
         .unwrap();
         let o = overview(&p, true, true, false, None);
-        assert!(o.configured && o.folder_ok && o.obsidian && !o.allow_public && !o.autostart);
+        assert!(o.configured && o.folder_ok == Some(true) && o.obsidian && !o.allow_public && !o.autostart);
         assert_eq!(o.folder.as_deref(), Some(folder.to_string_lossy().as_ref()));
         assert_eq!(o.repo.as_deref(), Some("me/notes (main)"));
         // status.json が running と書いていても、常駐の鍵を誰も持っていなければ止まっている（強制終了の後など）
@@ -956,7 +1178,7 @@ mod tests {
         fs::write(state.join("status.json"), "{not json").unwrap();
         fs::remove_file(folder.join(MARKER)).unwrap();
         let o = overview(&p, true, true, false, None);
-        assert!(o.configured && !o.folder_ok);
+        assert!(o.configured && o.folder_ok == Some(false));
         assert_eq!(o.status, None);
     }
 

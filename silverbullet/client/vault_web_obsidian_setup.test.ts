@@ -7,6 +7,7 @@ import {
   setupText,
   shouldShowObsidianSetup,
   startActions,
+  stepMarks,
 } from "./vault_web_obsidian_setup.ts";
 import type { SyncPreview } from "./vault_web_obsidian_sync.ts";
 
@@ -49,12 +50,12 @@ test("ノートのリンク、埋め込み、自動テスト、アプリのな�
 const preview = (counts: Partial<SyncPreview> = {}): SyncPreview => ({
   folder: "/f", repo: "me/notes", branch: "main", same: 0, localOnly: 0, remoteOnly: 340, differ: 0, held: 0, paused: 0, other: 0, differPaths: [], ...counts,
 });
-const app = { owner: "me", repo: "notes" };
-const fresh = { new: true, cloud: false };
+const app = { owner: "me", repo: "notes", branch: "main" };
+const fresh = { new: true, vault: false, cloud: false };
 
 test("新しい空のフォルダだけ、確認なしで始める", () => {
   expect(reviewNeeded({ preview: preview(), state: fresh }, app)).toBeNull();
-  expect(reviewNeeded({ preview: preview(), state: { new: false, cloud: false } }, app)).toEqual({ used: true, cloud: false, repo: null });
+  expect(reviewNeeded({ preview: preview(), state: { ...fresh, new: false } }, app)).toEqual({ used: true, vault: false, cloud: false, repo: null });
   // 空に見えても、送るものや食い違いが1件でもあれば確認する
   for (const key of ["same", "localOnly", "differ", "held", "paused", "other"] as const) {
     expect(reviewNeeded({ preview: preview({ [key]: 1 }), state: fresh }, app)?.used).toBe(true);
@@ -62,9 +63,9 @@ test("新しい空のフォルダだけ、確認なしで始める", () => {
 });
 
 test("クラウドの中のフォルダと、アプリと違うリポジトリは、空でも確認する", () => {
-  expect(reviewNeeded({ preview: preview(), state: { new: true, cloud: true } }, app)).toEqual({ used: false, cloud: true, repo: null });
+  expect(reviewNeeded({ preview: preview(), state: { ...fresh, cloud: true } }, app)).toEqual({ used: false, vault: false, cloud: true, repo: null });
   const other = reviewNeeded({ preview: preview({ repo: "me/other" }), state: fresh }, app);
-  expect(other).toEqual({ used: false, cloud: false, repo: { app: "me/notes", sync: "me/other" } });
+  expect(other).toEqual({ used: false, vault: false, cloud: false, repo: { app: "me/notes", sync: "me/other" } });
   expect(setupText("review", { review: other }).body).toContain("me/other");
   // GitHub の名前は大文字と小文字を区別しない
   expect(reviewNeeded({ preview: preview({ repo: "Me/Notes" }), state: fresh }, app)).toBeNull();
@@ -77,6 +78,41 @@ test("終わりの見出しは、Obsidian での登録を確かめられたと�
 });
 
 test("取り込みまで済んでいるやり直しは、自動起動の登録だけにする", () => {
-  expect(startActions({ configured: false })).toEqual(["init", "install"]);
-  expect(startActions({ configured: true })).toEqual(["install"]);
+  expect(startActions({ configured: false, folderOk: false })).toEqual(["init", "install"]);
+  expect(startActions({ configured: true, folderOk: true, synced: true })).toEqual(["install"]);
+  // 取り込みの記録を確かめられないときも、前から同期している人として扱う
+  expect(startActions({ configured: true, folderOk: true, synced: null })).toEqual(["install"]);
+  expect(startActions({ configured: true, folderOk: true })).toEqual(["install"]);
+});
+
+test("取り込みが済んでいないやり直しは、取り込みの続きから始める", () => {
+  expect(startActions({ configured: true, folderOk: true, synced: false })).toEqual(["pull", "install"]);
+  // 前に同期していた記録が残っていても、いまの取り込みが失敗していれば続きから
+  expect(startActions({ configured: true, folderOk: true, synced: true }, { downloadFailed: true })).toEqual(["pull", "install"]);
+});
+
+test("設定のフォルダが無くなっていたら、選んだフォルダで最初から始める", () => {
+  expect(startActions({ configured: true, folderOk: false, synced: false })).toEqual(["init", "install"]);
+  // 遅いネットワークで確かめられなかっただけなら、続きから
+  expect(startActions({ configured: true, folderOk: null, synced: false })).toEqual(["pull", "install"]);
+});
+
+test("手順の印は、実際に動かした操作に付く", () => {
+  expect(stepMarks("login", false)).toEqual(["now", "todo", "todo"]);
+  expect(stepMarks("preview", true)).toEqual(["failed", "todo", "todo"]);
+  expect(stepMarks("init", true)).toEqual(["done", "failed", "todo"]);
+  expect(stepMarks("pull", false)).toEqual(["done", "now", "todo"]);
+  expect(stepMarks("install", true)).toEqual(["done", "done", "failed"]);
+});
+
+test("ブランチだけが違うときも止まり、両方のブランチを出す", () => {
+  const other = reviewNeeded({ preview: preview({ branch: "draft" }), state: fresh }, app);
+  expect(other?.repo).toEqual({ app: "me/notes (main)", sync: "me/notes (draft)" });
+  expect(reviewNeeded({ preview: preview({ branch: "Main" }), state: fresh }, app)?.repo).toBeTruthy();
+});
+
+test("別の保管庫の中のフォルダは、空でもそうと伝える", () => {
+  const inside = reviewNeeded({ preview: preview(), state: { new: false, vault: true, cloud: false } }, app);
+  expect(inside?.used).toBe(true);
+  expect(setupText("review", { review: inside }).body).toContain("別の保管庫の中");
 });
