@@ -870,6 +870,7 @@ describe("LEGAL_HOST", () => {
     expect(page).not.toContain("rootlore.app/terms");
     expect(page).not.toContain("Report abuse");
     expect(await configLegal()).toBe(false);
+    expect(((await (await call("/v/.config", { cookie: await cookie() })).json()) as { termsUrl?: string }).termsUrl).toBeUndefined();
     const login = await (await call("/.auth")).text();
     expect(login).toContain("Sign in with GitHub");
     expect(login).not.toContain("rootlore.app/terms");
@@ -890,6 +891,8 @@ describe("LEGAL_HOST", () => {
     expect(await page.text()).toContain('<a href="https://rootlore.app/terms#contact" rel="noopener noreferrer">Report abuse</a>');
     expect(page.headers.get("Content-Security-Policy")).not.toContain("allow-same-origin");
     expect(await configLegal()).toBe(true);
+    const config = (await (await call("/v/.config", { cookie: await cookie() })).json()) as { termsUrl?: string };
+    expect(config.termsUrl).toBe("https://rootlore.app/terms");
     const login = await (await call("/.auth")).text();
     expect(login).toContain('<a href="https://rootlore.app/terms">Terms of Service</a>');
     expect(login).toContain('<a href="https://rootlore.app/privacy">Privacy Policy</a>');

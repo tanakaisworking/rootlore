@@ -63,6 +63,7 @@ code { font-size:.92em; background:var(--bg); border:1px solid var(--line); bord
 .account-note { font-size:13px; line-height:1.6; }
 .note { font-size:13px; margin-top:16px; }
 .note a { color:var(--text); }
+.legal-note a { white-space:nowrap; }
 .repos { display:grid; gap:8px; margin:20px 0 0; }
 .repo { display:flex; align-items:center; gap:10px; width:100%; padding:12px 14px; border:1px solid var(--line); border-radius:10px;
   background:var(--card); color:var(--text); font:inherit; text-align:left; cursor:pointer; }
@@ -97,7 +98,7 @@ export function loginPage(lang: Lang, returnPath?: string, legal = false): strin
     `<h1>${title}</h1>
 <p>${tr(lang, "GitHubアカウントで本人確認を行います。リポジトリへのアクセスは、次の画面で個別に許可します。", "Sign in with your GitHub account. You'll grant access to the repository separately on the next screen.")}</p>
 <a class="button" href="${escapeHtml(href)}">${tr(lang, "GitHubでログイン", "Sign in with GitHub")}</a>
-${legal ? `<p class="account-note">${tr(lang, `ログインすると、<a href="${TERMS_URL}">利用規約</a>と<a href="${PRIVACY_URL}">プライバシーポリシー</a>に同意したものとみなされます。`, `By signing in, you agree to the <a href="${TERMS_URL}">Terms of Service</a> and <a href="${PRIVACY_URL}">Privacy Policy</a>.`)}</p>` : ""}`,
+${legal ? `<p class="note legal-note">${tr(lang, `ログインすると、<a href="${TERMS_URL}">利用規約</a>と<a href="${PRIVACY_URL}">プライバシーポリシー</a>に同意したものとみなされます。`, `By signing in, you agree to the <a href="${TERMS_URL}">Terms of Service</a> and <a href="${PRIVACY_URL}">Privacy Policy</a>.`)}</p>` : ""}`,
   );
 }
 

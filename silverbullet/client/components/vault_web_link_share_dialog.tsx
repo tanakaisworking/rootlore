@@ -12,9 +12,9 @@ import {
   blockedMessage,
   errorMessage,
   isSharablePath,
-  legalLinksShown,
   linkShares,
   skippedMessages,
+  termsLinkUrl,
   type ShareErrorCode,
 } from "../vault_web_link_share.ts";
 import { Switch } from "./vault_web_settings_ui.tsx";
@@ -54,6 +54,7 @@ export function CopyLinkButton({ client, url, variant }: { client: Client; url: 
 
 export function LinkShareDialog({ client }: { client: Client }) {
   const shares = linkShares(client);
+  const terms = termsLinkUrl(client);
   const [, refresh] = useState(0);
   const [error, setError] = useState<{ code: ShareErrorCode; line?: number } | undefined>();
   const [notice, setNotice] = useState<string[]>([]);
@@ -195,9 +196,9 @@ export function LinkShareDialog({ client }: { client: Client }) {
                 )}
               </p>
             )}
-            {legalLinksShown(client) && (
+            {terms && (
               <p className="vw-dialog-note vw-share-legal">
-                <a href="https://rootlore.app/terms" target="_blank" rel="noopener noreferrer">{t("利用規約", "Terms")}</a>
+                <a href={terms} target="_blank" rel="noopener noreferrer">{t("利用規約", "Terms")}</a>
               </p>
             )}
             {error && <p className="vw-share-error" role="alert">{errorMessage(error.code, error.line)}</p>}

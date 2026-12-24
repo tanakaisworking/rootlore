@@ -185,6 +185,8 @@ export type BootConfig = {
   shareEnabled?: boolean;
   /** vault-web: 当社の利用規約へのリンクを出すか（Worker の LEGAL_HOST と同じホストのときだけ true。自分のサーバーとデスクトップ版には無い） */
   legalLinks?: boolean;
+  /** vault-web: 利用規約の URL（legalLinks が true のときだけ Worker が付ける。worker/legal.ts の TERMS_URL） */
+  termsUrl?: string;
   /** vault-web: GitHub に繋がっているか（繋いでいなくても画面は開ける） */
   connected?: boolean;
   /** vault-web: 画面の言語。同梱の見本（デモ）を、この言語で出す */

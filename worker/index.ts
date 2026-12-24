@@ -18,7 +18,7 @@ import { APP_PREFIX, appPaths } from "./paths";
 import { proxyGitHub } from "./proxy";
 import { shareApi } from "./share_api";
 import { adminShareOff, adminSharePage } from "./share_admin";
-import { legalLinks } from "./legal";
+import { legalLinks, TERMS_URL } from "./legal";
 import { shareEnabled, shareOpenTo, shareStore, shareSyncFor } from "./share_env";
 import { githubUser } from "./share_github";
 import { sharePublic } from "./share_public";
@@ -125,6 +125,7 @@ function mount(prefix: string) {
         shareEnabled: open,
         // 当社の規約へのリンク（共有の画面の「利用規約」）を出すか。rootlore.app で動いているときだけ（worker/legal.ts）
         legalLinks: legalLinks(c.env, c.req.url),
+        ...(legalLinks(c.env, c.req.url) ? { termsUrl: TERMS_URL } : {}),
         // 載っていないが、前に公開したノートが残っている人。画面は、一覧・オフ・更新だけを出す（オンにする操作は出さない）
         shareManage: !open && (await ownsShares(c)),
         // vault の中身で画面を変えさせない。見た目はブラウザで選ぶテーマで変える（予定）

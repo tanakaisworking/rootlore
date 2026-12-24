@@ -75,9 +75,13 @@ export function shareAvailable(client: Pick<Client, "bootConfig">): boolean {
   return config.shareEnabled === true && !!config.githubRepo && config.connected !== false;
 }
 
-/** 共有の画面に、当社の利用規約へのリンクを出すか（Worker が rootlore.app で動いているときだけ true にする） */
-export function legalLinksShown(client: Pick<Client, "bootConfig">): boolean {
-  return (client.bootConfig as { legalLinks?: boolean }).legalLinks === true;
+/**
+ * 共有の画面に出す、当社の利用規約の URL。Worker が rootlore.app で動いているとき（legalLinks が true で termsUrl がある）だけ。
+ * 自分のサーバーとデスクトップ版の画面では null（リンクを出さない）
+ */
+export function termsLinkUrl(client: Pick<Client, "bootConfig">): string | null {
+  const config = client.bootConfig as { legalLinks?: boolean; termsUrl?: string };
+  return config.legalLinks === true && typeof config.termsUrl === "string" && /^https:\/\//.test(config.termsUrl) ? config.termsUrl : null;
 }
 
 /**

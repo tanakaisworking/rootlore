@@ -37,7 +37,7 @@ const css = [
   "th{background:var(--soft)}",
   "input[type=checkbox]{margin-right:.4em}",
   "footer{max-width:44rem;margin:0 auto;padding:16px 20px 40px;color:var(--muted);font-size:.8125rem;border-top:1px solid var(--line)}",
-  "footer a{color:inherit}",
+  "footer a{color:inherit;white-space:nowrap}",
   ".gone{max-width:28rem;margin:18vh auto 0;padding:0 20px}.gone h1{font-size:1.25rem;margin:0 0 .6em}.gone p{color:var(--muted)}",
 ].join("\n");
 
