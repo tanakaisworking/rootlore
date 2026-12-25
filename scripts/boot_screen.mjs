@@ -45,10 +45,18 @@ export function bootScreen(slowMs) {
   }, slowMs);
   // client/boot.ts が、起動を続けられないときに知らせる
   addEventListener("vw-boot-failed", failed);
-  // 画面の JavaScript が届かなかったとき（要素の error は上に伝わらないので capture で受ける）
-  addEventListener("error", (e) => {
-    if (e.target instanceof HTMLScriptElement) failed();
+  // 起動に要る自分のファイル（.client/ の下）が届かなかったとき（要素の error は上に伝わらないので capture で受ける）。
+  // Cloudflare が足す計測のスクリプト（CSP が止める）や、ブラウザの拡張機能のものは、失敗しても起動に関係ない
+  addEventListener("error", ({ target }) => {
+    if (target instanceof HTMLScriptElement && target.src.startsWith(document.baseURI + ".client/")) failed();
   }, true);
+  // スタイルは、このスクリプトより先に読み終わっている（ブラウザは、前にあるスタイルを待ってからスクリプトを動かす）。
+  // 失敗の知らせはもう過ぎているので、中身があるかを直接見る。404 なら空、通信が切れたときは読もうとすると例外になる
+  let styled = false;
+  try {
+    styled = document.querySelector('link[href=".client/main.css"]').sheet.cssRules.length > 0;
+  } catch {}
+  if (!styled) failed();
 }
 
 export const bootScreenHtml = [
