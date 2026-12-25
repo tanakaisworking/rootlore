@@ -57,6 +57,6 @@ export function reportSlowBoot(): void {
     error.name = "SlowBoot." + step;
     reportException(error);
   };
-  if (globalThis.document?.querySelector(".vw-boot button")) report();
+  if (globalThis.document?.querySelector(".vw-boot[data-slow]")) report();
   else globalThis.addEventListener?.("vw-boot-slow", report, { once: true });
 }

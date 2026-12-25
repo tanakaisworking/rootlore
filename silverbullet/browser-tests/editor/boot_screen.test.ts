@@ -22,7 +22,7 @@ type Server = {
   /** 何回目の .config にどう答えるか */
   config: (count: number) => "ok" | "error" | "broken";
   client?: "missing" | Promise<void>;
-  css?: "missing" | "broken";
+  css?: "missing" | "broken" | "slow";
   /** </body> の前に足すもの（Cloudflare や拡張機能が足すスクリプトの代わり） */
   extra?: string;
 };
@@ -58,7 +58,9 @@ async function open(page: Page, server: Server) {
       await server.client;
     }
     if (name === ".client/main.css" && server.css) {
-      return server.css === "missing" ? route.fulfill({ status: 404 }) : route.abort("connectionreset");
+      if (server.css === "missing") return route.fulfill({ status: 404 });
+      if (server.css === "broken") return route.abort("connectionreset");
+      await new Promise((resolve) => setTimeout(resolve, 2000));
     }
     const file = path.join(dist, name.replace(/^\.fs\/Library\/Std\//, "_base_fs/Library/Std/"));
     try {
@@ -119,13 +121,24 @@ test("a missing script shows the message at once", async ({ page }) => {
 
 for (const css of ["missing", "broken"] as const) {
   test(`a stylesheet that doesn't arrive (${css}) shows the message`, async ({ page }) => {
+    const reports = watchReports(page);
     let answer = () => {};
     const opening = open(page, { config: () => "ok", css, client: new Promise((resolve) => (answer = resolve)) });
     await expect(reload(page)).toBeVisible();
     answer();
     await opening;
+    await expect(boot(page)).toHaveCount(0, { timeout: 15_000 });
+    // 30秒の遅れとは記録しない
+    expect(reports.filter((body) => body.includes("SlowBoot"))).toHaveLength(0);
   });
 }
+
+test("a stylesheet that arrives late says nothing", async ({ page }) => {
+  const texts = await watchBootText(page);
+  await open(page, { config: () => "ok", css: "slow" });
+  await expect(boot(page)).toHaveCount(0, { timeout: 15_000 });
+  expect(await texts()).toEqual(["Loading…"]);
+});
 
 /** 起動中の画面に出た文を、出た順にすべて記録する */
 async function watchBootText(page: Page): Promise<() => Promise<string[]>> {
