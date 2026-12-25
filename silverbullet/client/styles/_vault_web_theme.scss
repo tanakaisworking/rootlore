@@ -560,6 +560,15 @@ html[data-theme="dark"] {
   font-size: 14px;
   color: var(--subtle-color, #777);
   pointer-events: none;
+  flex-wrap: wrap;
+  align-content: center;
+  padding: 24px;
+  text-align: center;
+  text-wrap: balance;
+
+  button {
+    pointer-events: auto;
+  }
 
   .vw-boot-spinner {
     width: 16px;

@@ -15,6 +15,44 @@ const types: Record<string, string> = {
   ".md": "text/markdown",
 };
 
+/**
+ * Service Worker の準備が、画面の読み取りに間に合わない状態を作る。本物の service_worker.js の先頭に足す。
+ * - config: 設定を待つ15秒を0.3秒に縮め、設定は2.5秒遅れて届かせる。待ちきれない読み取りは Worker へ流れる
+ *   （client/service_worker/proxy_router.ts の waitForConfigure）
+ * - never: 設定がいつまでも届かない
+ * - note: 起動はできたあと、ノートの読み取りだけが、初めの2.5秒は Service Worker を素通りする
+ */
+const lateStart = {
+  config: `{
+    const later = self.setTimeout.bind(self);
+    self.setTimeout = (run, ms, ...args) => later(run, ms === 15000 ? 300 : ms, ...args);
+    self.addEventListener("message", (event) => {
+      if (!event.isTrusted || event.data?.type !== "config") return;
+      event.stopImmediatePropagation();
+      later(() => self.dispatchEvent(new MessageEvent("message", { data: event.data })), 2500);
+    });
+  }
+`,
+  never: `{
+    const later = self.setTimeout.bind(self);
+    self.setTimeout = (run, ms, ...args) => later(run, ms === 15000 ? 300 : ms, ...args);
+    self.addEventListener("message", (event) => {
+      if (!event.isTrusted || event.data?.type !== "config") return;
+      event.stopImmediatePropagation();
+    });
+  }
+`,
+  note: `{
+    let first;
+    self.addEventListener("fetch", (event) => {
+      if (!/\\/\\.fs\\/new(\\.|%2E)md$/.test(event.request.url)) return;
+      first ??= Date.now();
+      if (Date.now() - first < 2500) event.stopImmediatePropagation();
+    });
+  }
+`,
+};
+
 export type NoteServer = Awaited<ReturnType<typeof startNoteServer>>;
 
 export async function startNoteServer(files: Record<string, string>) {
@@ -26,6 +64,10 @@ export async function startNoteServer(files: Record<string, string>) {
     /** ファイル一覧の返事。ok のほかは失敗 */
     tree: "ok" as "ok" | "drop" | "limit" | "forbidden" | "signed-out",
     treeRequests: 0,
+    /** Service Worker の準備を遅らせる（lateStart） */
+    late: undefined as keyof typeof lateStart | undefined,
+    /** ノートの読み取りが Service Worker を素通りして、ここへ届いた回数 */
+    unmarked: 0,
     reports: [] as string[],
   };
   // blob の SHA の代わり。名前と中身で決まればよい
@@ -81,10 +123,12 @@ export async function startNoteServer(files: Record<string, string>) {
     if (name.startsWith("/.auth")) return res.writeHead(200, { "Content-Type": "text/html" }).end("<h1>Sign-in page</h1>");
     // Worker と同じ: 標準ライブラリだけを配り、ノートには 404 を返す
     let file = name.replace(/^\/v\//, "").replace(/^\.fs\/Library\/Std\//, "_base_fs/Library/Std/");
+    if (file === ".fs/new.md") state.unmarked++;
     if (file === ".fs" || file.startsWith(".fs/")) return res.writeHead(404).end("Not found");
     if (req.headers["sec-fetch-mode"] === "navigate") file = "index.html";
     try {
-      const data = await readFile(path.join(dist, file));
+      let data = await readFile(path.join(dist, file));
+      if (file === "service_worker.js" && state.late) data = Buffer.concat([Buffer.from(lateStart[state.late]), data]);
       res.writeHead(200, { "Content-Type": types[path.extname(file)] ?? "application/octet-stream" }).end(data);
     } catch {
       res.writeHead(404).end("Not found");

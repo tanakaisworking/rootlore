@@ -1,6 +1,6 @@
 // ノートの URL を直接開いたとき、GitHub で確かめ終わるまで「見つかりません」と言わないこと。
 // ビルドした画面（リポジトリの dist/）をそのまま開くので、先に根で npm run build をしておく
-import { type BrowserContext, expect, type Page, test as base } from "@playwright/test";
+import { type BrowserContext, expect, type Locator, type Page, test as base } from "@playwright/test";
 import { type NoteServer, startNoteServer } from "../note_server.ts";
 
 const test = base.extend<{ server: NoteServer }>({
@@ -15,6 +15,7 @@ test.setTimeout(60_000);
 
 const editor = (page: Page) => page.locator("#sb-editor .cm-content");
 const loading = (page: Page) => page.locator(".vw-boot-inline");
+const syncing = (page: Page) => page.getByText("Syncing with GitHub…");
 const missing = (page: Page) => editor(page).getByText("Page not found");
 const unconfirmed = (page: Page) => page.getByRole("heading", { name: "Couldn't load this note" });
 
@@ -38,14 +39,14 @@ async function edit(page: Page) {
   }).toPass({ timeout: 20_000 });
 }
 
-/** 開いてから locator が出るまで、「見つかりません」が一度も出ないこと */
-async function neverMissingUntil(page: Page, locator: ReturnType<typeof editor>) {
-  let seen = false;
+/** 開いてから locator が出るまでに、出てはいけないもの（既定は「見つかりません」）が一度も出ないこと */
+async function neverUntil(page: Page, locator: Locator, never: Locator[] = [missing(page)]) {
+  const seen = new Set<string>();
   while (!(await locator.isVisible())) {
-    seen ||= await missing(page).isVisible();
+    for (const item of never) if (await item.isVisible()) seen.add(String(item));
     await page.waitForTimeout(50);
   }
-  expect(seen).toBe(false);
+  expect([...seen]).toEqual([]);
 }
 
 test("a note newer than this device's list stays loading until it opens", async ({ context, page, server }) => {
@@ -54,7 +55,7 @@ test("a note newer than this device's list stays loading until it opens", async 
   server.delay = 4000;
   await page.goto(server.url + "new");
   await expect(loading(page)).toBeVisible();
-  await neverMissingUntil(page, editor(page).getByText("Fresh note"));
+  await neverUntil(page, editor(page).getByText("Fresh note"));
 });
 
 test("a note that isn't on GitHub is called missing only after the answer", async ({ context, page, server }) => {
@@ -71,19 +72,81 @@ test("a note that isn't on GitHub is called missing only after the answer", asyn
   await expect(editor(page).getByText("Go to home")).toBeVisible();
 });
 
+// Service Worker の準備が間に合わず、Worker の 404（確かめた印が無い）が返る場合
+for (const late of ["note", "config"] as const) {
+  for (const browser of ["new", "used before"] as const) {
+    test("a late Service Worker (" + late + ", " + browser + " browser) shows neither message before the note", async ({ context, page, server }) => {
+      server.late = late;
+      if (browser === "used before") await visitedBefore(context, server);
+      server.files["new.md"] = "# Fresh note\n\n" + "text\n\n".repeat(80) + "## Last part";
+      server.delay = 4000;
+      await page.goto(server.url + "new");
+      await neverUntil(page, editor(page).getByText("Fresh note"), [missing(page), unconfirmed(page)]);
+      if (late === "note") expect(server.unmarked).toBeGreaterThan(0);
+      expect(server.reports.filter((body) => body.includes("NoteUnconfirmed"))).toHaveLength(0);
+    });
+  }
+}
+
+for (const failure of ["drop", "limit"] as const) {
+  test("a first visit when GitHub fails (" + failure + ") ends with Reload, which opens the note", async ({ page, server }) => {
+    server.tree = failure;
+    await page.goto(server.url + "a");
+    await neverUntil(page, unconfirmed(page));
+    server.tree = "ok";
+    await page.getByRole("button", { name: "Reload" }).click();
+    await expect(editor(page)).toContainText("Note A", { timeout: 20_000 });
+  });
+}
+
+test("a Service Worker that never gets ready ends with Reload", async ({ page, server }) => {
+  server.late = "never";
+  await page.goto(server.url + "a");
+  await neverUntil(page, loading(page).getByText("Couldn't load Rootlore. Please try again."), [missing(page), unconfirmed(page)]);
+  await expect(loading(page).getByRole("button", { name: "Reload" })).toBeVisible();
+});
+
+test("a short failure stays on the syncing screen until the note opens", async ({ context, page, server }) => {
+  await visitedBefore(context, server);
+  server.files["new.md"] = "# Fresh note";
+  server.tree = "drop";
+  await page.goto(server.url + "new");
+  await expect(syncing(page)).toBeVisible({ timeout: 20_000 });
+  server.tree = "ok";
+  await neverUntil(page, editor(page).getByText("Fresh note"), [missing(page), unconfirmed(page)]);
+});
+
+test("leaving while it is syncing keeps the page that was opened next", async ({ context, page, server }) => {
+  await visitedBefore(context, server);
+  server.tree = "drop";
+  await page.goto(server.url + "new");
+  await expect(syncing(page)).toBeVisible({ timeout: 20_000 });
+  await page.evaluate(() => (globalThis as any).client.navigate({ path: "a.md" }));
+  await expect(editor(page)).toContainText("Note A");
+  server.files["new.md"] = "# Fresh note";
+  server.tree = "ok";
+  await page.waitForTimeout(6000);
+  await expect(editor(page)).toContainText("Note A");
+  expect(page.url()).toBe(server.url + "a");
+  expect(server.reports.filter((body) => body.includes("NoteUnconfirmed"))).toHaveLength(0);
+});
+
 for (const failure of ["drop", "limit", "forbidden"] as const) {
   test("a failed check (" + failure + ") offers Reload, which opens the note", async ({ context, page, server }) => {
     await visitedBefore(context, server);
     server.files["new.md"] = "# Fresh note";
     server.tree = failure;
     await page.goto(server.url + "new");
-    await neverMissingUntil(page, unconfirmed(page));
+    await expect(syncing(page)).toBeVisible({ timeout: 20_000 });
+    expect(server.reports.filter((body) => body.includes("NoteUnconfirmed"))).toHaveLength(0);
+    await neverUntil(page, unconfirmed(page));
+    await expect(syncing(page)).toHaveCount(0);
     await expect(loading(page)).toHaveCount(0);
     expect(page.url()).toBe(server.url + "new");
     await expect.poll(() => server.reports.filter((body) => body.includes("NoteUnconfirmed")).length).toBe(1);
     server.tree = "ok";
     await page.getByRole("button", { name: "Reload" }).click();
-    await neverMissingUntil(page, editor(page).getByText("Fresh note"));
+    await neverUntil(page, editor(page).getByText("Fresh note"));
   });
 }
 

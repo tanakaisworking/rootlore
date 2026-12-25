@@ -56,7 +56,7 @@ import { hasDesktopApp, readLinkTarget, saveLinkTarget } from "../vault_web_open
 import { clearAllDrafts } from "../vault_web_save.ts";
 import { errorReportsEnabled, saveErrorReportsSetting } from "../vault_web_error_reports.ts";
 import { isInlineEditing } from "../vault_web_inline_edit.ts";
-import { UnconfirmedView } from "./vault_web_unconfirmed_view.tsx";
+import { SyncingView, UnconfirmedView } from "./vault_web_unconfirmed_view.tsx";
 import { showSignInToOpen, SignInToOpenView } from "./vault_web_sign_in_view.tsx";
 import {
   accentPresets,
@@ -1014,12 +1014,11 @@ export function VaultWebPageView({ client, path }: { client: Client; path?: stri
     return <SignInToOpenView href={globalThis.location?.href} />;
   }
   // 下書きを編集しているあいだは、本文（編集画面）を隠さない
-  if (
-    path &&
-    client.contentManager?.unconfirmedShown === path.replace(/\.md$/, "") &&
-    !isInlineEditing(client, path)
-  ) {
-    return <UnconfirmedView offline={globalThis.navigator?.onLine === false} />;
+  if (path && !isInlineEditing(client, path)) {
+    if (client.contentManager?.syncing?.location.path === path) return <SyncingView />;
+    if (client.contentManager?.unconfirmedShown === path.replace(/\.md$/, "")) {
+      return <UnconfirmedView offline={globalThis.navigator?.onLine === false} />;
+    }
   }
   return null;
 }

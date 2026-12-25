@@ -14,7 +14,7 @@ import type {
   DocumentMeta,
   PageMeta,
 } from "@silverbulletmd/silverbullet/type/index";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Client } from "./client.ts";
 import type { EditorMode } from "./codemirror/editor_state.ts";
 import { loadLanguageFor } from "./languages.ts";
@@ -1311,30 +1311,93 @@ describe("ContentManager read-only missing pages", () => {
     expect(client.editorView.state.readOnly).toBe(true);
   });
 
-  // vault-web: 確かめられなかったときは「見つかりません」と言わない。Worker の 404（Service Worker がまだ答えられない）も同じ
-  test.each([
-    ["the network failed", offlineError],
-    ["the 404 did not come from the GitHub list", notFoundError],
-  ])("says the note couldn't be loaded when %s, and opens it after a sync", async (_name, error) => {
-    const client = makeClientStub({
-      initialDoc: "",
-      readPage: async () => {
+  // vault-web: 確かめられなかったときは「見つかりません」と言わず、同期中のまま確かめ直す。
+  // Worker の 404（Service Worker がまだ答えられない）も同じ
+  describe("when it can't be checked whether the note exists", () => {
+    function setup(error: Error) {
+      const readPage = vi.fn(async (): Promise<{ text: string; meta: PageMeta }> => {
         throw error;
-      },
+      });
+      const client = makeClientStub({ initialDoc: "", readPage });
+      client.bootConfig.readOnly = true;
+      Object.assign(client, { getIndexRef: () => ({ path: "ホーム.md" }) });
+      Object.assign(client.space, { deduplicatedFileList: async () => [] });
+      const cm = new ContentManager(client as unknown as Client);
+      return { client, cm, readPage, text: () => client.editorView.state.sliceDoc() };
+    }
+    beforeEach(() => {
+      vi.useFakeTimers();
     });
-    client.bootConfig.readOnly = true;
-    Object.assign(client, { getIndexRef: () => ({ path: "ホーム.md" }) });
-    Object.assign(client.space, { deduplicatedFileList: async () => [] });
-    const cm = new ContentManager(client as unknown as Client);
-    await cm.loadPage({ path: "New.md" }, false);
-    expect(client.editorView.state.sliceDoc()).not.toContain("見つかりません");
-    expect(cm.unconfirmedShown).toBe("New");
-    expect(client.postServiceWorkerMessage).toHaveBeenCalledWith({ type: "perform-space-sync" });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
 
-    client.space.readPage = async () => ({ text: "# New", meta: pageMeta("") });
-    await cm.loadPage({ path: "New.md" }, false);
-    expect(client.editorView.state.sliceDoc()).toBe("# New");
-    expect(cm.unconfirmedShown).toBeUndefined();
+    test.each([
+      ["the network failed", offlineError],
+      ["the 404 did not come from the GitHub list", notFoundError],
+    ])("keeps syncing when %s, then opens the note", async (_name, error) => {
+      const { client, cm, readPage, text } = setup(error);
+      await cm.loadPage({ path: "New.md" }, false);
+      expect(cm.syncing).toBeDefined();
+      expect(cm.unconfirmedShown).toBeUndefined();
+      expect(text()).toBe("");
+      expect(client.postServiceWorkerMessage).toHaveBeenCalledWith({ type: "perform-space-sync" });
+      await vi.advanceTimersByTimeAsync(1_010);
+      expect(readPage).toHaveBeenCalledTimes(2);
+      expect(cm.syncing).toBeDefined();
+
+      readPage.mockResolvedValue({ text: "# New", meta: pageMeta("") });
+      await vi.advanceTimersByTimeAsync(3_010);
+      expect(text()).toBe("# New");
+      expect(cm.syncing).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(cm.unconfirmedShown).toBeUndefined();
+    });
+
+    test("says it couldn't be loaded after the retries fail", async () => {
+      const { cm, readPage } = setup(offlineError);
+      await cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(4_050);
+      expect(readPage).toHaveBeenCalledTimes(3);
+      expect(cm.syncing).toBeUndefined();
+      expect(cm.unconfirmedShown).toBe("New");
+    });
+
+    test("stops waiting 30 seconds after opening, even when a retry never answers", async () => {
+      const { cm, readPage } = setup(offlineError);
+      await cm.loadPage({ path: "New.md" }, false);
+      readPage.mockReturnValue(new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(cm.unconfirmedShown).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(cm.unconfirmedShown).toBe("New");
+    });
+
+    test("doesn't wait when the device knows it is offline", async () => {
+      vi.stubGlobal("navigator", { onLine: false });
+      const { cm } = setup(offlineError);
+      await cm.loadPage({ path: "New.md" }, false);
+      expect(cm.unconfirmedShown).toBe("New");
+      expect(cm.syncing).toBeUndefined();
+    });
+
+    test("leaves the next page alone after moving on", async () => {
+      const { cm, readPage, text } = setup(offlineError);
+      await cm.loadPage({ path: "New.md" }, false);
+      let answer = (_: { text: string; meta: PageMeta }) => {};
+      readPage.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      await vi.advanceTimersByTimeAsync(1_010);
+      readPage.mockResolvedValue({ text: "# Other", meta: pageMeta("") });
+      const opened = cm.loadPage({ path: "Other.md" }, false);
+      await vi.advanceTimersByTimeAsync(10);
+      await opened;
+      answer({ text: "# New", meta: pageMeta("") });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(text()).toBe("# Other");
+      expect(cm.unconfirmedShown).toBeUndefined();
+      expect(readPage).toHaveBeenCalledTimes(3);
+    });
   });
 
   test("a failed reload keeps the note that is already open", async () => {

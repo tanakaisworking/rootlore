@@ -2,15 +2,20 @@
 // 「見つかりません」と出すと消えたように見えるので、確かめられなかったことと再読み込みを出す。
 // 出すかどうかは content_manager.ts が決めて unconfirmedShown に残す
 import { t } from "../vault_web_i18n.ts";
-import { PageFrame } from "./vault_web_page_frame.tsx";
+import { LoadingMark, PageFrame } from "./vault_web_page_frame.tsx";
 
-export function unconfirmedTitle(): string {
-  return t("ノートを読み込めませんでした", "Couldn't load this note");
+/** 確かめ直しているあいだの画面。本文（空）は隠す */
+export function SyncingView() {
+  return (
+    <main className="vw-page" aria-busy="true">
+      <LoadingMark>{t("GitHubと同期しています…", "Syncing with GitHub…")}</LoadingMark>
+    </main>
+  );
 }
 
 export function UnconfirmedView({ offline }: { offline: boolean }) {
   return (
-    <PageFrame title={unconfirmedTitle()} className="vw-home">
+    <PageFrame title={t("ノートを読み込めませんでした", "Couldn't load this note")} className="vw-home">
       <section className="vw-home-welcome" role="alert">
         <p>
           {offline
