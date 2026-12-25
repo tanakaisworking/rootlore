@@ -60,12 +60,16 @@
   // 2026-11-12: 誰でもログインでき、開くリポジトリは各自が選ぶ（worker/repos.ts）。
   // 自分だけに絞るときは "ALLOWED_LOGINS": "your-login" を足す
   "vars": {
-    // 公開機能（ノートをリンクで公開）の全体の切り替え。"true" のときだけ動く。2026-12-24 に有効にした（使えるのは SHARE_LOGINS の人だけ）。
+    // 公開機能（ノートをリンクで公開）の全体の切り替え。"true" のときだけ動く。2026-12-24 に有効にした。
     // 止めるときは "false" に戻して配備し、同じ変更を main にも入れる（main が "true" のままだと、次の配備でまた有効になる。/s/ はすべて「無い」になり、保存のあとの自動更新も止まる）
     "SHARE_ENABLED": "true",
-    // 公開をオンにできる人（SHARE_LOGINS。GitHub のログイン名をカンマ区切り。全員に開くときは "*"）は、ここに書かない。未設定なら、SHARE_ENABLED が "true" でも誰にも出ない。
-    // 公開リポジトリに個人のアカウント名を増やさないよう、試す間は npx wrangler secret put SHARE_LOGINS で入れる。全員に開くときだけ、"SHARE_LOGINS": "*" をここに書いて main に入れる
-    // （同じ名前の変数と secret は両立しない。配備で変数が secret に替わる。拒まれたら先に secret を消す。docs/share-links.md）
+    // 公開をオンにできる人。"*" は全員（誰でも、書き込めるリポジトリのノートを公開できる）。全員に開く（この変更を配備した時点から）。
+    // 絞るときは、この値を GitHub のログイン名（カンマ区切り）に変えて main に入れ、配備する（1回で済む）。公開してよい名前だけ。
+    // 名前をリポジトリに書きたくないときは、先にこの行を消した変更を main に入れて配備し、そのあとで npx wrangler secret put SHARE_LOGINS を実行する。
+    // 順番を逆にしない。変数が残っている間に secret を足すと、名前の衝突で失敗する（Cloudflare の資料）。
+    // 資料では、同名の secret がある状態で変数を配備しても失敗せず、変数が secret を置き換え、secret は消える。拒まれたときだけ npx wrangler secret delete SHARE_LOGINS を使う。
+    // "*" を main に残したまま絞った状態にしない（次の配備で黙って全員に戻る）。wrangler rollback では、消えた secret は戻らない見込み（誰にも出ない。未確認）。docs/share-links.md
+    "SHARE_LOGINS": "*",
     // 管理画面（/v/admin）を見てよいアカウント
     "ADMIN_LOGINS": "tanakaisworking",
     // 当社の利用規約・プライバシーポリシーへのリンク（ログイン画面、共有の画面、公開ページの「問題を報告」）を出すホスト名。
