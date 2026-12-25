@@ -3,6 +3,8 @@
 // 消したファイルは次の一覧からなくなり、名前やフォルダを変えたファイルは新しい場所で数えられる。
 // 差分（コミットの詳細）は大きなコミットで数MBになるので使わない。
 
+import { namedFolders } from "./vault_web_folder_legend.ts";
+
 export type CommitRef = {
   /** コミットした日時（ISO） */
   date: string;
@@ -32,6 +34,10 @@ export type Growth = {
   totalBytes: number;
   totalNotes: number;
 };
+
+/** 色を分けて出しているフォルダ（「その他」を除く）。folderColor に渡す順 */
+export const growthFolders = (growth: Growth): string[] =>
+  growth.series.flatMap((s) => (s.folder === null ? [] : [s.folder]));
 
 const localDay = (date: Date) =>
   `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
@@ -69,19 +75,15 @@ export function folderSizes(entries: TreeEntry[]): Map<string, FolderSize> {
   return folders;
 }
 
-/** 今いちばん大きいフォルダから top 個を、ほかは「その他」にまとめる。今はないフォルダも「その他」 */
-export function buildGrowth(snapshots: Snapshot[], top: number): Growth {
+/** 今いちばん大きいフォルダ（namedFolders）のほかは「その他」にまとめる。今はないフォルダも「その他」 */
+export function buildGrowth(snapshots: Snapshot[], top?: number): Growth {
   const last = snapshots[snapshots.length - 1]?.folders ?? new Map<string, FolderSize>();
-  const ranked = [...last.entries()]
-    .filter(([, f]) => f.bytes > 0)
-    .sort((a, b) => b[1].bytes - a[1].bytes);
-  // 「その他」にまとめるのが1つだけなら、そのまま出す
-  const named = ranked.length === top + 1 ? ranked : ranked.slice(0, top);
-  const names = new Set(named.map(([name]) => name));
-  const series: GrowthSeries[] = named.map(([folder, f]) => ({
+  const named = namedFolders([...last].map(([name, f]) => [name, f.bytes]), top);
+  const names = new Set(named);
+  const series: GrowthSeries[] = named.map((folder) => ({
     folder,
     values: snapshots.map((s) => s.folders.get(folder)?.bytes ?? 0),
-    notes: f.notes,
+    notes: last.get(folder)!.notes,
   }));
   const other = snapshots.map((s) =>
     [...s.folders].reduce((sum, [name, f]) => (names.has(name) ? sum : sum + f.bytes), 0),
