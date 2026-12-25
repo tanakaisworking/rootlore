@@ -16,6 +16,7 @@ test.setTimeout(60_000);
 const editor = (page: Page) => page.locator("#sb-editor .cm-content");
 const loading = (page: Page) => page.locator(".vw-boot-inline");
 const syncing = (page: Page) => page.getByText("Syncing with GitHub…");
+const bootFailed = (page: Page) => page.getByText("Couldn't load Rootlore.");
 const missing = (page: Page) => editor(page).getByText("Page not found");
 const unconfirmed = (page: Page) => page.getByRole("heading", { name: "Couldn't load this note" });
 
@@ -39,8 +40,8 @@ async function edit(page: Page) {
   }).toPass({ timeout: 20_000 });
 }
 
-/** 開いてから locator が出るまでに、出てはいけないもの（既定は「見つかりません」）が一度も出ないこと */
-async function neverUntil(page: Page, locator: Locator, never: Locator[] = [missing(page)]) {
+/** 開いてから locator が出るまでに、出てはいけないもの（既定は「見つかりません」と、起動の失敗の案内）が一度も出ないこと */
+async function neverUntil(page: Page, locator: Locator, never: Locator[] = [missing(page), bootFailed(page)]) {
   const seen = new Set<string>();
   while (!(await locator.isVisible())) {
     for (const item of never) if (await item.isVisible()) seen.add(String(item));
@@ -81,7 +82,7 @@ for (const late of ["note", "config"] as const) {
       server.files["new.md"] = "# Fresh note\n\n" + "text\n\n".repeat(80) + "## Last part";
       server.delay = 4000;
       await page.goto(server.url + "new");
-      await neverUntil(page, editor(page).getByText("Fresh note"), [missing(page), unconfirmed(page)]);
+      await neverUntil(page, editor(page).getByText("Fresh note"), [missing(page), unconfirmed(page), bootFailed(page)]);
       if (late === "note") expect(server.unmarked).toBeGreaterThan(0);
       expect(server.reports.filter((body) => body.includes("NoteUnconfirmed"))).toHaveLength(0);
     });
@@ -113,7 +114,7 @@ test("a short failure stays on the syncing screen until the note opens", async (
   await page.goto(server.url + "new");
   await expect(syncing(page)).toBeVisible({ timeout: 20_000 });
   server.tree = "ok";
-  await neverUntil(page, editor(page).getByText("Fresh note"), [missing(page), unconfirmed(page)]);
+  await neverUntil(page, editor(page).getByText("Fresh note"), [missing(page), unconfirmed(page), bootFailed(page)]);
 });
 
 test("leaving while it is syncing keeps the page that was opened next", async ({ context, page, server }) => {

@@ -38,6 +38,8 @@ export function bootScreen(slowMs) {
   };
   const timer = setTimeout(() => {
     if (!box.isConnected) return;
+    // client.js がこのあとに届いたとき、30秒過ぎたと分かるようにする（client/vault_web_boot.ts の reportSlowBoot）
+    box.dataset.slow = "";
     show(ja
       ? "時間がかかっています。進まないときは、再読み込みしてください。"
       : "This is taking longer than usual. If nothing changes, reload.");
@@ -45,10 +47,21 @@ export function bootScreen(slowMs) {
   }, slowMs);
   // client/boot.ts が、起動を続けられないときに知らせる
   addEventListener("vw-boot-failed", failed);
-  // 画面の JavaScript が届かなかったとき（要素の error は上に伝わらないので capture で受ける）
-  addEventListener("error", (e) => {
-    if (e.target instanceof HTMLScriptElement) failed();
+  // 起動に要る自分のファイル（.client/ の下）が届かなかったとき（要素の error は上に伝わらないので capture で受ける）。
+  // Cloudflare が足す計測のスクリプト（CSP が止める）や、ブラウザの拡張機能のものは、失敗しても起動に関係ない
+  const style = document.querySelector('link[href=".client/main.css"]');
+  addEventListener("error", ({ target }) => {
+    if (target === style || (target instanceof HTMLScriptElement && target.src.startsWith(document.baseURI + ".client/"))) failed();
   }, true);
+  // ブラウザは、前にあるスタイルを待ってからこのスクリプトを動かすので、スタイルの失敗の知らせはふつうもう過ぎている。
+  // 読み終わっていれば（sheet がある）、中身を直接見る。404 なら空、通信が切れたときは読もうとすると例外になる
+  if (style?.sheet) {
+    let styled = false;
+    try {
+      styled = style.sheet.cssRules.length > 0;
+    } catch {}
+    if (!styled) failed();
+  }
 }
 
 export const bootScreenHtml = [
