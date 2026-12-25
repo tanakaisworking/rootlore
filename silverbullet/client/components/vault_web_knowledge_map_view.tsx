@@ -59,7 +59,7 @@ function storage(): Storage | undefined {
 type Dot = { id: string; folder: string; note?: MapNode; x?: number; y?: number };
 type PlacedDot = Dot & Point;
 /** source と target は force-graph が id から点に置き換える（最初の1コマはまだ id）。色はフォルダから決める */
-type DrawnLink = MapLink & { from: string; to: string };
+type DrawnLink = MapLink & { ends: [string, string]; from: string; to: string };
 
 type MapController = {
   show: (mode: MapMode) => void;
@@ -128,17 +128,36 @@ function createMap(
 
   const folderOf = new Map([...notes, ...folders].map((dot) => [dot.id, dot.folder]));
   const drawnLinks = (links: MapLink[]): DrawnLink[] =>
-    links.map((l) => ({ ...l, from: folderOf.get(l.source)!, to: folderOf.get(l.target)! }));
-  // フォルダをまたぐ線は濃く。ただし多いと点を覆ってしまうので、本数が増えるほど透かす
+    links.map((l) => ({
+      ...l,
+      ends: [l.source, l.target],
+      from: folderOf.get(l.source)!,
+      to: folderOf.get(l.target)!,
+    }));
+  // 「両方」の線は背景。島・点・名前が先に目に入るよう細く薄くし、本数が増えるほどさらに弱める
+  // （面のように塗りつぶさないため）。狭い画面では線の間も詰まるので、幅に合わせて細くする。
+  // フォルダの中の線は、またぐ線の半分の濃さ
   const crossing = drawnLinks(data.links).filter((l) => l.from !== l.to).length;
-  const opacity = Math.min(80, Math.max(18, 80 * Math.sqrt(100 / Math.max(1, crossing))));
-  const crossingLine = `color-mix(in srgb, ${strongLine} ${opacity.toFixed()}%, transparent)`;
-  const linkColor = ({ from, to }: DrawnLink) => {
+  const thin = Math.min(1, Math.sqrt(150 / Math.max(1, crossing)));
+  const backgroundWidth = Math.max(0.15, 0.8 * thin * Math.min(1, width / 600));
+  const crossingOpacity = Math.max(22, 45 * thin);
+  const faded = (percent: number) =>
+    `color-mix(in srgb, ${strongLine} ${percent.toFixed()}%, transparent)`;
+  const crossingLine = faded(crossingOpacity);
+  const innerLine = faded(crossingOpacity / 2);
+  /** 「両方」でカーソルを合わせている点。そのリンクだけを濃く出す */
+  let hovered: string | undefined;
+  const isHovered = ({ ends }: DrawnLink) =>
+    mode === "both" && hovered !== undefined && ends.includes(hovered);
+  const linkColor = (link: DrawnLink) => {
+    const { from, to } = link;
     if (mode === "folders") return `${colorOf(to)}${isTmp(to) ? "33" : "99"}`;
-    if (isTmp(from) || isTmp(to)) return weakLine;
-    if (mode === "links") return linkLine;
-    return from === to ? weakLine : crossingLine;
+    if (mode === "links") return isTmp(from) || isTmp(to) ? weakLine : linkLine;
+    if (isHovered(link)) return strongLine;
+    return from === to || isTmp(from) || isTmp(to) ? innerLine : crossingLine;
   };
+  const linkWidth = (link: DrawnLink) =>
+    mode !== "both" || isHovered(link) ? 1.2 : backgroundWidth;
 
   /** 島の濃さ（0〜1）。「リンク」では消す */
   let islandAlpha = 0;
@@ -225,8 +244,12 @@ function createMap(
     .nodeVal((dot: Dot) => 1 + (dot.note?.degree ?? 0))
     .nodeLabel(tooltip)
     .linkColor(linkColor)
-    .linkWidth(1.2)
+    .linkWidth(linkWidth)
     .onNodeClick((dot: Dot) => options.open(dot.note ? dot.id : dot.folder))
+    .onNodeHover((dot: Dot | null) => {
+      hovered = dot?.id;
+      if (mode === "both") graph.linkColor(linkColor); // 描き直させる
+    })
     .nodeCanvasObjectMode(() => "replace")
     .nodeCanvasObject((dot: PlacedDot, ctx: CanvasRenderingContext2D, scale: number) => {
       ctx.globalAlpha = isTmp(dot.folder) ? TMP_ALPHA : 1;
