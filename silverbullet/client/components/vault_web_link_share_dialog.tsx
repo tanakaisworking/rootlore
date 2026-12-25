@@ -14,6 +14,7 @@ import {
   isSharablePath,
   linkShares,
   skippedMessages,
+  termsLinkUrl,
   type ShareErrorCode,
 } from "../vault_web_link_share.ts";
 import { Switch } from "./vault_web_settings_ui.tsx";
@@ -53,6 +54,7 @@ export function CopyLinkButton({ client, url, variant }: { client: Client; url: 
 
 export function LinkShareDialog({ client }: { client: Client }) {
   const shares = linkShares(client);
+  const terms = termsLinkUrl(client);
   const [, refresh] = useState(0);
   const [error, setError] = useState<{ code: ShareErrorCode; line?: number } | undefined>();
   const [notice, setNotice] = useState<string[]>([]);
@@ -192,6 +194,11 @@ export function LinkShareDialog({ client }: { client: Client }) {
                   "オンにすると、リンクを知っている人がアカウントなしで読めるようになります。検索には表示されません。",
                   "Turn on to let anyone with the link read this note without an account. It won't appear in search engines.",
                 )}
+              </p>
+            )}
+            {terms && (
+              <p className="vw-dialog-note vw-share-legal">
+                <a href={terms} target="_blank" rel="noopener noreferrer">{t("利用規約", "Terms")}</a>
               </p>
             )}
             {error && <p className="vw-share-error" role="alert">{errorMessage(error.code, error.line)}</p>}

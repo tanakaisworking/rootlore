@@ -5,6 +5,7 @@ import { Hono, type Context } from "hono";
 import type { Env } from "./env";
 import { shareGonePage, sharePage, shareHeaders } from "./share_page";
 import { reportShareFailure } from "./share_report";
+import { legalLinks } from "./legal";
 import { shareStore } from "./share_env";
 import { SHARE_ID } from "./share_store";
 
@@ -57,7 +58,7 @@ sharePublic.get("/s/:id", async (c) => {
       if (!found) return gone(language);
       const body = await store.page(found.meta);
       if (body === null) continue;
-      return new Response(sharePage({ lang: found.meta.lang, title: found.meta.title, body, updatedAt: found.meta.updatedAt }), {
+      return new Response(sharePage({ lang: found.meta.lang, title: found.meta.title, body, updatedAt: found.meta.updatedAt, legal: legalLinks(c.env, c.req.url) }), {
         headers: await shareHeaders({ "Content-Type": "text/html; charset=utf-8" }),
       });
     }

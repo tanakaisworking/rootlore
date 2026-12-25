@@ -7,6 +7,7 @@ import {
   shareAvailable,
   shareManageAvailable,
   skippedMessages,
+  termsLinkUrl,
   type SharedNote,
 } from "./vault_web_link_share.ts";
 
@@ -41,6 +42,20 @@ function api(responses: Record<string, (init: RequestInit) => Response>) {
   });
   return { fetchApi: fetchApi as never, calls };
 }
+
+describe("利用規約のリンク", () => {
+  test("Worker が legalLinks と termsUrl を返したときだけ、その URL を使う", () => {
+    expect(termsLinkUrl(client({ legalLinks: true, termsUrl: "https://rootlore.app/terms" }))).toBe("https://rootlore.app/terms");
+  });
+
+  test("自分のサーバー・デスクトップ版（設定に無い）、false、URL が無い、https ではない場合は出さない", () => {
+    expect(termsLinkUrl(client())).toBeNull();
+    expect(termsLinkUrl(client({ legalLinks: false, termsUrl: "https://rootlore.app/terms" }))).toBeNull();
+    expect(termsLinkUrl(client({ legalLinks: true }))).toBeNull();
+    expect(termsLinkUrl(client({ legalLinks: true, termsUrl: "javascript:alert(1)" }))).toBeNull();
+    expect(termsLinkUrl(client({ legalLinks: true, termsUrl: "http://rootlore.app/terms" }))).toBeNull();
+  });
+});
 
 describe("共有できるか", () => {
   test("公開機能が有効で、リポジトリを開いているときだけ", () => {

@@ -76,6 +76,15 @@ export function shareAvailable(client: Pick<Client, "bootConfig">): boolean {
 }
 
 /**
+ * 共有の画面に出す、当社の利用規約の URL。Worker が rootlore.app で動いているとき（legalLinks が true で termsUrl がある）だけ。
+ * 自分のサーバーとデスクトップ版の画面では null（リンクを出さない）
+ */
+export function termsLinkUrl(client: Pick<Client, "bootConfig">): string | null {
+  const config = client.bootConfig as { legalLinks?: boolean; termsUrl?: string };
+  return config.legalLinks === true && typeof config.termsUrl === "string" && /^https:\/\//.test(config.termsUrl) ? config.termsUrl : null;
+}
+
+/**
  * 公開中のノートの一覧・オフ・更新を出す画面か。上に加えて、SHARE_LOGINS に載っていないが、前に公開したノートが残っている人
  * （shareManage）。この人には、オンにする操作は出さない
  */
