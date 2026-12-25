@@ -1,8 +1,8 @@
 // vault-web: ホームの画面。上から草のグラフ、グロースグラフ、最近の更新、知識マップ。
-// 中身は vault_web_home.ts が GitHub から取って homeState に残す。知識マップは元の索引から作る。
+// 中身は vault_web_home.ts が GitHub から取って homeState に残す。知識マップは vault_web_knowledge_map_view.tsx。
 // 設定のページと同じく、本文の代わりに出す（vault_web_dialogs.tsx の VaultWebPageView から）。
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { Client } from "../client.ts";
 import { encodePageURI, type Path } from "@silverbulletmd/silverbullet/lib/ref";
 import { t } from "../vault_web_i18n.ts";
@@ -17,14 +17,9 @@ import {
   subscribeHome,
 } from "../vault_web_home.ts";
 import { type ActivityDay, activityDays, niceMax } from "../vault_web_activity.ts";
-import type { Growth } from "../vault_web_growth.ts";
-import {
-  buildKnowledgeMap,
-  knowledgeMapNodeRadius,
-  type MapNode,
-  type MapPage,
-  type MapRelation,
-} from "../vault_web_knowledge_map.ts";
+import { type Growth, growthFolders } from "../vault_web_growth.ts";
+import { folderColor, folderName, notesCount } from "../vault_web_folder_legend.ts";
+import { KnowledgeMap } from "./vault_web_knowledge_map_view.tsx";
 
 function useHomeState(): HomeState {
   const [state, setState] = useState(getHomeState());
@@ -72,6 +67,7 @@ export function HomeView({ client }: { client: Client }) {
           <KnowledgeMap
             client={client}
             version={state.version}
+            growth={state.growth}
             full={mapFull}
             onClose={() => setMapFull(false)}
           />
@@ -428,18 +424,6 @@ function formatSize(bytes: number): string {
   return `${bytes}B`;
 }
 
-/** フォルダの色（明るい配色でも暗い配色でも見分けられる色）。「その他」は灰色 */
-const GROWTH_COLORS = ["#7f6df2", "#3b9ede", "#2fb380", "#e5a630", "#e0607e", "#8c6bb1"];
-const OTHER_COLOR = "#9aa0a6";
-const seriesColor = (folder: string | null, i: number) =>
-  folder === null ? OTHER_COLOR : GROWTH_COLORS[i % GROWTH_COLORS.length]!;
-
-const folderName = (folder: string | null) =>
-  folder === null ? t("その他", "Other") : folder === "" ? t("フォルダなし", "No folder") : folder;
-
-const notesCount = (n: number) =>
-  t(`${numberFormat.format(n)}件`, `${numberFormat.format(n)} ${n === 1 ? "note" : "notes"}`);
-
 /** 月が変わるところの位置（多いときは間引く） */
 function monthTicks(start: number, end: number): number[] {
   const ticks: number[] = [];
@@ -471,6 +455,7 @@ function GrowthStatus({ growth }: { growth: HomeState["growth"] }) {
 
 function GrowthGraph({ growth }: { growth: Growth }) {
   const { times, series } = growth;
+  const named = growthFolders(growth);
   if (times.length === 0 || series.length === 0) {
     return <Note>{t("まだ記録がありません。", "No history yet.")}</Note>;
   }
@@ -504,7 +489,7 @@ function GrowthGraph({ growth }: { growth: Growth }) {
     below = above;
     return {
       key: s.folder ?? "(other)",
-      color: seriesColor(s.folder, i),
+      color: folderColor(named, s.folder),
       gradient: `vw-growth-gradient-${i}`,
       d: `M${upper.map(xy).join("L")}L${lower.map(xy).join("L")}Z`,
       edge: `M${upper.map(xy).join("L")}`,
@@ -571,11 +556,11 @@ function GrowthGraph({ growth }: { growth: Growth }) {
         ))}
       </svg>
       <ul className="vw-growth-legend">
-        {series.map((s, i) => (
+        {series.map((s) => (
           <li key={s.folder ?? "(other)"}>
             <span
               className="vw-growth-swatch"
-              style={{ borderColor: seriesColor(s.folder, i) }}
+              style={{ borderColor: folderColor(named, s.folder) }}
               aria-hidden="true"
             />
             <span className="vw-growth-folder">{folderName(s.folder)}</span>
@@ -587,216 +572,6 @@ function GrowthGraph({ growth }: { growth: Growth }) {
           </li>
         ))}
       </ul>
-    </div>
-  );
-}
-
-// --- 知識マップ ---
-
-const MAP_HEIGHT = 420;
-/** 常に名前を出す、つながりの多いノートの数 */
-const LABELED = 20;
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
-}
-
-type MapState =
-  | { kind: "loading" }
-  | { kind: "indexing" }
-  | { kind: "empty" }
-  | { kind: "error" }
-  | { kind: "ready"; notes: number; links: number };
-
-function KnowledgeMap({
-  client,
-  version,
-  full,
-  onClose,
-}: {
-  client: Client;
-  version: number;
-  /** 画面いっぱいに広げているか */
-  full: boolean;
-  onClose: () => void;
-}) {
-  const container = useRef<HTMLDivElement>(null);
-  const graphRef = useRef<any>(null);
-  const fullRef = useRef(full);
-  fullRef.current = full;
-  const [state, setState] = useState<MapState>({ kind: "loading" });
-
-  useEffect(() => {
-    let disposed = false;
-    let graph: any;
-    let observer: ResizeObserver | undefined;
-    const el = container.current;
-    // 2本指（ピンチ、Ctrl+ホイール）でだけ拡大する。ふつうのスクロールはページを動かす。
-    // 画面いっぱいに広げているときは、ふつうのスクロールでも拡大する
-    const onWheel = (e: WheelEvent) => {
-      if (!fullRef.current && !e.ctrlKey && !e.metaKey) e.stopPropagation();
-    };
-    el?.addEventListener("wheel", onWheel, { capture: true });
-
-    void (async () => {
-      if (!el) return;
-      if (!(await client.objectIndex.isIndexAvailable())) {
-        setState({ kind: "indexing" });
-        return;
-      }
-      const [pages, relations] = await Promise.all([
-        client.queryLuaObjects<MapPage>("page", {}),
-        client.queryLuaObjects<MapRelation>("relation", {}),
-      ]);
-      const data = buildKnowledgeMap(pages, relations);
-      if (disposed) return;
-      if (data.nodes.length === 0) {
-        setState({ kind: "empty" });
-        return;
-      }
-      // 描くための部品（force-graph）は大きいので、ホームを開いたときに読む
-      const { default: ForceGraphImpl } = await import("force-graph");
-      if (disposed) return;
-      const ForceGraph = ForceGraphImpl as unknown as () => (element: HTMLElement) => any;
-      const style = getComputedStyle(el);
-      const color = (name: string, fallback: string) =>
-        style.getPropertyValue(name).trim() || fallback;
-      const accent = color("--ui-accent-color", "#7f6df2");
-      const muted = color("--subtle-color", "#ababab");
-      const text = color("--root-color", "#222");
-      const line = color("--meta-subtle-color", "#ababab");
-      const labeled = new Set(
-        [...data.nodes]
-          .filter((n) => n.degree > 0)
-          .sort((a, b) => b.degree - a.degree)
-          .slice(0, LABELED)
-          .map((n) => n.id),
-      );
-      el.replaceChildren();
-      // 描き終わるまで箱は隠しているので、幅は外側の箱で測る
-      const width = () => el.clientWidth || el.parentElement?.clientWidth || 600;
-      const height = () => (fullRef.current ? el.clientHeight || window.innerHeight : MAP_HEIGHT);
-      graph = ForceGraph()(el)
-        .width(width())
-        .height(height())
-        .backgroundColor("rgba(0,0,0,0)")
-        .graphData({
-          nodes: data.nodes.map((n) => ({ ...n })),
-          links: data.links.map((l) => ({ ...l })),
-        })
-        .nodeId("id")
-        .nodeRelSize(3)
-        .nodeVal((n: MapNode) => 1 + n.degree)
-        .nodeColor((n: MapNode) => (n.degree > 0 ? accent : muted))
-        .nodeLabel((n: MapNode) => escapeHtml(n.id))
-        .linkColor(() => line)
-        .linkWidth(1.2)
-        .cooldownTicks(150)
-        .onNodeClick((n: MapNode) =>
-          void client.navigate({ path: `${n.id}.md` }),
-        )
-        .nodeCanvasObjectMode(() => "after")
-        .nodeCanvasObject((n: MapNode & { x: number; y: number }, ctx: CanvasRenderingContext2D, scale: number) => {
-          const radius = knowledgeMapNodeRadius(n.degree, scale);
-          ctx.beginPath();
-          ctx.arc(n.x, n.y, radius, 0, Math.PI * 2);
-          ctx.fillStyle = n.degree > 0 ? accent : muted;
-          ctx.fill();
-          if (!labeled.has(n.id) && scale < 2.5) return;
-          const size = 11 / scale;
-          ctx.font = `${size}px ${style.fontFamily}`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "top";
-          ctx.fillStyle = text;
-          ctx.fillText(n.label, n.x, n.y + radius + 2 / scale);
-        })
-        .nodePointerAreaPaint((n: MapNode & { x: number; y: number }, hitColor: string, ctx: CanvasRenderingContext2D, scale: number) => {
-          ctx.beginPath();
-          ctx.arc(n.x, n.y, knowledgeMapNodeRadius(n.degree, scale) + 1 / scale, 0, Math.PI * 2);
-          ctx.fillStyle = hitColor;
-          ctx.fill();
-        });
-      let fitted = false;
-      graph.onEngineStop(() => {
-        if (fitted) return;
-        fitted = true;
-        graph.zoomToFit(400, 24);
-      });
-      graphRef.current = graph;
-      observer = new ResizeObserver(() => graph?.width(width()).height(height()));
-      observer.observe(el);
-      setState({ kind: "ready", notes: data.nodes.length, links: data.links.length });
-    })().catch((e) => {
-      console.error("[vault-web] knowledge map", e);
-      if (!disposed) setState({ kind: "error" });
-    });
-
-    return () => {
-      disposed = true;
-      el?.removeEventListener("wheel", onWheel, { capture: true });
-      observer?.disconnect();
-      graph?._destructor?.();
-      graphRef.current = null;
-    };
-  }, [version]);
-
-  // 広げたとき・戻したときに、全体が収まるように合わせ直す。Esc で閉じる
-  useEffect(() => {
-    const el = container.current;
-    const graph = graphRef.current;
-    if (el && graph) {
-      graph.width(el.clientWidth).height(full ? el.clientHeight : MAP_HEIGHT);
-      graph.zoomToFit(400, 24);
-    }
-    if (!full) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    globalThis.addEventListener("keydown", onKey);
-    return () => globalThis.removeEventListener("keydown", onKey);
-  }, [full]);
-
-  const ready = state.kind === "ready";
-  return (
-    <div
-      className={full && ready ? "vw-knowledge-map-full" : undefined}
-      role={full && ready ? "dialog" : undefined}
-      aria-label={full && ready ? t("知識マップ", "Knowledge map") : undefined}
-    >
-      {full && ready && (
-        <div className="vw-knowledge-map-full-bar">
-          <span>{t("知識マップ", "Knowledge map")}</span>
-          <button type="button" className="vw-home-link-button" onClick={onClose}>
-            {t("閉じる", "Close")}
-          </button>
-        </div>
-      )}
-      {ready && !full && (
-        <p className="vw-home-summary">
-          {t(
-            `ノート ${state.notes}件、つながり ${state.links}本。点を押すとノートを開きます。`,
-            `${state.notes} notes, ${state.links} links. Click a dot to open the note.`,
-          )}
-        </p>
-      )}
-      {state.kind === "loading" && <Note>{t("読み込み中…", "Loading…")}</Note>}
-      {state.kind === "indexing" && (
-        <Note>
-          {t(
-            "ノートの索引を作成しています。完了すると表示されます。",
-            "Indexing your notes. The map will appear when it's done.",
-          )}
-        </Note>
-      )}
-      {state.kind === "empty" && <Note>{t("ノートがまだありません。", "No notes yet.")}</Note>}
-      {state.kind === "error" && (
-        <Note>{t("知識マップを表示できませんでした。", "Couldn't display the knowledge map.")}</Note>
-      )}
-      <div
-        ref={container}
-        className="vw-knowledge-map"
-        style={{ display: ready ? undefined : "none" }}
-      />
     </div>
   );
 }

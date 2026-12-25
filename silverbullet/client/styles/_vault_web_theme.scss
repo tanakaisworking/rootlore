@@ -1002,6 +1002,53 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   overflow: hidden;
 }
 
+// 表示の切り替えと件数。狭い幅では件数を下の段に送る
+.vw-knowledge-map-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-bottom: 10px;
+
+  .vw-home-summary {
+    flex: 1 1 280px;
+    margin: 0;
+  }
+}
+
+.vw-knowledge-map-bar,
+.vw-knowledge-map-full-bar {
+  .sb-segments-wrap {
+    flex: none;
+  }
+}
+
+.vw-knowledge-map-swatch {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+
+// 「その他」。押すと、灰色のフォルダの名前が出る
+.vw-knowledge-map-others {
+  summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+
+    &::after {
+      content: "▸";
+      color: var(--subtle-color);
+    }
+  }
+
+  &[open] summary::after {
+    content: "▾";
+  }
+}
+
 // 「全画面で開く」。ホームのマップをそのまま画面いっぱいに広げる（サイドバーと上部のバーの上に重ねる）
 .vw-knowledge-map-full {
   position: fixed;
@@ -1017,6 +1064,13 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
     min-height: 0;
     border: none;
     border-radius: 0;
+  }
+
+  .vw-growth-legend {
+    margin: 0;
+    padding: 8px 12px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--ui-surface-border-color);
   }
 }
 

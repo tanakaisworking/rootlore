@@ -166,8 +166,6 @@ async function loadActivity(apiBase: string, base: string) {
 const GROWTH_COMMIT_PAGES = 10;
 /** 「成長の記録」の時点の数の上限（ファイルの一覧を読む回数） */
 const GROWTH_POINTS = 60;
-/** 色を分けて出すフォルダの数。ほかは「その他」 */
-const GROWTH_FOLDERS = 6;
 
 let growthLoading = false;
 
@@ -210,7 +208,7 @@ async function loadGrowth(apiBase: string, base: string, branch: string) {
       }
     };
     await Promise.all([worker(), worker(), worker()]);
-    setHomeState({ growth: buildGrowth(snapshots, GROWTH_FOLDERS) });
+    setHomeState({ growth: buildGrowth(snapshots) });
   } catch (e) {
     console.error("[vault-web] home growth", e);
     setHomeState({ growth: null });
