@@ -43,6 +43,9 @@ import {
   vaultWebPageFor,
   vaultWebPageText,
 } from "./components/vault_web_dialogs.tsx";
+import { ConfirmedMissingError } from "./vault_web_missing_note.ts";
+import { reportUnconfirmedNote } from "./vault_web_error_reports.ts";
+import { RETRY_DELAYS_MS } from "./vault_web_boot.ts";
 import { signInToOpenTitle } from "./components/vault_web_sign_in_view.tsx";
 import { isDesktopApp } from "./components/vault_web_feedback_view.tsx";
 import { openArrivalInApp } from "./vault_web_open_in_app.ts";
@@ -86,6 +89,11 @@ function selectionHunk(state: {
 const autoSaveInterval = 1000;
 /** vault-web: 「見つかりません」から全体の同期を頼む間隔の下限 */
 const missingPageSyncIntervalMs = 10_000;
+/**
+ * vault-web: 開き始めてから、確かめ直しをあきらめるまでの上限。/.fs の1回の読み取りの上限（http_space_primitives.ts）と、
+ * 起動が遅いときの案内（scripts/boot_screen.mjs）と同じ30秒。Service Worker が設定を待つ15秒（proxy_router.ts）の2回分にあたる
+ */
+const confirmLimitMs = 30_000;
 /** vault-web: Service Worker の全体の同期が終わった知らせ（client.ts が service-worker: を付けて流す） */
 const spaceSyncCompleteEvent = "service-worker:space-sync-complete";
 
@@ -376,7 +384,10 @@ export class ContentManager {
   }
 
   /** vault-web: その名前のフォルダがあれば、中身の一覧（vault_web_folder.ts） */
-  private async vaultWebFolderPage(pageName: string): Promise<string | undefined> {
+  private async vaultWebFolderPage(pageName: string, onGitHub: string[]): Promise<string | undefined> {
+    // GitHub の一覧で確かめられたときは、それを使う（足されたばかりのフォルダは、端末の一覧に無い）
+    const page = renderFolderPage(pageName, onGitHub);
+    if (page) return page;
     try {
       const files = await this.client.space.deduplicatedFileList();
       return renderFolderPage(pageName, files.map((f) => f.name));
@@ -387,7 +398,7 @@ export class ContentManager {
   }
 
   /**
-   * vault-web: 「ページが見つかりません」か、ログインの案内（signInShown）を出したページ名。
+   * vault-web: 「ページが見つかりません」、確かめ直している画面（syncing）、確かめられなかった画面（unconfirmedShown）、ログインの案内（signInShown）のどれかを出したページ名。
    * 案内のときは同期を頼まない（未ログインの同期は 401 で画面をログインへ移し、案内が消える）。同期を頼むのは recheckMissingPage だけ
    */
   missingPageShown?: string;
@@ -446,6 +457,41 @@ export class ContentManager {
   vaultWebHomeShown?: string;
   /** vault-web: ログインの案内を出しているページ名。画面は components/vault_web_sign_in_view.tsx が描く */
   signInShown?: string;
+  /** vault-web: あるかどうかを確かめられなかった画面を出しているページ名。画面は components/vault_web_unconfirmed_view.tsx が描く */
+  unconfirmedShown?: string;
+  /** vault-web: 確かめられず、「GitHubと同期しています…」を出したまま確かめ直しているページ。画面は同じファイルが描く */
+  syncing?: { location: LocationState; startedAt: number; cause: Error };
+
+  /** vault-web: そのページを確かめ直している途中なら、その状態 */
+  private syncingPage(path: string) {
+    return this.syncing?.location.path === path ? this.syncing : undefined;
+  }
+
+  /**
+   * vault-web: 決まった回数（起動の設定の読み直しと同じ間隔）だけ開き直す。全部失敗するか上限の時間を過ぎたら、
+   * 確かめられなかった画面にする。途中で開けた、または別のページへ移ったら、何もしない
+   */
+  private async confirmAgain(state: NonNullable<ContentManager["syncing"]>) {
+    const { path } = state.location;
+    const waiting = () => this.syncing === state && this.client.currentPath() === path;
+    const giveUp = () => {
+      if (!waiting()) return;
+      this.syncing = undefined;
+      this.unconfirmedShown = getNameFromPath(path);
+      reportUnconfirmedNote(state.cause);
+      // 描き直す
+      const meta = this.client.currentPageMeta();
+      if (meta) this.client.ui.viewDispatch({ type: "update-current-page-meta", meta });
+    };
+    const timer = setTimeout(giveUp, state.startedAt + confirmLimitMs - Date.now());
+    for (const delay of RETRY_DELAYS_MS) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (!waiting()) break;
+      await this.loadPage(state.location).catch((e) => console.warn("[vault-web] confirm again", e));
+    }
+    clearTimeout(timer);
+    giveUp();
+  }
 
   /** vault-web: 中身の一覧を出しているフォルダの名前（上部のバーの「パスをコピー」が フォルダ/ を写す。vault_web_copy_path.ts） */
   vaultWebFolderShown?: string;
@@ -458,7 +504,10 @@ export class ContentManager {
 
     try {
       if (isMarkdownPath(this.client.currentPath())) {
-        await this.loadPage({ path: this.client.currentPath() }, false);
+        const path = this.client.currentPath();
+        // vault-web: まだ本文を出していないページは、URL の見出しなどの位置も合わせて開く
+        const syncing = this.syncingPage(path);
+        await this.loadPage(syncing?.location ?? { path }, !!syncing);
       } else {
         await this.loadDocumentEditor({ path: this.client.currentPath() });
       }
@@ -605,15 +654,20 @@ export class ContentManager {
     const path = locationState.path;
     if (isInlineEditing(this.client, path)) return;
     if (!isMarkdownPath(path)) throw Error("This is not a markdown path");
+    const startedAt = Date.now();
     // vault-web: 「見つかりません」のページから離れる。前のページを離れる処理を待つあいだに同期が終わっても、前のページを開き直さない
-    this.missingPageShown = undefined;
+    if (this.missingPageShown !== getNameFromPath(path)) this.missingPageShown = undefined;
 
     const { previousPath, loadingDifferentPath } =
       await this.leaveCurrentPage(path);
     const pageName = getNameFromPath(path);
-    this.vaultWebHomeShown = undefined;
-    this.vaultWebFolderShown = undefined;
-    this.signInShown = undefined;
+    // vault-web: 開き直し（reloadEditor）の答えを待つあいだに別のページへ移っていたら、そのページを上書きしない
+    const movedOn = () => !loadingDifferentPath && this.client.currentPath() !== path;
+    // vault-web: 本文の代わりに出す画面。答えが決まってから入れ替える。同じページを開き直しているあいだは、出ている画面を残す
+    const shown: Pick<
+      ContentManager,
+      "missingPageShown" | "vaultWebHomeShown" | "vaultWebFolderShown" | "signInShown" | "unconfirmedShown" | "syncing"
+    > = {};
 
     let doc;
     let markerIndex = -1;
@@ -623,7 +677,16 @@ export class ContentManager {
     try {
       doc = await this.client.space.readPage(pageName);
     } catch (e: any) {
-      if (e.message !== notFoundError.message) {
+      if (movedOn()) return;
+      // vault-web: 無いと言えるのは、GitHub の最新の一覧で確かめたときだけ。
+      // 確かめられなくても、ホームや設定などのアプリのページは開けるので、下へ進む。
+      // ノートを出したまま読み直しに失敗したときは、出ている中身を残す
+      const confirmed = e instanceof ConfirmedMissingError;
+      if (
+        this.client.bootConfig.readOnly
+          ? !confirmed && !loadingDifferentPath && this.client.currentPageMeta()?.lastModified
+          : e.message !== notFoundError.message
+      ) {
         throw e;
       }
       textFromFile = false;
@@ -669,7 +732,7 @@ export class ContentManager {
         // vault-web: ホーム（最近の更新）。vault に同じ名前のノートがあれば、そちらを開く
         doc.text = `# ${t("ホーム", "Home")}\n\n${await vaultWebHome()}`;
         doc.meta.perm = "ro";
-        this.vaultWebHomeShown = pageName;
+        shown.vaultWebHomeShown = pageName;
       } else if (results.length === 1) {
         doc.text = results[0].text;
         doc.meta.perm = results[0].perm;
@@ -683,12 +746,12 @@ export class ContentManager {
       } else if (
         results.length === 0 &&
         this.client.bootConfig.readOnly &&
-        (folderPage = await this.vaultWebFolderPage(pageName))
+        (folderPage = await this.vaultWebFolderPage(pageName, confirmed ? e.folderFiles : []))
       ) {
         // vault-web: フォルダを開いたときは、中身の一覧（vault_web_folder.ts）
         doc.text = folderPage;
         doc.meta.perm = "ro";
-        this.vaultWebFolderShown = pageName;
+        shown.vaultWebFolderShown = pageName;
       } else if (
         results.length === 0 &&
         this.client.bootConfig.readOnly &&
@@ -703,19 +766,36 @@ export class ContentManager {
         // ホームは起動直後にまだ作れていないだけなので除く（下の「見つかりません」のあと開き直す）
         doc.text = `# ${signInToOpenTitle()}\n`;
         doc.meta.perm = "ro";
-        this.missingPageShown = pageName;
-        this.signInShown = pageName;
+        shown.missingPageShown = pageName;
+        shown.signInShown = pageName;
         // ブラウザでログインしていなくても、アプリでは開けることがある
         openArrivalInApp();
+      } else if (results.length === 0 && this.client.bootConfig.readOnly && !confirmed) {
+        // vault-web: 通信の失敗や、Service Worker の準備が間に合わないなどで、確かめられなかった
+        const syncing = this.syncingPage(path);
+        if (!loadingDifferentPath && (syncing || this.unconfirmedShown === pageName)) {
+          // 確かめ直しも失敗した。出ている画面のまま
+          if (syncing) syncing.cause = e;
+          return;
+        }
+        doc.meta.perm = "ro";
+        shown.missingPageShown = pageName;
+        if (globalThis.navigator?.onLine === false || Date.now() - startedAt >= confirmLimitMs) {
+          shown.unconfirmedShown = pageName;
+          reportUnconfirmedNote(e);
+        } else {
+          shown.syncing = { location: locationState, startedAt, cause: e };
+        }
+        this.recheckMissingPage(pageName);
       } else if (results.length === 0 && this.client.bootConfig.readOnly) {
         // vault-web: 日本語にする。起動直後はホームなどの virtual page がまだ定義されていないので、
         // スクリプトを読み終えたら開き直す（client.ts の maybeDispatchWidgetsReady）
         doc.text = t(
-          `# ページが見つかりません\n\nこのノートは存在しません。名前が変更されたか、削除された可能性があります。\n\n[[${encodeRef(this.client.getIndexRef())}|ホームに戻る]]`,
-          `# Page not found\n\nThis note doesn't exist. It may have been renamed or deleted.\n\n[[${encodeRef(this.client.getIndexRef())}|Go to home]]`,
+          `# ページが見つかりません\n\nこのノートは、GitHubのリポジトリにありません。名前の変更や削除のほか、まだGitHubに反映されていない可能性があります。\n\nサイドバーの「ノートを検索」から探すか、反映されたあとに「最新の状態に更新」を押してください。\n\n[[${encodeRef(this.client.getIndexRef())}|ホームに戻る]]`,
+          `# Page not found\n\nThis note isn't in your GitHub repository. It may have been renamed or deleted, or it may not be on GitHub yet.\n\nUse "Search notes" in the sidebar to look for it. If it's added later, select "Refresh from GitHub".\n\n[[${encodeRef(this.client.getIndexRef())}|Go to home]]`,
         );
         doc.meta.perm = "ro";
-        this.missingPageShown = pageName;
+        shown.missingPageShown = pageName;
         this.recheckMissingPage(pageName);
       } else if (results.length > 1) {
         console.error(
@@ -723,6 +803,15 @@ export class ContentManager {
         );
       }
     }
+
+    if (movedOn()) return;
+    this.missingPageShown = shown.missingPageShown;
+    this.vaultWebHomeShown = shown.vaultWebHomeShown;
+    this.vaultWebFolderShown = shown.vaultWebFolderShown;
+    this.signInShown = shown.signInShown;
+    this.unconfirmedShown = shown.unconfirmedShown;
+    this.syncing = shown.syncing;
+    if (shown.syncing) void this.confirmAgain(shown.syncing);
 
     if (isInlineEditing(this.client, path)) return;
     leaveInlineEdit(this.client, path);

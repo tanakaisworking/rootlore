@@ -9,6 +9,7 @@ import { fileMetaToHeaders, headersToFileMeta } from "../lib/util.ts";
 import { EventEmitter } from "../plugos/event.ts";
 import { fsEndpoint, stdLibPrefix } from "../spaces/constants.ts";
 import type { SpacePrimitives } from "../spaces/space_primitives.ts";
+import { missingResponse } from "../vault_web_missing_note.ts";
 import { buildLocalFileResponse } from "./byte_range.ts";
 import type { SyncEngine } from "./sync_engine.ts";
 
@@ -438,7 +439,7 @@ export class ProxyRouter extends EventEmitter<ProxyRouterEvents> {
       return buildLocalFileResponse(meta, data, request);
     } catch (e: any) {
       if (e.message === notFoundError.message) {
-        return new Response(notFoundError.message, { status: 404 });
+        return missingResponse(e);
       }
       throw e;
     }
@@ -517,19 +518,16 @@ export class ProxyRouter extends EventEmitter<ProxyRouterEvents> {
         return buildLocalFileResponse(meta, data, request);
       }
     } catch (err: any) {
-      if (err.message === notFoundError.message && this.online) {
+      if (err.message === notFoundError.message) {
+        // vault-web: this.online が false でも聞く。前の失敗のあと、しばらく false のままになる。
+        // 確かめられなければ 503（端末に無いだけで 404 と答えない）
         console.info("No local copy of", path, "proxying to server");
-        return this.readRemote(path, request);
-      } else if (err.message === notFoundError.message) {
-        console.warn(
-          "No local copy of",
-          path,
-          "and offline, so will 404 on this one",
-        );
-        // TODO: What could be nice here is to check if this is a nonSyncedFile and if so serve some sort of offline placeholder
-        return new Response(notFoundError.message, {
-          status: 404,
-        });
+        try {
+          return await this.readRemote(path, request);
+        } catch (e: any) {
+          console.warn("Could not check", path, "on the server", e.message);
+          return new Response(offlineError.message, { status: 503 });
+        }
       }
       console.error("Error reading", path, err.message);
       return new Response(err.message, {

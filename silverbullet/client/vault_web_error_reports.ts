@@ -12,6 +12,7 @@ import {
   getClient,
   init,
 } from "@sentry/browser";
+import { notFoundError, offlineError } from "@silverbulletmd/silverbullet/constants";
 import { version as publicVersion } from "../version.json";
 import { setRefreshFailureReporter } from "./vault_web_fetch.ts";
 
@@ -110,6 +111,22 @@ export function reportException(e: unknown): void {
 export function recordError(e: unknown, context: string): void {
   console.error(`Error during ${context}:`, e);
   reportException(e);
+}
+
+let unconfirmedReported = false;
+
+/**
+ * ノートがあるかを確かめられなかったことを記録する。端末に通信が無いときと、同じ読み込みの2回目からは送らない。
+ * 通信や GitHub の失敗でないもの（読み取りの不具合など）は、切り分けられるよう元の例外を送る
+ */
+export function reportUnconfirmedNote(cause: Error): void {
+  if (unconfirmedReported || globalThis.navigator?.onLine === false) return;
+  unconfirmedReported = true;
+  const expected = [offlineError.message, notFoundError.message, "Request timed out"];
+  if (!expected.some((message) => cause.message.startsWith(message))) return reportException(cause);
+  const error = new Error("Could not check whether a note exists");
+  error.name = "NoteUnconfirmed";
+  reportException(error);
 }
 
 export function errorReportsEnabled(): boolean {

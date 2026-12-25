@@ -15,7 +15,7 @@ export function signInToOpenTitle(): string {
 /** このページで案内を出すか。出すかどうかは content_manager.ts が決めて signInShown に残す */
 export function showSignInToOpen(client: Client, path: string | undefined): boolean {
   if (!path) return false;
-  // signInShown は loadPage の始めに消える。ほかの場所の値には頼らない
+  // signInShown は、loadPage が次の答えを受け取ったときに消える。ほかの場所の値には頼らない
   return client.contentManager?.signInShown === getNameFromPath(path as Path);
 }
 

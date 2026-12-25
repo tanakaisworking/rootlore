@@ -14,7 +14,7 @@ import type {
   DocumentMeta,
   PageMeta,
 } from "@silverbulletmd/silverbullet/type/index";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Client } from "./client.ts";
 import type { EditorMode } from "./codemirror/editor_state.ts";
 import { loadLanguageFor } from "./languages.ts";
@@ -79,6 +79,7 @@ vi.mock("./codemirror/editor_state.ts", async () => {
   };
 });
 
+const { ConfirmedMissingError } = await import("./vault_web_missing_note.ts");
 const { ContentManager } = await import("./content_manager.ts");
 const { IFrameDocumentEditor } = await import("./document_editor.ts");
 
@@ -1124,7 +1125,7 @@ describe("ContentManager read-only missing pages", () => {
     const client = makeClientStub({
       initialDoc: "",
       readPage: async () => {
-        throw notFoundError;
+        throw new ConfirmedMissingError();
       },
     });
     client.bootConfig.readOnly = true;
@@ -1152,7 +1153,7 @@ describe("ContentManager read-only missing pages", () => {
 
     // デスクトップ版はログインのあとホームへ移るので、これまでどおり「見つかりません」
     client.space.readPage = async () => {
-      throw notFoundError;
+      throw new ConfirmedMissingError();
     };
     vi.stubGlobal("__TAURI_INTERNALS__", { invoke: () => {} });
     try {
@@ -1169,7 +1170,7 @@ describe("ContentManager read-only missing pages", () => {
     const client = makeClientStub({
       initialDoc: "Previous page",
       readPage: async () => {
-        throw notFoundError;
+        throw new ConfirmedMissingError();
       },
       writePage,
     });
@@ -1205,7 +1206,7 @@ describe("ContentManager read-only missing pages", () => {
     const client = makeClientStub({
       initialDoc: "",
       readPage: async () => {
-        throw notFoundError;
+        throw new ConfirmedMissingError();
       },
     });
     client.bootConfig.readOnly = true;
@@ -1261,7 +1262,7 @@ describe("ContentManager read-only missing pages", () => {
       const client = makeClientStub({
         initialDoc: "",
         readPage: async () => {
-          throw notFoundError;
+          throw new ConfirmedMissingError();
         },
       });
       client.bootConfig.readOnly = true;
@@ -1290,7 +1291,7 @@ describe("ContentManager read-only missing pages", () => {
     const client = makeClientStub({
       initialDoc: "",
       readPage: async () => {
-        throw notFoundError;
+        throw new ConfirmedMissingError();
       },
     });
     client.bootConfig.readOnly = true;
@@ -1308,6 +1309,147 @@ describe("ContentManager read-only missing pages", () => {
     expect(text).toContain("[[Notes/Sub|Sub]]（1件）");
     expect(text).not.toContain("ページが見つかりません");
     expect(client.editorView.state.readOnly).toBe(true);
+  });
+
+  // vault-web: 確かめられなかったときは「見つかりません」と言わず、同期中のまま確かめ直す。
+  // Worker の 404（Service Worker がまだ答えられない）も同じ
+  describe("when it can't be checked whether the note exists", () => {
+    function setup(error: Error) {
+      const readPage = vi.fn(async (): Promise<{ text: string; meta: PageMeta }> => {
+        throw error;
+      });
+      const client = makeClientStub({ initialDoc: "", readPage });
+      client.bootConfig.readOnly = true;
+      Object.assign(client, { getIndexRef: () => ({ path: "ホーム.md" }) });
+      Object.assign(client.space, { deduplicatedFileList: async () => [] });
+      const cm = new ContentManager(client as unknown as Client);
+      return { client, cm, readPage, text: () => client.editorView.state.sliceDoc() };
+    }
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    test.each([
+      ["the network failed", offlineError],
+      ["the 404 did not come from the GitHub list", notFoundError],
+    ])("keeps syncing when %s, then opens the note", async (_name, error) => {
+      const { client, cm, readPage, text } = setup(error);
+      await cm.loadPage({ path: "New.md" }, false);
+      expect(cm.syncing).toBeDefined();
+      expect(cm.unconfirmedShown).toBeUndefined();
+      expect(text()).toBe("");
+      expect(client.postServiceWorkerMessage).toHaveBeenCalledWith({ type: "perform-space-sync" });
+      await vi.advanceTimersByTimeAsync(1_010);
+      expect(readPage).toHaveBeenCalledTimes(2);
+      expect(cm.syncing).toBeDefined();
+
+      readPage.mockResolvedValue({ text: "# New", meta: pageMeta("") });
+      await vi.advanceTimersByTimeAsync(3_010);
+      expect(text()).toBe("# New");
+      expect(cm.syncing).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(cm.unconfirmedShown).toBeUndefined();
+    });
+
+    test("says it couldn't be loaded after the retries fail", async () => {
+      const { cm, readPage } = setup(offlineError);
+      await cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(4_050);
+      expect(readPage).toHaveBeenCalledTimes(3);
+      expect(cm.syncing).toBeUndefined();
+      expect(cm.unconfirmedShown).toBe("New");
+    });
+
+    test("stops waiting 30 seconds after opening, even when a retry never answers", async () => {
+      const { cm, readPage } = setup(offlineError);
+      await cm.loadPage({ path: "New.md" }, false);
+      readPage.mockReturnValue(new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(cm.unconfirmedShown).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(cm.unconfirmedShown).toBe("New");
+    });
+
+    test("doesn't wait when the device knows it is offline", async () => {
+      vi.stubGlobal("navigator", { onLine: false });
+      const { cm } = setup(offlineError);
+      await cm.loadPage({ path: "New.md" }, false);
+      expect(cm.unconfirmedShown).toBe("New");
+      expect(cm.syncing).toBeUndefined();
+    });
+
+    test("leaves the next page alone after moving on", async () => {
+      const { cm, readPage, text } = setup(offlineError);
+      await cm.loadPage({ path: "New.md" }, false);
+      let answer = (_: { text: string; meta: PageMeta }) => {};
+      readPage.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      await vi.advanceTimersByTimeAsync(1_010);
+      readPage.mockResolvedValue({ text: "# Other", meta: pageMeta("") });
+      const opened = cm.loadPage({ path: "Other.md" }, false);
+      await vi.advanceTimersByTimeAsync(10);
+      await opened;
+      answer({ text: "# New", meta: pageMeta("") });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(text()).toBe("# Other");
+      expect(cm.unconfirmedShown).toBeUndefined();
+      expect(readPage).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  test("a failed reload keeps the note that is already open", async () => {
+    const client = makeClientStub({
+      initialDoc: "Keep this page",
+      readPage: async () => {
+        throw offlineError;
+      },
+    });
+    client.bootConfig.readOnly = true;
+    client.currentPathValue = "Current.md";
+    const meta = pageMeta("2026-01-01T00:00:00.000");
+    client.viewState.current = { path: "Current.md", meta };
+    Object.assign(client, { currentPageMeta: () => meta });
+    const cm = new ContentManager(client as unknown as Client);
+    await expect(cm.loadPage({ path: "Current.md" }, false)).rejects.toThrow(offlineError.message);
+    expect(client.editorView.state.sliceDoc()).toBe("Keep this page");
+    expect(cm.unconfirmedShown).toBeUndefined();
+  });
+
+  test("a reload that answers after moving to another page leaves that page alone", async () => {
+    let answer = (_: { text: string; meta: PageMeta }) => {};
+    const client = makeClientStub({
+      initialDoc: "",
+      readPage: () => new Promise((resolve) => (answer = resolve)),
+    });
+    client.bootConfig.readOnly = true;
+    client.currentPathValue = "A.md";
+    client.viewState.current = { path: "A.md", meta: pageMeta("") };
+    const cm = new ContentManager(client as unknown as Client);
+    const reload = cm.loadPage({ path: "A.md" }, false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    client.currentPathValue = "B.md";
+    cm.vaultWebHomeShown = "B";
+    answer({ text: "# A", meta: pageMeta("") });
+    await reload;
+    expect(client.editorView.state.sliceDoc()).toBe("");
+    expect(cm.vaultWebHomeShown).toBe("B");
+  });
+
+  test("opens a folder GitHub has but this device hasn't listed yet", async () => {
+    const client = makeClientStub({
+      initialDoc: "",
+      readPage: async () => {
+        throw new ConfirmedMissingError(["Fresh/a.md"]);
+      },
+    });
+    client.bootConfig.readOnly = true;
+    Object.assign(client.space, { deduplicatedFileList: async () => [] });
+    const cm = new ContentManager(client as unknown as Client);
+    await cm.loadPage({ path: "Fresh.md" }, false);
+    expect(client.editorView.state.sliceDoc()).toContain("[[Fresh/a|a]]");
   });
 
   test("preserves content supplied by a virtual-page handler", async () => {

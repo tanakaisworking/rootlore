@@ -4,7 +4,7 @@ import { notAuthenticatedError, offlineError } from "@silverbulletmd/silverbulle
 import { reportException } from "./vault_web_error_reports.ts";
 
 /** やり直すまでの待ち時間。この回数だけやり直す */
-const RETRY_DELAYS_MS = [1000, 3000];
+export const RETRY_DELAYS_MS = [1000, 3000];
 
 /**
  * 起動に要る設定を読む。失敗したら、ページは読み込み直さずに、読むところだけを決まった回数やり直す。

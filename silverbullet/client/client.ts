@@ -106,6 +106,7 @@ import type {
 import { syncMessageNotification } from "./types/ui.ts";
 import { WidgetCache } from "./widget_cache.ts";
 import { t } from "./vault_web_i18n.ts";
+import { loadWithRetry } from "./vault_web_boot.ts";
 import { notifyIndexReady } from "./vault_web_home.ts";
 import { recordLastSync } from "./vault_web_last_sync.ts";
 
@@ -376,7 +377,8 @@ export class Client {
       );
     }
 
-    await timedSpan("load-plugs", () => this.loadPlugs());
+    // vault-web: Service Worker の準備が間に合わないか、GitHub に届かないと、一覧を読めずに起動が止まる。間を空けてやり直す
+    await timedSpan("load-plugs", () => loadWithRetry(() => this.loadPlugs()));
     performance.mark("sb:plugs-loaded");
 
     if (
@@ -971,7 +973,6 @@ export class Client {
       this.rebuildEditorState();
       // vault-web: スクリプトを読む前に開いて「見つかりません」になったページ（ホームなど）を開き直す
       if (this.contentManager.missingPageShown === this.currentName()) {
-        this.contentManager.missingPageShown = undefined;
         void this.reloadEditor();
       }
       // vault-web: ホームの知識マップを、できた索引で描き直す

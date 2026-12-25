@@ -52,6 +52,7 @@ import {
 } from "./components/vault_web_dialogs.tsx";
 import { Onboarding } from "./components/vault_web_onboarding_view.tsx";
 import { ObsidianSetup } from "./components/vault_web_obsidian_setup_view.tsx";
+import { BootMark } from "./components/vault_web_boot_mark.tsx";
 import { SidebarBackdrop } from "./components/vault_web_sidebar_backdrop.tsx";
 import { isNarrowScreen, MOBILE_MEDIA_QUERY } from "./lib/mobile.ts";
 import {
@@ -773,12 +774,7 @@ export class MainUI {
           <ObsidianSetup client={client} />
           {/* vault-web: 画面の枠を描いてから最初のページが開くまで（プラグインの読み込みなど、数秒かかる）、
               本文の場所に読み込み中の印を出す。index.html の起動中の印（scripts/build.mjs）は枠を描いた時点で消える */}
-          {!viewState.current && (
-            <div className="vw-boot vw-boot-inline" role="status">
-              <span className="vw-boot-spinner" aria-hidden="true" />
-              <span>{t("読み込んでいます…", "Loading…")}</span>
-            </div>
-          )}
+          {!viewState.current && <BootMark />}
           {/* vault-web: 設定とアカウントのページは、本文の代わりにこの画面（components/vault_web_dialogs.tsx） */}
           <VaultWebPageView client={client} path={viewState.current?.path} />
           {viewState.panels.rhs.mode !== undefined && (
