@@ -971,7 +971,6 @@ export class Client {
       this.rebuildEditorState();
       // vault-web: スクリプトを読む前に開いて「見つかりません」になったページ（ホームなど）を開き直す
       if (this.contentManager.missingPageShown === this.currentName()) {
-        this.contentManager.missingPageShown = undefined;
         void this.reloadEditor();
       }
       // vault-web: ホームの知識マップを、できた索引で描き直す

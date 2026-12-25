@@ -43,6 +43,9 @@ import {
   vaultWebPageFor,
   vaultWebPageText,
 } from "./components/vault_web_dialogs.tsx";
+import { ConfirmedMissingError } from "./vault_web_missing_note.ts";
+import { reportUnconfirmedNote } from "./vault_web_error_reports.ts";
+import { unconfirmedTitle } from "./components/vault_web_unconfirmed_view.tsx";
 import { signInToOpenTitle } from "./components/vault_web_sign_in_view.tsx";
 import { isDesktopApp } from "./components/vault_web_feedback_view.tsx";
 import { openArrivalInApp } from "./vault_web_open_in_app.ts";
@@ -376,7 +379,10 @@ export class ContentManager {
   }
 
   /** vault-web: その名前のフォルダがあれば、中身の一覧（vault_web_folder.ts） */
-  private async vaultWebFolderPage(pageName: string): Promise<string | undefined> {
+  private async vaultWebFolderPage(pageName: string, onGitHub: string[]): Promise<string | undefined> {
+    // GitHub の一覧で確かめられたときは、それを使う（足されたばかりのフォルダは、端末の一覧に無い）
+    const page = renderFolderPage(pageName, onGitHub);
+    if (page) return page;
     try {
       const files = await this.client.space.deduplicatedFileList();
       return renderFolderPage(pageName, files.map((f) => f.name));
@@ -387,7 +393,7 @@ export class ContentManager {
   }
 
   /**
-   * vault-web: 「ページが見つかりません」か、ログインの案内（signInShown）を出したページ名。
+   * vault-web: 「ページが見つかりません」、確かめられなかった画面（unconfirmedShown）、ログインの案内（signInShown）のどれかを出したページ名。
    * 案内のときは同期を頼まない（未ログインの同期は 401 で画面をログインへ移し、案内が消える）。同期を頼むのは recheckMissingPage だけ
    */
   missingPageShown?: string;
@@ -446,6 +452,8 @@ export class ContentManager {
   vaultWebHomeShown?: string;
   /** vault-web: ログインの案内を出しているページ名。画面は components/vault_web_sign_in_view.tsx が描く */
   signInShown?: string;
+  /** vault-web: あるかどうかを確かめられなかった画面を出しているページ名。画面は components/vault_web_unconfirmed_view.tsx が描く */
+  unconfirmedShown?: string;
 
   /** vault-web: 中身の一覧を出しているフォルダの名前（上部のバーの「パスをコピー」が フォルダ/ を写す。vault_web_copy_path.ts） */
   vaultWebFolderShown?: string;
@@ -606,14 +614,21 @@ export class ContentManager {
     if (isInlineEditing(this.client, path)) return;
     if (!isMarkdownPath(path)) throw Error("This is not a markdown path");
     // vault-web: 「見つかりません」のページから離れる。前のページを離れる処理を待つあいだに同期が終わっても、前のページを開き直さない
-    this.missingPageShown = undefined;
+    if (this.missingPageShown !== getNameFromPath(path)) this.missingPageShown = undefined;
 
     const { previousPath, loadingDifferentPath } =
       await this.leaveCurrentPage(path);
     const pageName = getNameFromPath(path);
-    this.vaultWebHomeShown = undefined;
-    this.vaultWebFolderShown = undefined;
-    this.signInShown = undefined;
+    // vault-web: 開き直し（reloadEditor）の答えを待つあいだに別のページへ移っていたら、そのページを上書きしない
+    const movedOn = () => !loadingDifferentPath && this.client.currentPath() !== path;
+    // vault-web: 答えが来てから消す。同じページを開き直しているあいだ、出ている画面を残す
+    const clearShown = () => {
+      this.missingPageShown = undefined;
+      this.vaultWebHomeShown = undefined;
+      this.vaultWebFolderShown = undefined;
+      this.signInShown = undefined;
+      this.unconfirmedShown = undefined;
+    };
 
     let doc;
     let markerIndex = -1;
@@ -622,10 +637,22 @@ export class ContentManager {
     let folderPage: string | undefined;
     try {
       doc = await this.client.space.readPage(pageName);
+      if (movedOn()) return;
+      clearShown();
     } catch (e: any) {
-      if (e.message !== notFoundError.message) {
+      if (movedOn()) return;
+      // vault-web: 無いと言えるのは、GitHub の最新の一覧で確かめたときだけ。
+      // 確かめられなくても、ホームや設定などのアプリのページは開けるので、下へ進む。
+      // ノートを出したまま読み直しに失敗したときは、出ている中身を残す
+      const confirmed = e instanceof ConfirmedMissingError;
+      if (
+        this.client.bootConfig.readOnly
+          ? !confirmed && !loadingDifferentPath && this.client.currentPageMeta()?.lastModified
+          : e.message !== notFoundError.message
+      ) {
         throw e;
       }
+      clearShown();
       textFromFile = false;
 
       console.log(`Page doesn't exist, creating new page: ${pageName}`);
@@ -683,7 +710,7 @@ export class ContentManager {
       } else if (
         results.length === 0 &&
         this.client.bootConfig.readOnly &&
-        (folderPage = await this.vaultWebFolderPage(pageName))
+        (folderPage = await this.vaultWebFolderPage(pageName, confirmed ? e.folderFiles : []))
       ) {
         // vault-web: フォルダを開いたときは、中身の一覧（vault_web_folder.ts）
         doc.text = folderPage;
@@ -707,12 +734,20 @@ export class ContentManager {
         this.signInShown = pageName;
         // ブラウザでログインしていなくても、アプリでは開けることがある
         openArrivalInApp();
+      } else if (results.length === 0 && this.client.bootConfig.readOnly && !confirmed) {
+        // vault-web: 通信の失敗などで確かめられなかった。同期が通れば、下の「見つかりません」と同じく開き直す
+        doc.text = `# ${unconfirmedTitle()}\n`;
+        doc.meta.perm = "ro";
+        this.missingPageShown = pageName;
+        this.unconfirmedShown = pageName;
+        reportUnconfirmedNote(e);
+        this.recheckMissingPage(pageName);
       } else if (results.length === 0 && this.client.bootConfig.readOnly) {
         // vault-web: 日本語にする。起動直後はホームなどの virtual page がまだ定義されていないので、
         // スクリプトを読み終えたら開き直す（client.ts の maybeDispatchWidgetsReady）
         doc.text = t(
-          `# ページが見つかりません\n\nこのノートは存在しません。名前が変更されたか、削除された可能性があります。\n\n[[${encodeRef(this.client.getIndexRef())}|ホームに戻る]]`,
-          `# Page not found\n\nThis note doesn't exist. It may have been renamed or deleted.\n\n[[${encodeRef(this.client.getIndexRef())}|Go to home]]`,
+          `# ページが見つかりません\n\nこのノートは、GitHubのリポジトリにありません。名前の変更や削除のほか、まだGitHubに反映されていない可能性があります。\n\nサイドバーの「ノートを検索」から探すか、反映されたあとに「最新の状態に更新」を押してください。\n\n[[${encodeRef(this.client.getIndexRef())}|ホームに戻る]]`,
+          `# Page not found\n\nThis note isn't in your GitHub repository. It may have been renamed or deleted, or it may not be on GitHub yet.\n\nUse "Search notes" in the sidebar to look for it. If it's added later, select "Refresh from GitHub".\n\n[[${encodeRef(this.client.getIndexRef())}|Go to home]]`,
         );
         doc.meta.perm = "ro";
         this.missingPageShown = pageName;

@@ -9,6 +9,7 @@ import { encodePageURI } from "@silverbulletmd/silverbullet/lib/ref";
 import type { FileMeta } from "@silverbulletmd/silverbullet/type/index";
 import { flushCachesAndUnregisterServiceWorker } from "../../client/service_worker/util.ts";
 import { headersToFileMeta } from "../lib/util.ts";
+import { missingError } from "../vault_web_missing_note.ts";
 import { etagForHash, hashFromEtag } from "./revision.ts";
 import type { SpacePrimitives } from "./space_primitives.ts";
 
@@ -274,7 +275,8 @@ export class HttpSpacePrimitives implements SpacePrimitives {
       },
     );
     if (res.status === 404) {
-      throw notFoundError;
+      // vault-web: 無いと確かめられた 404 かどうかを、画面まで伝える
+      throw await missingError(res);
     }
     return {
       data: new Uint8Array(await res.arrayBuffer()),

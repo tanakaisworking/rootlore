@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { MemoryKvPrimitives } from "../data/memory_kv_primitives.ts";
 import { DataStoreSpacePrimitives } from "./datastore_space_primitives.ts";
+import { ConfirmedMissingError } from "../vault_web_missing_note.ts";
 import { GitHubSpacePrimitives } from "./github_space_primitives.ts";
 
 const repo = { owner: "o", repo: "r", branch: "main" };
@@ -139,8 +140,9 @@ test("a note added on GitHub after the last sync opens without another sync", as
   try {
     const { gh, add } = setup({ "a.md": "A" });
     await gh.fetchFileList();
-    // 同期の直後は聞き直さない（一覧はいま取ったばかり）
-    await expect(gh.readFile("missing.md")).rejects.toThrow("Not found");
+    // 同期の直後は、開くのでなければ聞き直さない（一覧はいま取ったばかり）
+    vi.advanceTimersByTime(1);
+    await expect(gh.getFileMeta("missing.md")).rejects.toThrow("Not found");
     expect(gh.stats.treeRequests).toBe(1);
 
     vi.advanceTimersByTime(5_000);
@@ -181,19 +183,35 @@ test("a read during a running list refresh waits for its result", async () => {
   expect(gh.stats.treeRequests).toBe(2);
 });
 
-test("a failed recheck still answers Not found, and waits before asking again", async () => {
+test("a failed recheck is a failure, not Not found, and the next read asks again", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
-    const { gh } = setup({ "a.md": "A" });
+    const { gh, add } = setup({ "a.md": "A" });
     await gh.fetchFileList();
-    vi.advanceTimersByTime(5_000);
+    vi.advanceTimersByTime(1);
     const ok = globalThis.fetch;
     vi.stubGlobal("fetch", vi.fn(async () => new Response("busy", { status: 502 })));
-    await expect(gh.getFileMeta("new.md")).rejects.toThrow("Not found");
-    await expect(gh.getFileMeta("new.md")).rejects.toThrow("Not found");
-    expect(gh.stats.treeRequests).toBe(2);
-    expect(gh.stats.treeRecheckFailed).toBe(1);
+    await expect(gh.readFile("new.md")).rejects.toThrow("GitHub tree: 502");
     vi.stubGlobal("fetch", ok);
+    // 失敗の直後でも、開き直せば聞き直す
+    add("new.md", "N");
+    await expect(gh.readFile("new.md")).resolves.toBeDefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("opening a note asks again even just after a sync, and names a folder's files", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const { gh, add } = setup({ "a.md": "A" });
+    await gh.fetchFileList();
+    vi.advanceTimersByTime(1);
+    add("Fresh/b.md", "B");
+    await expect(gh.readFile("Fresh/b.md")).resolves.toBeDefined();
+    const error = await gh.readFile("Fresh.md").catch((e) => e);
+    expect(error).toBeInstanceOf(ConfirmedMissingError);
+    expect(error.folderFiles).toEqual(["Fresh/b.md"]);
   } finally {
     vi.useRealTimers();
   }

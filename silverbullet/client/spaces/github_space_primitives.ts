@@ -11,6 +11,7 @@
 //   この端末で最初に見た時刻を lastModified にする（同期は等しいかだけを比べる）。
 
 import { githubApiFetch } from "../vault_web_fetch.ts";
+import { ConfirmedMissingError } from "../vault_web_missing_note.ts";
 import { notFoundError, offlineError } from "@silverbulletmd/silverbullet/constants";
 import type { FileMeta } from "@silverbulletmd/silverbullet/type/index";
 import mime from "mime";
@@ -74,8 +75,6 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
   stats = {
     treeRequests: 0,
     tree304: 0,
-    /** 一覧に無いパスを聞かれて GitHub に聞き直し、失敗した回数（失敗しても「無い」と答える） */
-    treeRecheckFailed: 0,
     graphqlRequests: 0,
     restRequests: 0,
     blobsFetched: 0,
@@ -83,7 +82,7 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
   };
 
   private tree?: StoredTree;
-  /** 一覧を GitHub に最後に確かめた時刻（304 も含む）。端末に保存した一覧を読んだだけなら 0 */
+  /** 最後に確かめられた一覧を、GitHub に聞き始めた時刻（304 も含む）。端末に保存した一覧を読んだだけなら 0 */
   private treeCheckedAt = 0;
   private seen: Record<string, [sha: string, time: number]> = {};
   private stateLoaded?: Promise<void>;
@@ -144,10 +143,10 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
     // 見本（デモ）は、標準ライブラリと同じく同梱のファイル
     const demo = this.repo.disconnected ? await this.demoMeta(path) : undefined;
     if (demo) return demo;
-    if (this.repo.disconnected && !path.startsWith(stdLibPrefix)) throw notFoundError;
+    if (this.repo.disconnected && !path.startsWith(stdLibPrefix)) throw new ConfirmedMissingError();
     if (path.startsWith(stdLibPrefix)) {
       const meta = (await this.loadStd()).get(path);
-      if (!meta) throw notFoundError;
+      if (!meta) throw new ConfirmedMissingError();
       return meta;
     }
     const entry = await this.entryFor(path);
@@ -164,7 +163,7 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
       return { data: new Uint8Array(await res.arrayBuffer()), meta: demo };
     }
     // まだ繋いでいなければ、標準ライブラリのほかは無い
-    if (this.repo.disconnected && !path.startsWith(stdLibPrefix)) throw notFoundError;
+    if (this.repo.disconnected && !path.startsWith(stdLibPrefix)) throw new ConfirmedMissingError();
     if (path.startsWith(stdLibPrefix)) {
       const meta = await this.getFileMeta(path);
       const res = await fetch(`${this.stdBase}/${encodePath(path)}`);
@@ -172,7 +171,7 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
       if (!res.ok) throw new Error(`Failed to read ${path}: ${res.status}`);
       return { data: new Uint8Array(await res.arrayBuffer()), meta };
     }
-    const entry = await this.entryFor(path);
+    const entry = await this.entryFor(path, true);
     const meta = this.metaFor(path, entry);
     const data = path.endsWith(".md")
       ? await this.loadText(entry.sha)
@@ -220,6 +219,7 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
     const { owner, repo, branch } = this.repo;
     const headers: Record<string, string> = {};
     if (this.tree?.etag) headers["If-None-Match"] = this.tree.etag;
+    const startedAt = Date.now();
     this.stats.treeRequests++;
     const res = await this.api(
       `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
@@ -227,7 +227,7 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
     );
     if (res.status === 304 && this.tree) {
       this.stats.tree304++;
-      this.treeCheckedAt = Date.now();
+      this.treeCheckedAt = startedAt;
       return;
     }
     if (!res.ok) throw new Error(`GitHub tree: ${res.status}`);
@@ -249,13 +249,18 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
       entries[item.path] = { sha: item.sha, size: item.size ?? 0 };
     }
     this.tree = { etag: res.headers.get("ETag") ?? "", entries };
-    this.treeCheckedAt = Date.now();
+    this.treeCheckedAt = startedAt;
     // 古い本文はもう読まれない
     this.blobs.clear();
     await this.kv.batchSet([{ key: treeKey, value: this.tree }]);
   }
 
-  private async entryFor(path: string): Promise<TreeEntry> {
+  /**
+   * 無いときは、GitHub の一覧で確かめてから ConfirmedMissingError を投げる。確かめられなければ、その失敗を投げる。
+   * reading（ノートを開くとき）は、聞かれたあとの一覧で確かめる。それ以外は、数秒以内に確かめた一覧を使う
+   */
+  private async entryFor(path: string, reading = false): Promise<TreeEntry> {
+    const askedAt = Date.now();
     await this.loadState();
     if (!this.tree) await this.refreshTree();
     let entry = this.tree!.entries[path];
@@ -267,19 +272,16 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
     // 一覧は同期のとき（Service Worker の起動時と更新ボタン）にしか取り直さない。
     // CLI・MCP・ほかの端末で足したばかりのノートは端末の一覧に無いので、無いと答える前に GitHub に聞き直す。
     // ETag を付けるので、変わっていなければ 304 で済む
-    if (!entry && !isIgnoredPath(path) && Date.now() - this.treeCheckedAt >= treeRecheckMs) {
-      // 聞き直しに失敗しても（レート制限、一時的な 5xx）、今までどおり「無い」と答える。
-      // 失敗が続いても、聞き直すのは数秒に1回
-      this.treeCheckedAt = Date.now();
-      try {
-        await this.refreshTree();
-      } catch (e) {
-        this.stats.treeRecheckFailed++;
-        console.warn("[github] recheck the file list", e);
-      }
+    const stale = reading ? this.treeCheckedAt < askedAt : askedAt - this.treeCheckedAt >= treeRecheckMs;
+    if (!entry && !isIgnoredPath(path) && stale) {
+      // 聞き直しに失敗したら（通信の失敗、レート制限、一時的な 5xx）、「無い」とは答えずに失敗を返す
+      await this.refreshTree();
       entry = this.tree!.entries[path];
     }
-    if (!entry) throw notFoundError;
+    if (!entry) {
+      const folder = path.replace(/\.md$/, "/");
+      throw new ConfirmedMissingError(Object.keys(this.tree!.entries).filter((name) => name.startsWith(folder)));
+    }
     return entry;
   }
 

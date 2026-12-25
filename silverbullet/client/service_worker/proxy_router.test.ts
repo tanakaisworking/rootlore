@@ -1,5 +1,6 @@
 import { notFoundError } from "@silverbulletmd/silverbullet/constants";
 import { expect, test, vi } from "vitest";
+import { ConfirmedMissingError, missingError } from "../vault_web_missing_note.ts";
 import {
   belongsToAnotherSpace,
   belongsToSiblingSpace,
@@ -416,4 +417,29 @@ test("a missing local metadata probe is answered from the remote", async () => {
   expect(response.status).toBe(200);
   expect(response.headers.get("X-Content-Length")).toBe("10");
   expect(remoteGetFileMeta).toHaveBeenCalledWith("remote.mp4");
+});
+
+// vault-web: 端末に無いノート。GitHub で確かめたときだけ「無い」と答え、確かめられなければ 503
+test("only a miss checked on GitHub reaches the page as confirmed", async () => {
+  const router = routerWithFile("text/markdown");
+  const missing = async () => {
+    throw notFoundError;
+  };
+  router.localSpacePrimitives = { readFile: missing } as any;
+  const answer = (readFile: () => Promise<never>) => {
+    router.syncEngine = { remote: { readFile } } as any;
+    return router.handleGet("new.md", new Request("http://localhost/.fs/new.md"));
+  };
+  const confirmed = await missingError(await answer(async () => {
+    throw new ConfirmedMissingError(["new/a.md"]);
+  }));
+  expect(confirmed).toBeInstanceOf(ConfirmedMissingError);
+  expect((confirmed as ConfirmedMissingError).folderFiles).toEqual(["new/a.md"]);
+  expect(await missingError(await answer(missing))).toBe(notFoundError);
+
+  router.online = false;
+  const failed = await answer(async () => {
+    throw new Error("GitHub tree: 403");
+  });
+  expect(failed.status).toBe(503);
 });

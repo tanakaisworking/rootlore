@@ -209,7 +209,7 @@ async function performMove(client: Client, source: string, destination: string, 
     client.ui.flashNotification(t("移動しました。", "Moved."));
     return true;
   } catch (e) {
-    if (e === notFoundError) {
+    if (e instanceof Error && e.message === notFoundError.message) {
       client.ui.flashNotification(moveConflictMessage(), "error");
       return false;
     }
