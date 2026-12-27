@@ -66,8 +66,8 @@ impl Fake {
             let store = cache.join("me__notes__main");
             std::fs::create_dir_all(store.join("notes")).unwrap();
             let mut files = serde_json::Map::new();
-            for (path, text) in notes {
-                std::fs::write(store.join("notes").join(&path), text).unwrap();
+            for (path, text) in &notes {
+                std::fs::write(store.join("notes").join(path), text).unwrap();
                 files.insert(path.clone(), serde_json::json!("0000000000000000000000000000000000000000"));
             }
             let state = serde_json::json!({ "repo": { "owner": "me", "repo": "notes", "branch": "main" }, "files": files, "synced_at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() });
