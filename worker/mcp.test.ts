@@ -130,6 +130,8 @@ type GitHubState = {
   commitDenied?: boolean;
   /** GraphQL だけが利用上限（200 のまま errors で返す） */
   graphqlLimited?: boolean;
+  /** ノートの場所 → 最後に触れたコミットの日時（無ければ 2026-01-01）。false にすると履歴の問い合わせを失敗させる */
+  dates?: Record<string, string> | false;
   /** 届いたコミットの見出し */
   commits: string[];
 };
@@ -222,6 +224,16 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
           state.commits.push(input.message.headline);
           state.head = String(state.commits.length).repeat(40).slice(0, 40);
           return Response.json({ data: { createCommitOnBranch: { commit: { oid: state.head } } } });
+        }
+        // 更新日の問い合わせ（worker/proxy.ts の datesGraphQL）。場所は変数で渡る
+        if (query.includes("history(first: 1")) {
+          if (state.dates === false) return new Response("bad gateway", { status: 502 });
+          expect(variables).toMatchObject({ owner: "me", name: "notes", expr: "main" });
+          const object: Record<string, unknown> = {};
+          for (const [key, path] of Object.entries(variables).filter(([k]) => /^p\d+$/.test(k))) {
+            object["h" + key.slice(1)] = { nodes: [{ committedDate: state.dates?.[path as string] ?? "2026-01-01T00:00:00Z" }] };
+          }
+          return Response.json({ data: { repository: { object } } });
         }
         expect(variables).toEqual({ owner: "me", name: "notes" });
         const repository: Record<string, unknown> = {};
@@ -688,6 +700,43 @@ test("書き込み: 新しいノートを作り、読んだ版から書き換え
   expect(gone).toEqual({ isError: true, text: expect.stringContaining("no longer exists") });
   expect(github.files["Inbox/メモ.md"]).toBeUndefined();
   expect(github.commits).toHaveLength(2);
+});
+
+test("探す: 多くの語に当たったノートが先頭、total は当たった全件、sort=new は更新日の新しい順。更新日が取れなくても探せる", async () => {
+  const env = await makeEnv();
+  const github = fakeGitHub();
+  const { tokens } = await connect(env);
+  const token = tokens.access_token;
+  await exec(env, token, "write", { path: "古い.md", text: "# 古い\nalpha beta\n" });
+  await exec(env, token, "write", { path: "新しい.md", text: "# 新しい\nalpha\n" });
+  await exec(env, token, "write", { path: "両方.md", text: "# 両方\nBeta-ALPHA の話\n" });
+  github.dates = { "古い.md": "2026-01-01T00:00:00Z", "新しい.md": "2026-12-01T00:00:00Z", "両方.md": "2026-06-01T00:00:00Z" };
+
+  // 語を分けて、全部に当たった両方と古いが、1語だけの新しいより前（区切りと大文字小文字は同じ扱い）
+  const byMatch = JSON.parse((await exec(env, token, "search", { query: "alpha beta" })).text);
+  expect(byMatch).toMatchObject({ total: 3, sort: "relevance" });
+  expect(byMatch.results.map((r: { path: string }) => r.path).slice(0, 2).sort()).toEqual(["両方.md", "古い.md"]);
+  expect(byMatch.results[2]).toMatchObject({ path: "新しい.md", matched: 1, updated: "2026-12-01T00:00:00Z" });
+  expect(byMatch).not.toHaveProperty("more");
+
+  // 件数の上限に当たったら、全件の数と残りを示す
+  const capped = JSON.parse((await exec(env, token, "search", { query: "alpha beta", limit: 2 })).text);
+  expect(capped).toMatchObject({ total: 3, more: 1 });
+  expect(capped.results).toHaveLength(2);
+
+  // 新しい順
+  const byNew = JSON.parse((await exec(env, token, "search", { query: "alpha beta", sort: "new" })).text);
+  expect(byNew.results.map((r: { path: string }) => r.path)).toEqual(["新しい.md", "両方.md", "古い.md"]);
+  expect(byNew).toMatchObject({ sort: "new", sorted_among: 3, dated: 3 });
+
+  // 履歴の問い合わせが失敗しても、関連順で返す（日付なし）
+  github.dates = false;
+  const noDates = JSON.parse((await exec(env, token, "search", { query: "alpha beta", sort: "new" })).text);
+  expect(noDates).toMatchObject({ total: 3, dated: 0 });
+  expect(noDates.results[0]).not.toHaveProperty("updated");
+
+  const bad = await exec(env, token, "search", { query: "alpha", sort: "oldest" });
+  expect(bad.isError).toBe(true);
 });
 
 test("読む・探す・書くの返事に、Web 版でノートを開く URL を添える。開けない名前と、WEB_URL の上書き", async () => {

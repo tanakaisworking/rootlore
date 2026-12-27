@@ -140,6 +140,14 @@ Then run `rootlore update` to move to the newest version; it picks the file for 
 
 Run `rootlore login` to sign in through your browser, then `rootlore help` for the commands.
 
+After a `read`, `search`, `list`, `link`, `status`, `pull`, or `conflicts`, a CLI installed on its own prints one line on standard error when a newer version is published: "新しい版があります（x.y.z）。rootlore update で更新できます". It never updates by itself and never waits for input. It checks once a day at most (the result is kept in the cache folder as `update-check.json`), and a failed check changes nothing. `--json` output never gets the line, and the CLI inside the Mac app (or on Windows) never prints it. Set `ROOTLORE_NO_UPDATE_CHECK=1` to turn the check off.
+
+### Searching notes
+
+`rootlore search <words…>` splits the words on spaces. A note that contains more of the words comes first; among notes with the same number, the better match comes first (BM25, so a rarer word and a shorter note score higher, and a word in the title or the path counts extra). Spaces, punctuation, upper and lower case, full-width and half-width forms, and katakana and hiragana are treated alike, so `workspace-status` finds "workspace status" and `コタツ` finds "こたつ". A note needs only one of the words. The reply says how many notes matched in total, and when the limit cut the list it says how many more there are. There are no embeddings and nothing leaves your computer for the ranking.
+
+Each result shows when the note was last changed (`更新:` in text, `updated` with `--json`). The date is the time of the last commit on GitHub that touched the note. The modified time of a local file is never used, because syncing changes it. `--sort new` puts the most recently changed notes first instead of the best matches first. It orders the 100 best matches by date, so a note that ranks far down the relevance list is not found this way; add words or `--prefix` to narrow the search. If GitHub cannot be reached for the dates, the results stay in relevance order and say so.
+
 When the browser is on another computer (a server, a VM, or a container reached over SSH), run `rootlore login --headless`. It prints a sign-in link instead of waiting for the browser on this computer. Open the link in any browser and sign in. The browser then stops at a page it cannot open, `http://127.0.0.1:<port>/callback?code=…`; copy that address and paste it into the terminal. The code works once and only for this login.
 
 The CLI sends its requests through the proxy in `HTTPS_PROXY` (or `https_proxy`), except for hosts listed in `NO_PROXY` (or `no_proxy`). It trusts the certificates installed on the system as well as its built-in ones, so a proxy that re-signs HTTPS traffic works when its certificate is installed on the system (on Linux, also through `SSL_CERT_FILE`).

@@ -9,6 +9,7 @@
 mod linkable;
 mod local_name;
 mod net;
+mod rank;
 mod sync;
 mod update;
 
@@ -664,6 +665,9 @@ struct Options {
     copies: Vec<(String, String)>,
     /// write と append の本文を、標準入力の代わりに読むファイル
     file: Option<String>,
+    /// search を、更新が新しい順にする（--sort new）
+    sort_new: bool,
+    sort_given: bool,
     /// --help か -h が付いた。何もせずに使い方を出す
     help: bool,
 }
@@ -676,7 +680,7 @@ fn options_help() -> &'static str {
 /// - で始まる引数は、知っているオプションか -- の後ろでなければ受け付けない（場所や言葉として扱うと、
 /// rootlore append --help で「--help.md」ができてしまう）
 fn parse_options(args: &[String]) -> Result<Options> {
-    let mut o = Options { words: vec![], limit: 20, prefix: String::new(), json: false, no_pull: false, base: None, message: None, copies: vec![], file: None, help: false };
+    let mut o = Options { words: vec![], limit: 20, prefix: String::new(), json: false, no_pull: false, base: None, message: None, copies: vec![], file: None, sort_new: false, sort_given: false, help: false };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -714,6 +718,15 @@ fn parse_options(args: &[String]) -> Result<Options> {
                 o.file = Some(file.ok_or("--file には本文のファイルを付けてください（例: rootlore append 日記/メモ.md --file 本文.md）")?);
             }
             "--json" => o.json = true,
+            "--sort" => {
+                i += 1;
+                o.sort_new = match args.get(i).map(String::as_str) {
+                    Some("new") => true,
+                    Some("relevance") => false,
+                    _ => return Err("--sort には new（更新が新しい順）か relevance（関連順、標準）を付けてください".into()),
+                };
+                o.sort_given = true;
+            }
             "--no-pull" => o.no_pull = true,
             "--help" | "-h" => {
                 o.help = true;
@@ -747,66 +760,126 @@ fn command_options(command: &str, args: &[String]) -> Result<Options> {
     if o.file.is_some() && !o.help && !matches!(command, "write" | "append") {
         return Err(format!("--file は write と append だけで使えます（rootlore {command} には付けられません。使い方は rootlore --help）"));
     }
+    if o.sort_given && !o.help && command != "search" {
+        return Err(format!("--sort は search だけで使えます（rootlore {command} には付けられません。使い方は rootlore --help）"));
+    }
     Ok(o)
 }
 
+/// 新しい順のとき、更新日を調べる候補の数（関連順の上位から）。Worker の DATE_CANDIDATES と同じ
+const DATE_CANDIDATES: usize = 100;
+/** 1回の GraphQL で更新日を調べるノートの上限（Worker の MAX_DATES と同じ） */
+const DATE_BATCH: usize = 50;
+
+/// ノートごとの最終更新日（そのノートに触れた最後のコミットの日時）。GitHub の履歴から読む
+/// （写しのファイルの日時は、取り込んだ時刻なので使わない）。取れなかったものは入れない
+fn note_dates(repo: &Repo, paths: &[&str]) -> Result<HashMap<String, String>> {
+    let mut api = Api::new()?;
+    let mut dates = HashMap::new();
+    let mut failure = None;
+    for chunk in paths.chunks(DATE_BATCH) {
+        let body = json!({ "paths": chunk, "branch": repo.branch }).to_string();
+        let result = match api.json("POST", "/api/gh/graphql", Some(&body)) {
+            Ok(result) => result,
+            Err(e) if e == LOGIN_NEEDED => return Err(e),
+            Err(e) => {
+                failure = Some(e);
+                continue;
+            }
+        };
+        let object = &result["data"]["repository"]["object"];
+        for (i, path) in chunk.iter().enumerate() {
+            if let Some(date) = object[format!("h{i}")]["nodes"][0]["committedDate"].as_str() {
+                dates.insert(path.to_string(), date.to_string());
+            }
+        }
+    }
+    match failure {
+        Some(e) if dates.is_empty() => Err(e),
+        _ => Ok(dates),
+    }
+}
+
 fn search(o: &Options) -> Result<()> {
-    let words: Vec<String> = o.words.iter().flat_map(|w| w.split_whitespace()).map(str::to_lowercase).collect();
-    if words.is_empty() {
+    let terms = rank::terms(&o.words);
+    if terms.is_empty() {
         return Err("探す言葉を付けてください: rootlore search 議事録".into());
     }
     let store = fresh_store(o.no_pull)?;
     let notes = store.notes_dir();
-    let mut results = vec![];
+    let mut found = vec![];
+    let mut docs = 0;
+    let mut total_len = 0u64;
     for path in store.state.files.keys().filter(|p| p.starts_with(&o.prefix)) {
         let Ok(text) = fs::read_to_string(notes.join(path)) else { continue };
-        let hay = format!("{}\n{}", path, text).to_lowercase();
-        if !words.iter().all(|w| hay.contains(w.as_str())) {
-            continue;
-        }
-        let lower_path = path.to_lowercase();
-        let score: usize = words
-            .iter()
-            .map(|w| hay.matches(w.as_str()).count() + if lower_path.contains(w.as_str()) { 5 } else { 0 })
-            .sum();
-        let hits: Vec<Value> = text
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| {
-                let l = line.to_lowercase();
-                words.iter().any(|w| l.contains(w.as_str()))
-            })
-            .take(3)
-            .map(|(n, line)| json!({ "line": n + 1, "text": line.chars().take(200).collect::<String>() }))
-            .collect();
-        results.push((score, path.clone(), hits));
+        let (len, hit) = rank::analyze(path, &text, &terms);
+        docs += 1;
+        total_len += len as u64;
+        found.extend(hit);
     }
-    results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let total = results.len();
-    results.truncate(o.limit);
+    // 当たった語の数、BM25 と題名・場所の加点の順（worker/search_rank.ts と同じ式）
+    let ranked = rank::rank(found, docs, total_len, terms.len());
+    let total = ranked.len();
+    let mut pool: Vec<rank::Ranked> = ranked.into_iter().take(if o.sort_new { DATE_CANDIDATES.max(o.limit) } else { o.limit }).collect();
+    let pooled = pool.len();
+    // 更新日は、見せる分（新しい順なら候補）だけ GitHub に聞く。届かなくても探した結果は返す
+    let dates = match store.state.repo.as_ref().map(|repo| note_dates(repo, &pool.iter().map(|r| r.found.path.as_str()).collect::<Vec<_>>())) {
+        Some(Ok(dates)) => dates,
+        Some(Err(e)) => {
+            if o.sort_new {
+                eprintln!("注意: 更新日を取れなかったので、関連順のまま出します（{e}）");
+            }
+            HashMap::new()
+        }
+        None => HashMap::new(),
+    };
+    if o.sort_new {
+        // 更新日が取れなかったものは最後に（関連順のまま）
+        pool.sort_by(|a, b| dates.get(&b.found.path).cmp(&dates.get(&a.found.path)));
+    }
+    pool.truncate(o.limit);
+    let sort = if o.sort_new { "new" } else { "relevance" };
     if o.json {
-        let items: Vec<Value> = results
+        let items: Vec<Value> = pool
             .iter()
-            .map(|(s, p, h)| {
-                let mut item = json!({ "path": p, "score": s, "hits": h });
-                if let Some(web) = note_web_link(p) {
+            .map(|r| {
+                let hits: Vec<Value> = r.found.hits.iter().map(|(line, text)| json!({ "line": line, "text": text })).collect();
+                let mut item = json!({ "path": r.found.path, "score": rank::round2(r.score), "matched": r.matched, "hits": hits });
+                if let Some(updated) = dates.get(&r.found.path) {
+                    item["updated"] = json!(updated);
+                }
+                if let Some(web) = note_web_link(&r.found.path) {
                     item["web"] = json!(web);
                 }
                 item
             })
             .collect();
-        println!("{}", json!({ "total": total, "results": items }));
+        let mut out = json!({ "total": total, "sort": sort, "results": items });
+        if total > pool.len() {
+            out["more"] = json!(total - pool.len());
+        }
+        println!("{out}");
     } else {
-        for (_, path, hits) in &results {
-            println!("{path}");
-            if let Some(web) = note_web_link(path) {
+        for r in &pool {
+            println!("{}", r.found.path);
+            if let Some(updated) = dates.get(&r.found.path) {
+                println!("  更新: {}", updated.get(..10).unwrap_or(updated));
+            }
+            if let Some(web) = note_web_link(&r.found.path) {
                 println!("  Web: {web}");
             }
-            for hit in hits {
-                println!("  {}: {}", hit["line"], hit["text"].as_str().unwrap_or(""));
+            for (line, text) in &r.found.hits {
+                println!("  {line}: {text}");
             }
         }
-        eprintln!("{total} 件{}", if total > results.len() { format!("（上位 {} 件を表示）", results.len()) } else { String::new() });
+        let mut summary = format!("{total} 件");
+        if total > pool.len() {
+            summary += &format!("（{} 件を表示。ほかに {} 件。言葉を足すか --prefix で絞れます）", pool.len(), total - pool.len());
+        }
+        if o.sort_new && total > pooled {
+            summary += &format!("（新しい順は、関連順の上位 {pooled} 件の中で並べています）");
+        }
+        eprintln!("{summary}");
     }
     Ok(())
 }
@@ -1565,7 +1638,7 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   rootlore login                 ふだんのブラウザでログインする
   rootlore login --headless      ブラウザが別の PC にあるとき。URL を開いてログインし、最後に開けなかったページの URL を貼る
   rootlore logout                この PC のログインを消す
-  rootlore search <言葉…>        取り込んでから探す（空白で区切ると、全部を含むノート）
+  rootlore search <言葉…>        取り込んでから探す（空白で区切ると、多くの語に当たったノートが先頭。区切り記号・全半角・大文字小文字・かなの違いは同じ扱い）
   rootlore read <場所>           取り込んでから読む（例: 0_AgentBrain/INDEX.md）。Web 版で開く URL は標準エラーに「Web: …」と出す（--json は web）
   rootlore list                  ノートの場所の一覧
   rootlore link <場所>           ノートを開くリンクを出す（1行目: Mac アプリで開く rootlore://…、2行目: Web の URL）
@@ -1604,6 +1677,7 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
 
 オプション:
   --limit N    search の件数（標準 20）
+  --sort new   search を、ノートの最終更新（GitHub の履歴）が新しい順にする（標準は関連順。関連順の上位 100 件の中で並べる）。結果には更新日を出す
   --prefix P   フォルダで絞る（例: 0_AgentBrain/）
   --json       機械が読む形で出す
   --no-pull    取り込まずに、前回の写しで答える（最後の取り込みから30秒以内も、取り込まない）
@@ -1622,6 +1696,7 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
 
 環境変数:
   ROOTLORE_URL               接続先と、返事に添える Web の URL の基準（既定 https://rootlore.app）
+  ROOTLORE_NO_UPDATE_CHECK   付けると、新しい版の確認（1日1回、結果のあとに1行の知らせ）をしない
   HTTPS_PROXY / https_proxy  プロキシを通す（NO_PROXY / no_proxy に合う宛先は通さない）
 ";
 
@@ -1691,9 +1766,25 @@ fn run(args: Vec<String>) -> Result<()> {
     }
 }
 
+/// 新しい版の知らせを添えるコマンドか。読む・探す系だけで、--json と --help のときは添えない
+fn update_hint_wanted(args: &[String]) -> bool {
+    matches!(args.first().map(String::as_str), Some("search" | "read" | "list" | "link" | "status" | "pull" | "conflicts"))
+        && !args.iter().any(|a| matches!(a.as_str(), "--json" | "--help" | "-h"))
+}
+
 fn main() -> ExitCode {
-    match run(std::env::args().skip(1).collect()) {
-        Ok(()) => ExitCode::SUCCESS,
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let wants_update_hint = update_hint_wanted(&args);
+    match run(args) {
+        Ok(()) => {
+            // 結果のあとに1行だけ。標準エラーに出し、標準出力（--json や本文）には混ぜない。失敗しても結果はそのまま
+            if wants_update_hint {
+                if let Some(line) = cache_root().ok().and_then(|dir| update::hint(&dir, now_secs())) {
+                    eprintln!("{line}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("rootlore: {e}");
             ExitCode::FAILURE

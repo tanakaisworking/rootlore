@@ -44,12 +44,13 @@ type Command = {
 const commands: Record<string, Command> = {
   search: {
     description:
-      "Search notes by words in their path and body. Returns matching notes with up to three matching lines each, and a web link to open each note in Rootlore. Try a few rephrasings.",
+      "Search notes by words in their path and body. Words are split on spaces; a note matching more of the words comes first, then the better match (rarer words and shorter notes score higher, and a match in the title or path counts extra). Spaces, punctuation, upper/lower case, full/half width, and katakana/hiragana differences are ignored. Returns matching notes with up to three matching lines each, the date the note was last changed on GitHub (updated), and a web link to open each note in Rootlore. total is the number of notes that matched; when it is more than the results shown, narrow it down with more words, prefix, or limit. Set sort to new to put the most recently changed notes first (among the best 100 matches). Try a few rephrasings.",
     scope: READ_SCOPE,
     input: z.strictObject({
-      query: z.string().trim().min(1).max(200).describe("Words to find. Separated by spaces, all must appear in a note."),
+      query: z.string().trim().min(1).max(200).describe("Words to find, separated by spaces. Notes with more of the words come first; a note needs only one."),
       limit: limit(100).optional().describe("Most results to return (default 20)."),
       prefix: z.string().max(1024).optional().describe("Only notes under this folder, e.g. 0_AgentBrain/"),
+      sort: z.enum(["relevance", "new"]).optional().describe("relevance (default) or new: most recently changed first."),
     }),
     example: { query: "meeting notes" },
     run: async (ctx, params) => {

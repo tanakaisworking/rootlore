@@ -55,6 +55,30 @@ export function blobsGraphQL(body: unknown, { owner, repo }: Repo): GraphQLBody 
 }
 
 const passRequestHeaders = ["If-None-Match", "Content-Type"];
+
+/** 1回の GraphQL で、更新日を調べるノートの上限 */
+export const MAX_DATES = 50;
+
+/**
+ * ノートごとの最終更新日（そのファイルに触れた最後のコミットの日時）。ノートの場所の一覧と、読むブランチだけを受け取り、
+ * query はここで組み立てる（場所は変数で渡す）。同期やファイルの日時ではなく、GitHub の履歴から読む。
+ */
+export function datesGraphQL(body: unknown, { owner, repo }: Repo): GraphQLBody | null {
+  if (!body || typeof body !== "object") return null;
+  const { paths, branch } = body as { paths?: unknown; branch?: unknown };
+  if (!Array.isArray(paths) || paths.length === 0 || paths.length > MAX_DATES) return null;
+  // ブランチ名だけ（main:path や ^ ~ など、別のものを指す書き方は通さない）
+  if (typeof branch !== "string" || branch.length > 255 || !/^[^\s:~^?*[\\]+$/.test(branch)) return null;
+  if (!paths.every((p) => typeof p === "string" && p.length > 0 && p.length <= 1024 && !/[\u0000-\u001f]/.test(p))) return null;
+  const declared = paths.map((_, i) => `$p${i}: String!`).join(", ");
+  const fields = paths.map((_, i) => `h${i}: history(first: 1, path: $p${i}) { nodes { committedDate } }`).join("\n");
+  const variables: Record<string, unknown> = { owner, name: repo, expr: branch };
+  paths.forEach((p, i) => (variables[`p${i}`] = p));
+  return {
+    query: `query($owner: String!, $name: String!, $expr: String!, ${declared}) { repository(owner: $owner, name: $name) { object(expression: $expr) { ... on Commit {\n${fields}\n} } } }`,
+    variables,
+  };
+}
 const allowedAccept = new Set(["application/vnd.github.raw+json"]);
 const passResponseHeaders = [
   "Content-Type",
@@ -94,7 +118,7 @@ export async function proxyGitHub(
     } catch {
       return new Response("Bad Request", { status: 400 });
     }
-    const graphql = blobsGraphQL(parsed, repo);
+    const graphql = blobsGraphQL(parsed, repo) ?? datesGraphQL(parsed, repo);
     if (!graphql) return new Response("Forbidden", { status: 403 });
     body = JSON.stringify(graphql);
   }
