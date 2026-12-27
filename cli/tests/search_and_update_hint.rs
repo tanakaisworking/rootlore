@@ -48,6 +48,11 @@ fn read_request(stream: &mut TcpStream) -> (String, String) {
 impl Fake {
     /// manifest_ok が false なら、配布情報は 500 を返す
     fn new(name: &str, manifest_ok: bool) -> Fake {
+        Fake::with_extra_notes(name, manifest_ok, 0)
+    }
+
+    /// extra 件の「alpha」を含むノートを足す（日付の問い合わせの件数を確かめる）
+    fn with_extra_notes(name: &str, manifest_ok: bool, extra: usize) -> Fake {
         let home = std::env::temp_dir().join(format!("rootlore-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         for config in [home.join("Library/Application Support/rootlore"), home.join(".config/rootlore")] {
@@ -55,14 +60,15 @@ impl Fake {
             std::fs::write(config.join("session"), "test-session").unwrap();
         }
         // 取り込み済みの写し（--no-pull で読む）。更新日は、写しのファイルの日時ではなく GitHub の履歴から来る
-        let notes = [("a.md", "# a\nalpha beta\n"), ("b.md", "# b\nalpha\n"), ("c.md", "# c\nBeta-ALPHA の話\n")];
+        let mut notes: Vec<(String, String)> = vec![("a.md".into(), "# a\nalpha beta\n".into()), ("b.md".into(), "# b\nalpha\n".into()), ("c.md".into(), "# c\nBeta-ALPHA の話\n".into())];
+        notes.extend((0..extra).map(|i| (format!("n{i}.md"), format!("# n{i}\nalpha\n"))));
         for cache in [home.join("Library/Caches/rootlore"), home.join(".cache/rootlore")] {
             let store = cache.join("me__notes__main");
             std::fs::create_dir_all(store.join("notes")).unwrap();
             let mut files = serde_json::Map::new();
             for (path, text) in notes {
-                std::fs::write(store.join("notes").join(path), text).unwrap();
-                files.insert(path.into(), serde_json::json!("0000000000000000000000000000000000000000"));
+                std::fs::write(store.join("notes").join(&path), text).unwrap();
+                files.insert(path.clone(), serde_json::json!("0000000000000000000000000000000000000000"));
             }
             let state = serde_json::json!({ "repo": { "owner": "me", "repo": "notes", "branch": "main" }, "files": files, "synced_at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() });
             std::fs::write(store.join("state.json"), state.to_string()).unwrap();
@@ -93,7 +99,7 @@ impl Fake {
                             let asked: serde_json::Value = serde_json::from_str(&body).unwrap();
                             let mut object = serde_json::Map::new();
                             for (i, path) in asked["paths"].as_array().unwrap().iter().enumerate() {
-                                let date = dates.iter().find(|(p, _)| Some(*p) == path.as_str()).map(|(_, d)| *d).unwrap();
+                                let date = dates.iter().find(|(p, _)| Some(*p) == path.as_str()).map(|(_, d)| *d).unwrap_or("2026-01-01T00:00:00Z");
                                 object.insert(format!("h{i}"), serde_json::json!({ "nodes": [{ "committedDate": date }] }));
                             }
                             respond(stream, "200 OK", &serde_json::json!({ "data": { "repository": { "object": object } } }).to_string());
@@ -239,13 +245,20 @@ fn no_pull_in_relevance_order_asks_github_for_nothing() {
     assert!(o.status.success(), "{}", err(&o));
     assert!(!out(&o).contains("更新:"), "{}", out(&o));
     assert_eq!(fake.date_requests(), 0);
+    // 聞いていないことは、聞いて 0 件だったこと（dated: 0）と区別できる
+    let json = fake.run(&["search", "alpha", "--no-pull", "--json"], &[("ROOTLORE_NO_UPDATE_CHECK", "1")]);
+    let json: serde_json::Value = serde_json::from_str(out(&json).trim()).unwrap();
+    assert!(json["dated"].is_null());
 }
 
 #[test]
 fn a_large_limit_does_not_ask_for_more_dates() {
-    // 3 件しかないので1回で済む。件数が増えても、問い合わせる日付は先頭の 100 件まで（束は 50 件ずつ）
-    let fake = Fake::new("search-limit", true);
-    let o = fake.run(&["search", "alpha", "--limit", "3000"], &[("ROOTLORE_NO_UPDATE_CHECK", "1")]);
+    // 153 件に当たっても、問い合わせる日付は先頭の 100 件まで（束は 50 件ずつなので 2 回）
+    let fake = Fake::with_extra_notes("search-limit", true, 150);
+    let o = fake.run(&["search", "alpha", "--limit", "3000", "--json"], &[("ROOTLORE_NO_UPDATE_CHECK", "1")]);
     assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(fake.date_requests(), 1);
+    let json: serde_json::Value = serde_json::from_str(out(&o).trim()).unwrap();
+    assert_eq!(json["total"], 153);
+    assert_eq!(json["dated"], 100);
+    assert_eq!(fake.date_requests(), 2);
 }

@@ -771,7 +771,9 @@ const DATE_CANDIDATES: usize = 100;
 /** 1回の GraphQL で更新日を調べるノートの上限（Worker の MAX_DATES と同じ） */
 const DATE_BATCH: usize = 50;
 /// 更新日の問い合わせを待つ最長の時間。届かない環境で、探した結果が待たされないように短くする
-const DATE_TIMEOUT: Duration = Duration::from_secs(8);
+const DATE_TIMEOUT: Duration = Duration::from_secs(5);
+/// 更新日の問い合わせ全体で待つ最長の時間。これを過ぎたら、残りの束は聞かない
+const DATE_BUDGET: Duration = Duration::from_secs(8);
 
 /// ノートごとの最終更新日（そのノートに触れた最後のコミットの日時）。GitHub の履歴から読む
 /// （写しのファイルの日時は、取り込んだ時刻なので使わない）。取れなかったものは入れない
@@ -779,10 +781,14 @@ fn note_dates(repo: &Repo, paths: &[&str]) -> Result<HashMap<String, String>> {
     let mut api = Api::new()?;
     api.agent = net::agent(&api.base, DATE_TIMEOUT).redirects(0).build();
     // Worker が受け付けない名前（制御文字、1024 文字超）が混ざると、同じ束の 50 件が全部断られる。その名前だけ日付なしにする
-    let paths: Vec<&str> = paths.iter().copied().filter(|p| p.len() <= 1024 && !p.chars().any(char::is_control)).collect();
+    let paths: Vec<&str> = paths.iter().copied().filter(|p| p.chars().count() <= 1024 && !p.chars().any(char::is_control)).collect();
     let mut dates = HashMap::new();
     let mut failure = None;
+    let started = std::time::Instant::now();
     for chunk in paths.chunks(DATE_BATCH) {
+        if started.elapsed() >= DATE_BUDGET {
+            break;
+        }
         let body = json!({ "paths": chunk, "branch": repo.branch }).to_string();
         let result = match api.json("POST", "/api/gh/graphql", Some(&body)) {
             Ok(result) => result,
@@ -863,7 +869,7 @@ fn search(o: &Options) -> Result<()> {
                 item
             })
             .collect();
-        let mut out = json!({ "total": total, "sort": sort, "dated": dates.len(), "results": items });
+        let mut out = json!({ "total": total, "sort": sort, "dated": if ask { json!(dates.len()) } else { Value::Null }, "results": items });
         if total > pool.len() {
             out["more"] = json!(total - pool.len());
         }
@@ -1689,7 +1695,7 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   --sort new   search を、ノートの最終更新（GitHub の履歴）が新しい順にする（標準は関連順。関連順の上位 100 件の中で並べる）。結果には更新日を出す
   --prefix P   フォルダで絞る（例: 0_AgentBrain/）
   --json       機械が読む形で出す
-  --no-pull    取り込まずに、前回の写しで答える（最後の取り込みから30秒以内も、取り込まない）。search の関連順では、更新日も GitHub に聞かない
+  --no-pull    取り込まずに、前回の写しで答える（最後の取り込みから30秒以内も、取り込まない）。search の関連順では、更新日も GitHub に聞かない。search の関連順では、更新日も GitHub に聞かない
   --base SHA   読んだときの版（read --json の sha。まだないノートは new）。append では省ける
   --message M  コミットの説明（1行）
   --copy P@SHA resolve で消す食い違いの写しと、読んだときの版（いくつでも）
