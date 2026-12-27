@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { blobsGraphQL, MAX_BLOBS, proxyGitHub } from "./proxy";
+import { blobsGraphQL, datesGraphQL, MAX_BLOBS, MAX_DATES, proxyGitHub } from "./proxy";
 
 const repo = { owner: "me", repo: "notes" };
 const sha = "0123456789abcdef0123456789abcdef01234567";
@@ -21,6 +21,29 @@ describe("blobsGraphQL", () => {
     ["not an object", "query"],
   ])("rejects %s", (_, body) => {
     expect(blobsGraphQL(body, repo)).toBeNull();
+  });
+});
+
+describe("datesGraphQL", () => {
+  test("builds the history query for the connected repository; paths go in variables, never into the query", () => {
+    const built = datesGraphQL({ paths: ['a/"x.md', "b.md"], branch: "main", query: "{ viewer { login } }" }, repo)!;
+    expect(built.variables).toEqual({ owner: "me", name: "notes", expr: "main", p0: 'a/"x.md', p1: "b.md" });
+    expect(built.query).toContain("h1: history(first: 1, path: $p1)");
+    expect(built.query).not.toContain("viewer");
+    expect(built.query).not.toContain('x.md');
+  });
+
+  test.each([
+    ["a client query", { query: "{ viewer { login } }" }],
+    ["no paths", { paths: [], branch: "main" }],
+    ["too many paths", { paths: Array(MAX_DATES + 1).fill("a.md"), branch: "main" }],
+    ["a path that is not text", { paths: [1], branch: "main" }],
+    ["a control character in a path", { paths: ["a\nb.md"], branch: "main" }],
+    ["no branch", { paths: ["a.md"] }],
+    ["a branch expression that points at another thing", { paths: ["a.md"], branch: "main:secret.md" }],
+    ["a branch with a space", { paths: ["a.md"], branch: "main x" }],
+  ])("rejects %s", (_, body) => {
+    expect(datesGraphQL(body, repo)).toBeNull();
   });
 });
 

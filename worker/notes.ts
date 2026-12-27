@@ -2,8 +2,9 @@
 // ログインした本人の GitHub のトークンで、その人が選んだリポジトリだけを読む。本文は返すだけで、Worker には残さない。
 // 書き込み（writeNote）は、画面の保存（/api/gh/commit）と同じ commitFiles を通す。読んだときの版（sha）から変わっていたら書かない。
 //
-// どのファイルをノートとみなすか、探し方、点数の付け方はデスクトップ版の desktop/src-tauri/src/mcp.js と同じにしている。
-// 片方を変えたら、もう片方も変える。道具の形（Web 版は rootlore_exec の1つ、デスクトップ版は3つ）と書き込みは Web 版だけ。
+// どのファイルをノートとみなすかは、デスクトップ版の desktop/src-tauri/src/mcp.js と同じにしている（片方を変えたら、もう片方も変える）。
+// 探し方・点数の付け方は mcp.js とは別で、CLI（cli/src/rank.rs）と同じ式を worker/search_rank.ts に置く。
+// 道具の形（Web 版は rootlore_exec の1つ、デスクトップ版は3つ）と書き込みは Web 版だけ。
 
 import {
   base64Of,
@@ -17,7 +18,8 @@ import {
   parseCommitRequest,
 } from "./commit";
 import { githubHeaders } from "./github";
-import { blobsGraphQL, MAX_BLOBS, type Repo } from "./proxy";
+import { blobsGraphQL, datesGraphQL, MAX_BLOBS, MAX_DATES, type Repo } from "./proxy";
+import { analyze, type Found, rank, round2, searchTerms } from "./search_rank";
 
 const API = "https://api.github.com";
 /** GraphQL で本文をまとめて取るときに、同時に投げる数。3,400件の vault で14回になるので、待ち時間を数回分に縮める */
@@ -197,31 +199,91 @@ export async function writeNote(
   return { path: name, sha: outcome.files[0]!.sha, commit: outcome.commit, created: !sha };
 }
 
+/** 新しい順のとき、更新日を調べる候補の数（関連順の上位から） */
+export const DATE_CANDIDATES = 100;
+/** 更新日を調べる GraphQL を同時に投げる数 */
+const CONCURRENT_DATES = 4;
+
+/**
+ * ノートの最終更新日（そのノートに触れた最後のコミットの日時）。ファイルの日時や同期の時刻は使わない。
+ * 取れなかったノートは結果に入れない。どんな失敗でも検索そのものは返す（失敗の種類だけ記録する。パスや本文は記録しない）
+ */
+export async function noteDates(token: string, repo: NotesRepo, paths: string[]): Promise<Map<string, string>> {
+  const dates = new Map<string, string>();
+  // Worker が受け付けない名前（制御文字、1024 文字超）が混ざると、同じ束の 50 件が全部断られる。その名前だけ日付なしにする
+  paths = paths.filter((p) => p.length > 0 && p.length <= 1024 && !/[\u0000-\u001f]/.test(p));
+  const batches: string[][] = [];
+  for (let i = 0; i < paths.length; i += MAX_DATES) batches.push(paths.slice(i, i + MAX_DATES));
+  const skipped = (reason: string) => console.warn(JSON.stringify({ stage: "search-dates", reason }));
+  const run = async (batch: string[]) => {
+    try {
+      const res = await github(token, "/graphql", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(datesGraphQL({ paths: batch, branch: repo.branch }, repo)),
+      });
+      if (!res.ok) return skipped(`http ${res.status}`);
+      const body = (await res.json()) as {
+        data?: { repository?: { object?: Record<string, { nodes?: { committedDate?: string }[] }> | null } | null } | null;
+        errors?: { type?: string }[];
+      };
+      if (body.errors?.some((e) => e.type === "RATE_LIMITED")) return skipped("rate limited");
+      const found = body.data?.repository?.object;
+      if (!found) return skipped("no history");
+      batch.forEach((path, i) => {
+        const date = found[`h${i}`]?.nodes?.[0]?.committedDate;
+        if (date) dates.set(path, date);
+      });
+    } catch (e) {
+      skipped(e instanceof NotesError ? "rate limited" : e instanceof GitHubUnauthorized ? "unauthorized" : "fetch failed");
+    }
+  };
+  for (let i = 0; i < batches.length; i += CONCURRENT_DATES) {
+    await Promise.all(batches.slice(i, i + CONCURRENT_DATES).map(run));
+  }
+  return dates;
+}
+
+export type SearchSort = "relevance" | "new";
+
 export async function searchNotes(
   token: string,
   repo: NotesRepo,
-  { query, limit = 20, prefix = "" }: { query?: string; limit?: number; prefix?: string },
+  { query, limit = 20, prefix = "", sort = "relevance" }: { query?: string; limit?: number; prefix?: string; sort?: SearchSort },
 ) {
-  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) throw new NotesError("query を指定してください");
+  const terms = searchTerms(String(query || ""));
+  if (terms.length === 0) throw new NotesError("query を指定してください");
   const started = Date.now();
   const list = (await notes(token, repo)).filter((n) => n.name.startsWith(prefix));
-  const results: { path: string; score: number; hits: { line: number; text: string }[] }[] = [];
+  const found: Found[] = [];
+  let totalLen = 0;
   await eachNoteText(token, repo, list, (note, text) => {
-    const hay = (note.name + "\n" + text).toLowerCase();
-    if (!words.every((w) => hay.includes(w))) return;
-    const hits: { line: number; text: string }[] = [];
-    text.split("\n").forEach((line, n) => {
-      const l = line.toLowerCase();
-      if (words.some((w) => l.includes(w)) && hits.length < 3) hits.push({ line: n + 1, text: line.slice(0, 200) });
-    });
-    const score = words.reduce(
-      (s, w) => s + (note.name.toLowerCase().includes(w) ? 5 : 0) + hay.split(w).length - 1,
-      0,
-    );
-    results.push({ path: note.name, score, hits });
+    const a = analyze(note.name, text, terms);
+    totalLen += a.len;
+    if (a.found) found.push(a.found);
   });
-  // 本文が届いた順は一定でないので、同点はノートの場所の順にする（デスクトップ版の一覧の順に近づける）
-  results.sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { total: results.length, scanned: list.length, ms: Date.now() - started, results: results.slice(0, limit) };
+  // 当たった語の数、BM25 と題名・場所の加点の順。同点はノートの場所の順（本文が届いた順は一定でない）
+  const ranked = rank(found, list.length, totalLen, terms.length);
+  const total = ranked.length;
+  const byNew = sort === "new";
+  const pool = ranked.slice(0, byNew ? DATE_CANDIDATES : limit);
+  const dates = await noteDates(token, repo, pool.map((r) => r.found.path));
+  if (byNew) {
+    // 更新日が取れなかったものは最後に（関連順のまま）
+    pool.sort((a, b) => (dates.get(b.found.path) ?? "").localeCompare(dates.get(a.found.path) ?? ""));
+  }
+  const results = pool.slice(0, limit).map((r) => {
+    const updated = dates.get(r.found.path);
+    return { path: r.found.path, score: round2(r.score), matched: r.matched, ...(updated ? { updated } : {}), hits: r.found.hits };
+  });
+  return {
+    total,
+    ...(total > results.length ? { more: total - results.length } : {}),
+    sort,
+    ...(byNew ? { sorted_among: pool.length } : {}),
+    dated: dates.size,
+    scanned: list.length,
+    ms: Date.now() - started,
+    results,
+  };
 }
