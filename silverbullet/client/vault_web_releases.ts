@@ -6,6 +6,26 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.24",
+    date: "2026-12-27",
+    ja: [
+      "ホームの知識マップを、「両方」「フォルダ」「リンク」の3つの表示で切り替えられるようになりました。フォルダごとに色が付き、最後に選んだ表示を覚えます。",
+      "ノートの URL を開いたとき、GitHub で確かめるまで「ページが見つかりません」を出さなくなりました。確かめている間は「GitHubと同期しています…」と出ます。",
+      "rootlore.app を開いた直後の数秒間、「読み込めませんでした」が誤って出る問題を修正しました。",
+      "アプリに入っている rootlore コマンドの検索が良くなりました。言葉を空白で分けて、多くの言葉に当たったノートを先頭にし、全角・半角やカタカナ・ひらがなの違いも同じに扱います。--sort new で更新が新しい順にもできます。",
+      "ログイン画面と共有の画面に、利用規約とプライバシーポリシーへのリンクを足しました。公開したページには「問題を報告」を足しました。",
+      "リンクで公開する機能を、書き込める権限のあるリポジトリを開いている人なら誰でも使えるようにしました。",
+    ],
+    en: [
+      "The knowledge map on Home now has three views: Both, Folders, and Links. Folders get their own colors, and the app remembers the view you chose last.",
+      "Opening a note's URL no longer says \"Page not found\" until GitHub has been checked. While it checks, you see \"Syncing with GitHub…\".",
+      "Fixed \"Couldn't load\" appearing by mistake for a few seconds right after opening rootlore.app.",
+      "Search in the rootlore command that comes with the app is better. It splits your words on spaces, puts notes that match more of them first, and treats full-width and half-width forms and katakana and hiragana alike. Use --sort new to put recently changed notes first.",
+      "Added links to the Terms of Service and Privacy Policy on the sign-in screen and the sharing screen, and a \"Report abuse\" link on published pages.",
+      "Anyone who has opened a repository they can write to can now use sharing by link.",
+    ],
+  },
+  {
     version: "0.0.23",
     date: "2026-12-25",
     ja: [
