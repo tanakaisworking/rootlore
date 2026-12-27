@@ -17,6 +17,7 @@ struct Fake {
     home: PathBuf,
     addr: String,
     manifest_hits: Arc<AtomicUsize>,
+    graphql_hits: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
 }
 
@@ -63,7 +64,7 @@ impl Fake {
                 std::fs::write(store.join("notes").join(path), text).unwrap();
                 files.insert(path.into(), serde_json::json!("0000000000000000000000000000000000000000"));
             }
-            let state = serde_json::json!({ "repo": { "owner": "me", "repo": "notes", "branch": "main" }, "files": files, "synced_at": 1 });
+            let state = serde_json::json!({ "repo": { "owner": "me", "repo": "notes", "branch": "main" }, "files": files, "synced_at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() });
             std::fs::write(store.join("state.json"), state.to_string()).unwrap();
             std::fs::write(cache.join("current"), "me__notes__main").unwrap();
         }
@@ -71,8 +72,9 @@ impl Fake {
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let manifest_hits = Arc::new(AtomicUsize::new(0));
+        let graphql_hits = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
-        let (hits, stopped) = (manifest_hits.clone(), stop.clone());
+        let (hits, graphql, stopped) = (manifest_hits.clone(), graphql_hits.clone(), stop.clone());
         std::thread::spawn(move || {
             let dates = [("a.md", "2026-01-01T00:00:00Z"), ("b.md", "2026-12-01T00:00:00Z"), ("c.md", "2026-06-01T00:00:00Z")];
             while !stopped.load(Ordering::SeqCst) {
@@ -87,6 +89,7 @@ impl Fake {
                                 respond(stream, "500 Internal Server Error", "{}");
                             }
                         } else if line.starts_with("POST /api/gh/graphql") {
+                            graphql.fetch_add(1, Ordering::SeqCst);
                             let asked: serde_json::Value = serde_json::from_str(&body).unwrap();
                             let mut object = serde_json::Map::new();
                             for (i, path) in asked["paths"].as_array().unwrap().iter().enumerate() {
@@ -103,7 +106,7 @@ impl Fake {
                 }
             }
         });
-        Fake { home, addr, manifest_hits, stop }
+        Fake { home, addr, manifest_hits, graphql_hits, stop }
     }
 
     fn run(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
@@ -134,6 +137,10 @@ impl Fake {
     fn hits(&self) -> usize {
         self.manifest_hits.load(Ordering::SeqCst)
     }
+
+    fn date_requests(&self) -> usize {
+        self.graphql_hits.load(Ordering::SeqCst)
+    }
 }
 
 impl Drop for Fake {
@@ -153,7 +160,7 @@ fn err(o: &Output) -> String {
 #[test]
 fn search_ranks_by_matched_words_and_shows_the_date_and_the_update_notice_once_a_day() {
     let fake = Fake::new("search-text", true);
-    let first = fake.run(&["search", "alpha", "beta", "--no-pull"], &[]);
+    let first = fake.run(&["search", "alpha", "beta"], &[]);
     assert!(first.status.success(), "{}", err(&first));
     let text = out(&first);
     // 2語に当たった a と c が、1語だけの b より前
@@ -168,7 +175,7 @@ fn search_ranks_by_matched_words_and_shows_the_date_and_the_update_notice_once_a
     assert_eq!(fake.hits(), 1);
 
     // 同じ日の2回目は、配布情報に問い合わせない（前回の確認の結果で知らせる）
-    let second = fake.run(&["search", "alpha", "--no-pull"], &[]);
+    let second = fake.run(&["search", "alpha"], &[]);
     assert_eq!(err(&second).lines().last().unwrap(), NOTICE);
     assert_eq!(fake.hits(), 1);
 }
@@ -176,7 +183,7 @@ fn search_ranks_by_matched_words_and_shows_the_date_and_the_update_notice_once_a
 #[test]
 fn json_output_stays_clean_and_has_no_notice() {
     let fake = Fake::new("search-json", true);
-    let o = fake.run(&["search", "alpha", "beta", "--json", "--no-pull"], &[]);
+    let o = fake.run(&["search", "alpha", "beta", "--json"], &[]);
     assert!(o.status.success(), "{}", err(&o));
     let json: serde_json::Value = serde_json::from_str(out(&o).trim()).expect("標準出力は JSON だけ");
     assert_eq!(json["total"], 3);
@@ -197,6 +204,7 @@ fn sort_new_orders_by_the_last_change_on_github() {
     assert_eq!(paths, ["b.md", "c.md", "a.md"]);
     assert_eq!(json["sort"], "new");
     assert_eq!(json["results"][0]["updated"], "2026-12-01T00:00:00Z");
+    assert_eq!(json["dated"], 3);
 
     let bad = fake.run(&["search", "alpha", "--sort", "oldest", "--no-pull"], &[]);
     assert!(!bad.status.success());
@@ -222,4 +230,22 @@ fn the_check_can_be_turned_off() {
     assert!(o.status.success());
     assert!(!err(&o).contains("新しい版"));
     assert_eq!(fake.hits(), 0);
+}
+
+#[test]
+fn no_pull_in_relevance_order_asks_github_for_nothing() {
+    let fake = Fake::new("search-offline", true);
+    let o = fake.run(&["search", "alpha", "beta", "--no-pull", "--limit", "3000"], &[("ROOTLORE_NO_UPDATE_CHECK", "1")]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(!out(&o).contains("更新:"), "{}", out(&o));
+    assert_eq!(fake.date_requests(), 0);
+}
+
+#[test]
+fn a_large_limit_does_not_ask_for_more_dates() {
+    // 3 件しかないので1回で済む。件数が増えても、問い合わせる日付は先頭の 100 件まで（束は 50 件ずつ）
+    let fake = Fake::new("search-limit", true);
+    let o = fake.run(&["search", "alpha", "--limit", "3000"], &[("ROOTLORE_NO_UPDATE_CHECK", "1")]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(fake.date_requests(), 1);
 }

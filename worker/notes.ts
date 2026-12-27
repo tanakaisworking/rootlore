@@ -2,8 +2,9 @@
 // ログインした本人の GitHub のトークンで、その人が選んだリポジトリだけを読む。本文は返すだけで、Worker には残さない。
 // 書き込み（writeNote）は、画面の保存（/api/gh/commit）と同じ commitFiles を通す。読んだときの版（sha）から変わっていたら書かない。
 //
-// どのファイルをノートとみなすか、探し方、点数の付け方はデスクトップ版の desktop/src-tauri/src/mcp.js と同じにしている。
-// 片方を変えたら、もう片方も変える。道具の形（Web 版は rootlore_exec の1つ、デスクトップ版は3つ）と書き込みは Web 版だけ。
+// どのファイルをノートとみなすかは、デスクトップ版の desktop/src-tauri/src/mcp.js と同じにしている（片方を変えたら、もう片方も変える）。
+// 探し方・点数の付け方は mcp.js とは別で、CLI（cli/src/rank.rs）と同じ式を worker/search_rank.ts に置く。
+// 道具の形（Web 版は rootlore_exec の1つ、デスクトップ版は3つ）と書き込みは Web 版だけ。
 
 import {
   base64Of,
@@ -205,12 +206,15 @@ const CONCURRENT_DATES = 4;
 
 /**
  * ノートの最終更新日（そのノートに触れた最後のコミットの日時）。ファイルの日時や同期の時刻は使わない。
- * 取れなかったノートは結果に入れない（失敗しても検索そのものは返す）
+ * 取れなかったノートは結果に入れない。どんな失敗でも検索そのものは返す（失敗の種類だけ記録する。パスや本文は記録しない）
  */
 export async function noteDates(token: string, repo: NotesRepo, paths: string[]): Promise<Map<string, string>> {
   const dates = new Map<string, string>();
+  // Worker が受け付けない名前（制御文字、1024 文字超）が混ざると、同じ束の 50 件が全部断られる。その名前だけ日付なしにする
+  paths = paths.filter((p) => p.length > 0 && p.length <= 1024 && !/[\u0000-\u001f]/.test(p));
   const batches: string[][] = [];
   for (let i = 0; i < paths.length; i += MAX_DATES) batches.push(paths.slice(i, i + MAX_DATES));
+  const skipped = (reason: string) => console.warn(JSON.stringify({ stage: "search-dates", reason }));
   const run = async (batch: string[]) => {
     try {
       const res = await github(token, "/graphql", {
@@ -218,17 +222,20 @@ export async function noteDates(token: string, repo: NotesRepo, paths: string[])
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(datesGraphQL({ paths: batch, branch: repo.branch }, repo)),
       });
-      if (!res.ok) return;
-      const body = (await res.json()) as { data?: { repository?: { object?: Record<string, { nodes?: { committedDate?: string }[] }> | null } | null } | null };
+      if (!res.ok) return skipped(`http ${res.status}`);
+      const body = (await res.json()) as {
+        data?: { repository?: { object?: Record<string, { nodes?: { committedDate?: string }[] }> | null } | null } | null;
+        errors?: { type?: string }[];
+      };
+      if (body.errors?.some((e) => e.type === "RATE_LIMITED")) return skipped("rate limited");
       const found = body.data?.repository?.object;
-      if (!found) return;
+      if (!found) return skipped("no history");
       batch.forEach((path, i) => {
         const date = found[`h${i}`]?.nodes?.[0]?.committedDate;
         if (date) dates.set(path, date);
       });
     } catch (e) {
-      // 利用上限は検索全体に知らせる。それ以外（届かない、など）は日付なしで返す
-      if (e instanceof NotesError || e instanceof GitHubUnauthorized) throw e;
+      skipped(e instanceof NotesError ? "rate limited" : e instanceof GitHubUnauthorized ? "unauthorized" : "fetch failed");
     }
   };
   for (let i = 0; i < batches.length; i += CONCURRENT_DATES) {
@@ -259,7 +266,7 @@ export async function searchNotes(
   const ranked = rank(found, list.length, totalLen, terms.length);
   const total = ranked.length;
   const byNew = sort === "new";
-  const pool = ranked.slice(0, byNew ? Math.max(DATE_CANDIDATES, limit) : limit);
+  const pool = ranked.slice(0, byNew ? DATE_CANDIDATES : limit);
   const dates = await noteDates(token, repo, pool.map((r) => r.found.path));
   if (byNew) {
     // 更新日が取れなかったものは最後に（関連順のまま）
@@ -273,7 +280,8 @@ export async function searchNotes(
     total,
     ...(total > results.length ? { more: total - results.length } : {}),
     sort,
-    ...(byNew ? { sorted_among: pool.length, dated: dates.size } : {}),
+    ...(byNew ? { sorted_among: pool.length } : {}),
+    dated: dates.size,
     scanned: list.length,
     ms: Date.now() - started,
     results,

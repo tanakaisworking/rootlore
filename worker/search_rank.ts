@@ -9,7 +9,8 @@ const TITLE_BOOST = 3.0;
 const PATH_BOOST = 1.5;
 const HIT_LINES = 3;
 
-const KEPT = /[\p{L}\p{N}\p{M}]/u;
+// Rust の char::is_alphabetic と is_numeric（cli/src/rank.rs）と同じ。結合記号は Other_Alphabetic のものだけ残る
+const KEPT = /[\p{Alphabetic}\p{N}]/u;
 
 /** 全角・半角をそろえ（NFKC）、小文字にし、カタカナをひらがなにして、文字と数字だけを残す */
 export function fold(text: string): string {

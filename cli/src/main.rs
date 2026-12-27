@@ -770,11 +770,16 @@ fn command_options(command: &str, args: &[String]) -> Result<Options> {
 const DATE_CANDIDATES: usize = 100;
 /** 1回の GraphQL で更新日を調べるノートの上限（Worker の MAX_DATES と同じ） */
 const DATE_BATCH: usize = 50;
+/// 更新日の問い合わせを待つ最長の時間。届かない環境で、探した結果が待たされないように短くする
+const DATE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// ノートごとの最終更新日（そのノートに触れた最後のコミットの日時）。GitHub の履歴から読む
 /// （写しのファイルの日時は、取り込んだ時刻なので使わない）。取れなかったものは入れない
 fn note_dates(repo: &Repo, paths: &[&str]) -> Result<HashMap<String, String>> {
     let mut api = Api::new()?;
+    api.agent = net::agent(&api.base, DATE_TIMEOUT).redirects(0).build();
+    // Worker が受け付けない名前（制御文字、1024 文字超）が混ざると、同じ束の 50 件が全部断られる。その名前だけ日付なしにする
+    let paths: Vec<&str> = paths.iter().copied().filter(|p| p.len() <= 1024 && !p.chars().any(char::is_control)).collect();
     let mut dates = HashMap::new();
     let mut failure = None;
     for chunk in paths.chunks(DATE_BATCH) {
@@ -820,10 +825,14 @@ fn search(o: &Options) -> Result<()> {
     // 当たった語の数、BM25 と題名・場所の加点の順（worker/search_rank.ts と同じ式）
     let ranked = rank::rank(found, docs, total_len, terms.len());
     let total = ranked.len();
-    let mut pool: Vec<rank::Ranked> = ranked.into_iter().take(if o.sort_new { DATE_CANDIDATES.max(o.limit) } else { o.limit }).collect();
+    let mut pool: Vec<rank::Ranked> = ranked.into_iter().take(if o.sort_new { DATE_CANDIDATES } else { o.limit }).collect();
     let pooled = pool.len();
     // 更新日は、見せる分（新しい順なら候補）だけ GitHub に聞く。届かなくても探した結果は返す
-    let dates = match store.state.repo.as_ref().map(|repo| note_dates(repo, &pool.iter().map(|r| r.found.path.as_str()).collect::<Vec<_>>())) {
+    // --no-pull の関連順は、GitHub に問い合わせずに写しだけで答える（届かない場所でも待たない）。
+    // 日付を聞くのは先頭の DATE_CANDIDATES 件まで（--limit を大きくしても、問い合わせは増えない）
+    let ask = o.sort_new || !o.no_pull;
+    let asked: Vec<&str> = pool.iter().take(DATE_CANDIDATES).map(|r| r.found.path.as_str()).collect();
+    let dates = match store.state.repo.as_ref().filter(|_| ask && !asked.is_empty()).map(|repo| note_dates(repo, &asked)) {
         Some(Ok(dates)) => dates,
         Some(Err(e)) => {
             if o.sort_new {
@@ -854,7 +863,7 @@ fn search(o: &Options) -> Result<()> {
                 item
             })
             .collect();
-        let mut out = json!({ "total": total, "sort": sort, "results": items });
+        let mut out = json!({ "total": total, "sort": sort, "dated": dates.len(), "results": items });
         if total > pool.len() {
             out["more"] = json!(total - pool.len());
         }
@@ -1680,7 +1689,7 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   --sort new   search を、ノートの最終更新（GitHub の履歴）が新しい順にする（標準は関連順。関連順の上位 100 件の中で並べる）。結果には更新日を出す
   --prefix P   フォルダで絞る（例: 0_AgentBrain/）
   --json       機械が読む形で出す
-  --no-pull    取り込まずに、前回の写しで答える（最後の取り込みから30秒以内も、取り込まない）
+  --no-pull    取り込まずに、前回の写しで答える（最後の取り込みから30秒以内も、取り込まない）。search の関連順では、更新日も GitHub に聞かない
   --base SHA   読んだときの版（read --json の sha。まだないノートは new）。append では省ける
   --message M  コミットの説明（1行）
   --copy P@SHA resolve で消す食い違いの写しと、読んだときの版（いくつでも）

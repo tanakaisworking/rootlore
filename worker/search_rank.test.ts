@@ -24,6 +24,8 @@ test("区切り・全半角・大文字小文字・かなの違いを同じに�
   expect(fold("ＲＯＯＴＬＯＲＥ_E2E")).toBe("rootloree2e");
   expect(fold("コタツ")).toBe(fold("こたつ"));
   expect(fold("ｶﾞｲﾄﾞ")).toBe("がいど");
+  // 絵文字の結合記号（異体字セレクタ、囲み）は残さない。CLI の rank.rs のテストも同じ値
+  expect(fold("a1\uFE0F\u20E3")).toBe("a1");
 });
 
 test("言葉は空白で分けて、重なりを除く", () => {

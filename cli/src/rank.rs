@@ -165,6 +165,8 @@ mod tests {
         assert_eq!(fold("ＲＯＯＴＬＯＲＥ_E2E"), "rootloree2e");
         assert_eq!(fold("コタツ"), fold("こたつ"));
         assert_eq!(fold("ｶﾞｲﾄﾞ"), fold("がいど"));
+        // 絵文字の結合記号（異体字セレクタ、囲み）は残さない。Worker の search_rank.test.ts も同じ値
+        assert_eq!(fold("a1\u{FE0F}\u{20E3}"), "a1");
         assert_eq!(fold("ワークスペース"), "わーくすぺーす");
     }
 

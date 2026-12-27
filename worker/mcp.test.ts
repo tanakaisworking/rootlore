@@ -130,8 +130,8 @@ type GitHubState = {
   commitDenied?: boolean;
   /** GraphQL だけが利用上限（200 のまま errors で返す） */
   graphqlLimited?: boolean;
-  /** ノートの場所 → 最後に触れたコミットの日時（無ければ 2026-01-01）。false にすると履歴の問い合わせを失敗させる */
-  dates?: Record<string, string> | false;
+  /** ノートの場所 → 最後に触れたコミットの日時（無ければ 2026-01-01）。false で履歴の問い合わせを 502 にし、"limited" で GraphQL の利用上限（200 の errors）にする */
+  dates?: Record<string, string> | false | "limited";
   /** 届いたコミットの見出し */
   commits: string[];
 };
@@ -228,10 +228,11 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
         // 更新日の問い合わせ（worker/proxy.ts の datesGraphQL）。場所は変数で渡る
         if (query.includes("history(first: 1")) {
           if (state.dates === false) return new Response("bad gateway", { status: 502 });
+          if (state.dates === "limited") return Response.json({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] });
           expect(variables).toMatchObject({ owner: "me", name: "notes", expr: "main" });
           const object: Record<string, unknown> = {};
           for (const [key, path] of Object.entries(variables).filter(([k]) => /^p\d+$/.test(k))) {
-            object["h" + key.slice(1)] = { nodes: [{ committedDate: state.dates?.[path as string] ?? "2026-01-01T00:00:00Z" }] };
+            object["h" + key.slice(1)] = { nodes: [{ committedDate: (state.dates ?? {})[path as string] ?? "2026-01-01T00:00:00Z" }] };
           }
           return Response.json({ data: { repository: { object } } });
         }
@@ -734,6 +735,20 @@ test("探す: 多くの語に当たったノートが先頭、total は当たっ
   const noDates = JSON.parse((await exec(env, token, "search", { query: "alpha beta", sort: "new" })).text);
   expect(noDates).toMatchObject({ total: 3, dated: 0 });
   expect(noDates.results[0]).not.toHaveProperty("updated");
+
+  // 利用上限（200 のまま errors で返る）でも、検索は返す
+  github.dates = "limited";
+  const limited = await exec(env, token, "search", { query: "alpha beta", sort: "new" });
+  expect(limited.isError).toBe(false);
+  expect(JSON.parse(limited.text)).toMatchObject({ total: 3, dated: 0 });
+
+  // 制御文字の入った名前が1つ混ざっても、ほかのノートの更新日は取れる（名前だけ日付なし）
+  github.dates = { "古い.md": "2026-01-01T00:00:00Z", "新しい.md": "2026-12-01T00:00:00Z", "両方.md": "2026-06-01T00:00:00Z" };
+  github.files["タブ\t入り.md"] = "d".repeat(40);
+  github.blobs["d".repeat(40)] = "# タブ\nalpha beta\n";
+  const odd = JSON.parse((await exec(env, token, "search", { query: "alpha beta", sort: "new" })).text);
+  expect(odd).toMatchObject({ total: 4, dated: 3 });
+  expect(odd.results.map((r: { path: string }) => r.path)).toEqual(["新しい.md", "両方.md", "古い.md", "タブ\t入り.md"]);
 
   const bad = await exec(env, token, "search", { query: "alpha", sort: "oldest" });
   expect(bad.isError).toBe(true);
