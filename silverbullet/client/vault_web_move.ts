@@ -1,6 +1,6 @@
 import { sync } from "@silverbulletmd/silverbullet/syscalls";
 import type { Client } from "./client.ts";
-import { isInlineEditing } from "./vault_web_inline_edit.ts";
+import { hasUnsavedEdit } from "./vault_web_inline_edit.ts";
 import { githubApiFetch } from "./vault_web_fetch.ts";
 import { gitBlobSha, hasDraftsUnder, listDrafts } from "./vault_web_save.ts";
 import { otherRepoMessage, t } from "./vault_web_i18n.ts";
@@ -118,8 +118,8 @@ async function performFolderMove(client: Client, source: string, destination: st
   if (!repo || moving) return false;
   const current = client.currentPath();
   const inside = (folder: string) => !!current && current.startsWith(`${folder}/`);
-  if ((inside(source) || inside(destination)) && isInlineEditing(client, current)) {
-    client.ui.flashNotification(t("編集中のノートがあるフォルダは移動できません。編集を完了してから移動してください。", "Finish editing the note in this folder before moving it."), "error");
+  if ((inside(source) || inside(destination)) && hasUnsavedEdit(client, current)) {
+    client.ui.flashNotification(t("未保存の変更があるノートがあるフォルダは移動できません。保存するかキャンセルしてから移動してください。", "A note in this folder has unsaved changes. Save or cancel them before moving the folder."), "error");
     return false;
   }
   if (hasDraftsUnder(repo, source) || hasDraftsUnder(repo, destination)) {
@@ -164,8 +164,8 @@ async function performFolderMove(client: Client, source: string, destination: st
 async function performMove(client: Client, source: string, destination: string, lastModified: string | number | undefined, expectedSha: string | undefined, onCommit: (sha: string) => void): Promise<boolean> {
   const repo = client.bootConfig.githubRepo;
   if (!repo || moving) return false;
-  if (isInlineEditing(client, source) || isInlineEditing(client, destination)) {
-    client.ui.flashNotification(t("編集中のノートは移動できません。編集を完了してから移動してください。", "Finish editing this note before moving it."), "error");
+  if (hasUnsavedEdit(client, source) || hasUnsavedEdit(client, destination)) {
+    client.ui.flashNotification(t("未保存の変更があるノートは移動できません。保存するかキャンセルしてから移動してください。", "This note has unsaved changes. Save or cancel them before moving it."), "error");
     return false;
   }
   if ([source, destination].some((path) => listDrafts({ repo, path }).length > 0)) {

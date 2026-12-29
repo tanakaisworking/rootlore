@@ -5,6 +5,7 @@ import type { CommandHook } from "./plugos/hooks/command.ts";
 import { githubApiFetch } from "./vault_web_fetch.ts";
 import { shortcutKeys } from "./vault_web_shortcuts.ts";
 import { openNoteEditor } from "./components/vault_web_note_editor.tsx";
+import { hasUnsavedEdit } from "./vault_web_inline_edit.ts";
 import { otherRepoMessage, t } from "./vault_web_i18n.ts";
 import { copyablePath } from "./vault_web_copy_path.ts";
 import { recordRecentChange } from "./vault_web_recent.ts";
@@ -92,8 +93,9 @@ const UNTITLED_TRIES = 20;
  */
 async function createNote(client: Client, folder: string, ask = true): Promise<void> {
   if (creating) return;
-  if (document.querySelector("#sb-top .vw-inline-editor-controls")) {
-    client.ui.flashNotification(t("編集中のノートを閉じてから作成してください。", "Close the note editor before creating a note."), "error");
+  // 作ったあとに移動するので、未保存の変更があるうちは作らない（移動の確認で「戻る」と、空のノートだけが残る）
+  if (hasUnsavedEdit(client)) {
+    client.ui.flashNotification(t("未保存の変更があります。保存するかキャンセルしてから作成してください。", "You have unsaved changes. Save or cancel them before creating a note."), "error");
     return;
   }
   creating = true;

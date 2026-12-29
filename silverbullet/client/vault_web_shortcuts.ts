@@ -1,4 +1,5 @@
 import type { Client } from "./client.ts";
+import { redoDepth, undoDepth } from "@codemirror/commands";
 import { isInlineEditing } from "./vault_web_inline_edit.ts";
 import { isMacLike } from "../plug-api/lib/shortcut.ts";
 
@@ -32,9 +33,16 @@ export function installVaultShortcuts(client: Client): () => void {
     if (event.defaultPrevented) return;
     const target = event.target as Element | null;
     if (target?.closest?.(".vw-note-editor, .sb-anchored-menu")) return;
-    if (isInlineEditing(client) && ["z", "y"].includes(event.key.toLowerCase())) return;
+    // ノートはいつも編集中なので、取り消しの履歴があるときだけエディターに任せる（無ければ「ファイル移動を取り消す」へ回す）
+    let noEditorHistory = false;
+    if (isInlineEditing(client) && ["z", "y"].includes(event.key.toLowerCase())) {
+      const state = client.editorView?.state;
+      if (!state || undoDepth(state) > 0 || redoDepth(state) > 0) return;
+      noEditorHistory = true;
+    }
     const field = target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
-    const nativeEditing = !!field && !(field.matches(".cm-content") && (client.editorView?.state.readOnly ?? client.isReadOnlyMode()));
+    // 取り消しの履歴が無いノート本文では、取り消しを「ファイル移動」へ回す。検索欄など、ほかの入力欄には回さない
+    const nativeEditing = !(noEditorHistory && field?.matches(".cm-content")) && !!field && !(field.matches(".cm-content") && (client.editorView?.state.readOnly ?? client.isReadOnlyMode()));
     const command = vaultShortcutCommand(event, isMacLike, nativeEditing);
     if (!command || !client.ui.viewState.commands.has(command)) return;
     event.preventDefault();

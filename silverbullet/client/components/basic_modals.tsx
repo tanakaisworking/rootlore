@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { Button, Input } from "@silverbulletmd/silverbullet/ui";
 import { t } from "../vault_web_i18n.ts";
+import type { ConfirmLabels } from "../types/ui.ts";
 
 export function Prompt({
   message,
@@ -72,10 +73,12 @@ export function Prompt({
 export function Confirm({
   message,
   destructive,
+  labels,
   callback,
 }: {
   message: string;
   destructive?: boolean;
+  labels?: ConfirmLabels;
   callback: (value: boolean) => void;
 }) {
   const okButtonRef = useRef<HTMLButtonElement>(null);
@@ -99,7 +102,7 @@ export function Confirm({
               callback(false);
             }}
           >
-            {t("キャンセル", "Cancel")}
+            {labels?.cancel ?? t("キャンセル", "Cancel")}
           </Button>
           <Button
             buttonRef={okButtonRef}
@@ -112,7 +115,7 @@ export function Confirm({
               callback(true);
             }}
           >
-            {t("決定", "OK")}
+            {labels?.ok ?? t("決定", "OK")}
           </Button>
         </div>
       </div>

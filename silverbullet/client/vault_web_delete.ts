@@ -6,7 +6,7 @@ import type { Path } from "@silverbulletmd/silverbullet/lib/ref";
 import type { Client } from "./client.ts";
 import type { CommandHook } from "./plugos/hooks/command.ts";
 import { githubApiFetch } from "./vault_web_fetch.ts";
-import { isInlineEditing } from "./vault_web_inline_edit.ts";
+import { hasUnsavedEdit } from "./vault_web_inline_edit.ts";
 import { gitBlobSha, listDrafts } from "./vault_web_save.ts";
 import { otherRepoMessage, t } from "./vault_web_i18n.ts";
 
@@ -52,8 +52,8 @@ export async function deleteVaultFile(client: Client, path: string | undefined):
 async function deleteFile(client: Client, path: string | undefined): Promise<void> {
   const repo = client.bootConfig.githubRepo;
   if (!repo || !path) return;
-  if (isInlineEditing(client, path)) {
-    client.ui.flashNotification(t("編集を終えてから削除してください。", "Finish editing before deleting this note."), "error");
+  if (hasUnsavedEdit(client, path)) {
+    client.ui.flashNotification(t("未保存の変更があります。保存するかキャンセルしてから削除してください。", "This note has unsaved changes. Save or cancel them before deleting it."), "error");
     return;
   }
   if (listDrafts({ repo, path }).length > 0) {

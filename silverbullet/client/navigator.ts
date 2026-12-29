@@ -7,6 +7,7 @@ import {
   type Ref,
 } from "@silverbulletmd/silverbullet/lib/ref";
 import type { Client } from "./client.ts";
+import { navigationCancelled } from "./vault_web_inline_edit.ts";
 
 // The path of a location state should not be empty, rather it should be
 // normalized to the indexpage beforhand
@@ -91,7 +92,7 @@ export class PathPageNavigator {
     const error = await this.navigationPromise.promise;
 
     if (error !== null) {
-      if (error !== "Opened externally") {
+      if (error !== "Opened externally" && error !== navigationCancelled) {
         this.client.ui.flashNotification(
           `Failed to navigate: ${error}`,
           "error",
@@ -201,7 +202,7 @@ export class PathPageNavigator {
           this.navigationPromise.resolve(error);
           return;
         }
-        if (error !== "Opened externally") {
+        if (error !== "Opened externally" && error !== navigationCancelled) {
           this.client.ui.flashNotification(
             `Failed to navigate: ${error}`,
             "error",

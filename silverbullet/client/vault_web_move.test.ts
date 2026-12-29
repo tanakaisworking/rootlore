@@ -185,7 +185,7 @@ test("a fresh client does not inherit another session's undo history", async () 
 
 
 test("an active inline edit blocks moving the note before the draft debounce fires", async () => {
-  inlineEditor(client).state = { path: "note.md", base: { text: "", sha: null }, text: "typed", draftId: "draft", saving: false, conflict: false };
+  inlineEditor(client).state = { path: "note.md", base: { text: "", sha: null }, text: "typed", draftId: "draft", saving: false, conflict: false, stale: false };
   expect(await moveVaultFile(client, "note.md", "folder/note.md")).toBe(false);
   expect(readFile).not.toHaveBeenCalled(); expect(githubApiFetch).not.toHaveBeenCalled();
 });

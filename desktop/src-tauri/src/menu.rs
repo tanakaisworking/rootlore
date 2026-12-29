@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Wry};
 use tauri::menu::{AboutMetadata, Menu, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
@@ -5,6 +6,51 @@ use tauri::menu::{AboutMetadata, Menu, MenuBuilder, MenuItem, PredefinedMenuItem
 /// いまの言語と、メニューの「保存」（メニューを出さない Windows では None）
 #[derive(Default)]
 pub struct MenuState(Mutex<Option<(String, Option<MenuItem<Wry>>)>>);
+
+/// 画面に、保存していない変更があるか（画面が set_menu_state で知らせる）。
+/// あるあいだは、ウインドウを閉じる・終了・更新の再起動をそのまま通さず、画面の確認（保存／戻る）に回す
+#[derive(Default)]
+pub struct Unsaved(AtomicBool, Mutex<Option<std::time::Instant>>);
+
+pub fn has_unsaved(app: &AppHandle) -> bool {
+    app.try_state::<Unsaved>().is_some_and(|state| state.0.load(Ordering::SeqCst))
+}
+
+/// 閉じる・終了を止めたとき、画面に「変更が失われます（保存／戻る）」を出させる。画面が出せなければ止めたままにしない
+pub fn ask_before_quit(app: &AppHandle) {
+    // 画面が確認を出せない（読み込み直し中・失敗）と、ここで止めたままになる。画面が受け取った（quit_ack）前に
+    // 60秒以内にもう一度閉じる・終了を求められたら通す。下書きは画面が端末に残しているので、開き直すと続きから再開できる
+    if let Some(state) = app.try_state::<Unsaved>() {
+        if let Ok(mut asked) = state.1.lock() {
+            // 2秒未満は、ダブルクリックなどの連打（画面の受け取りがまだ届いていない）なので、確認に回す
+            let again = asked.is_some_and(|at| at.elapsed() > std::time::Duration::from_secs(2) && at.elapsed() < std::time::Duration::from_secs(60));
+            *asked = Some(std::time::Instant::now());
+            drop(asked);
+            if again { return finish_quit(app.clone()); }
+        }
+    }
+    let Some(window) = app.get_webview_window("main") else { return finish_quit(app.clone()) };
+    let _ = window.show();
+    let _ = window.set_focus();
+    if window.eval("window.rootloreQuitRequested ? window.rootloreQuitRequested() : null").is_err() {
+        finish_quit(app.clone());
+    }
+}
+
+/// 画面が「閉じる・終了」の確認を受け取った。以降は、もう一度閉じようとしても確認を出し直す
+#[tauri::command]
+pub fn quit_ack(app: AppHandle) {
+    if let Some(state) = app.try_state::<Unsaved>() {
+        if let Ok(mut asked) = state.1.lock() { *asked = None; }
+    }
+}
+
+/// 画面での確認が済んだ（保存できた）ので、終了する
+#[tauri::command]
+pub fn finish_quit(app: AppHandle) {
+    if let Some(state) = app.try_state::<Unsaved>() { state.0.store(false, Ordering::SeqCst); }
+    app.exit(0);
+}
 
 /// ウインドウ上部のメニューバーを出すか。Windows では出さない（オーナーの指示。操作は画面の中のボタンと、
 /// 画面側のショートカット vault_web_shortcuts.ts・WebView2 の標準のキーで足りる）。Tauri 2 が既定のメニューを
@@ -28,7 +74,7 @@ fn build(app: &AppHandle, language: &str, can_save: bool) -> tauri::Result<(Menu
         .hide_with_text(t("Rootloreを隠す", "Hide Rootlore"))
         .hide_others_with_text(t("ほかを隠す", "Hide Others"))
         .show_all_with_text(t("すべてを表示", "Show All")).separator()
-        .quit_with_text(t("Rootloreを終了", "Quit Rootlore")).build()?;
+        .item(&item("quit", t("Rootloreを終了", "Quit Rootlore"), Some("CmdOrCtrl+Q"))?).build()?;
     let save = MenuItem::with_id(app, "save", t("保存", "Save"), can_save, Some("CmdOrCtrl+S"))?;
     let file = SubmenuBuilder::new(app, t("ファイル", "File"))
         .item(&item("new", t("新規作成…", "New Note…"), Some("CmdOrCtrl+N"))?)
@@ -79,7 +125,8 @@ pub fn apply(app: &AppHandle, language: &str, can_save: bool) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub fn set_menu_state(app: AppHandle, language: String, can_save: bool, background_color: Option<String>) -> Result<(), String> {
+pub fn set_menu_state(app: AppHandle, language: String, can_save: bool, background_color: Option<String>, unsaved: Option<bool>) -> Result<(), String> {
+    if let (Some(unsaved), Some(state)) = (unsaved, app.try_state::<Unsaved>()) { state.0.store(unsaved, Ordering::SeqCst); }
     crate::guard::run("set-menu-state", || set_menu_state_inner(&app, &language, can_save, background_color))
         .unwrap_or_else(|| Err("menu state failed".into()))
 }
@@ -132,6 +179,10 @@ pub fn handle(app: &AppHandle, action: &str) {
         crate::update::check_from_menu(app.clone());
         return;
     }
+    if action == "quit" {
+        if has_unsaved(app) { ask_before_quit(app); } else { app.exit(0); }
+        return;
+    }
     if !matches!(action, "new" | "open" | "save" | "edit" | "settings" | "undo_move" | "redo_move" | "home" | "sync" | "reload" | "shortcuts" | "updates") { return; }
     if let Some(window) = app.get_webview_window("main") {
         // 画面は、公開中のサイトか、アプリが同梱した手元のサーバーのどちらでも動く
@@ -140,7 +191,8 @@ pub fn handle(app: &AppHandle, action: &str) {
             .map(|u| matches!(u.host_str(), Some("rootlore.app") | Some("127.0.0.1") | Some("localhost")))
             .unwrap_or(false);
         if ours {
-            if action == "reload" { let _ = window.eval("location.reload()"); return; }
+            // 未保存の変更があるときは、画面の確認（保存／戻る）を通してから読み込み直す
+            if action == "reload" && !has_unsaved(app) { let _ = window.eval("location.reload()"); return; }
             let _ = window.eval(&format!("window.rootloreMenuAction?.({});", serde_json::to_string(action).unwrap()));
         }
     }

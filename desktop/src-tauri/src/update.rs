@@ -161,6 +161,11 @@ fn ask(app: &AppHandle, language: &str, update: tauri_plugin_updater::Update) {
             }
             let app = handle.clone();
             let language = language.clone();
+            // 保存していない変更があるまま再起動すると、入力が途切れる。先に保存してもらう（下書きは端末に残る）
+            if crate::menu::has_unsaved(&app) {
+                alert(&app, &language, "保存していない変更があります。保存してから、もう一度更新してください。", "You have unsaved changes. Save them, then update again.");
+                return;
+            }
             // メニューから入れ替えるので、裏で受け取っておいた分は終了時に入れ直さない
             if let Some(state) = app.try_state::<Pending>() {
                 if let Ok(mut pending) = state.0.lock() {

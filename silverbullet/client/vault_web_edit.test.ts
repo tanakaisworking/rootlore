@@ -1,5 +1,7 @@
-import { expect, test } from "vitest";
-import { canEditNote, editUrlFor, editWindowFeatures, historyUrlFor } from "./vault_web_edit.ts";
+import { expect, test, vi } from "vitest";
+import type { Client } from "./client.ts";
+import { canEditNote, editUrlFor, editWindowFeatures, historyUrlFor, startEditingOpenNote } from "./vault_web_edit.ts";
+import { inlineEditor } from "./vault_web_inline_edit.ts";
 
 const repo = { owner: "me", repo: "notes", branch: "main" };
 const time = "2026-11-03T00:00:00.000Z";
@@ -54,4 +56,18 @@ test("a note's history opens GitHub's change list for that file, and only for no
   );
   expect(historyUrlFor(repo, "index.md", undefined)).toBeUndefined();
   expect(historyUrlFor(repo, "Library/Std/Rootlore/Home.md", time)).toBeUndefined();
+});
+
+test("a note opens ready to type; Home, folders and bundled pages stay read-only", async () => {
+  const client = (lastModified: string | undefined) => ({ bootConfig: { githubRepo: repo }, currentPageMeta: () => ({ lastModified }) }) as unknown as Client;
+  const begin = vi.spyOn(Object.getPrototypeOf(inlineEditor({} as Client)), "begin").mockResolvedValue(true);
+  await startEditingOpenNote(client(time), "日記/a.md");
+  expect(begin).toHaveBeenCalledWith("日記/a.md", { auto: true });
+  begin.mockClear();
+  await startEditingOpenNote(client(undefined), "index.md");
+  await startEditingOpenNote(client(time), "Library/Std/Rootlore/Home.md");
+  await startEditingOpenNote(client(time), "画像/a.png");
+  await startEditingOpenNote({ bootConfig: {} } as unknown as Client, "日記/a.md");
+  expect(begin).not.toHaveBeenCalled();
+  begin.mockRestore();
 });

@@ -6,5 +6,5 @@
   "remote": {
     "urls": ["https://rootlore.app/*", "http://127.0.0.1:37420/*"]
   },
-  "permissions": ["allow-report", "allow-mcp-result", "allow-set-menu-state", "allow-set-error-reports"]
+  "permissions": ["allow-report", "allow-mcp-result", "allow-set-menu-state", "allow-finish-quit", "allow-quit-ack", "allow-set-error-reports"]
 }

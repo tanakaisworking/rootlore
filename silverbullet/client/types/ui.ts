@@ -14,6 +14,9 @@ import type { Command } from "./command.ts";
 
 export type PanelSlot = "lhs" | "rhs" | "bhs" | "modal";
 
+/** 確認のボタンの文言（既定は「キャンセル」「決定」） */
+export type ConfirmLabels = { ok: string; cancel: string };
+
 export type PanelConfig = {
   mode?: PanelMode;
   html?: HTMLElement | HTMLElement[] | string;
@@ -65,6 +68,7 @@ export type AppViewState = {
   showConfirm: boolean;
   confirmMessage?: string;
   confirmDestructive?: boolean;
+  confirmLabels?: ConfirmLabels;
   confirmCallback?: (value: boolean) => void;
 };
 
@@ -144,6 +148,7 @@ export type Action =
       type: "show-confirm";
       message: string;
       destructive?: boolean;
+      labels?: ConfirmLabels;
       callback: (value: boolean) => void;
     }
   | { type: "hide-confirm" }

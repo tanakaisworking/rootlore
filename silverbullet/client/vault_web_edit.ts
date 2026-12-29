@@ -7,6 +7,7 @@ import type { Client } from "./client.ts";
 import type { CommandHook } from "./plugos/hooks/command.ts";
 import { t } from "./vault_web_i18n.ts";
 import { openNoteEditor } from "./components/vault_web_note_editor.tsx";
+import { inlineEditor } from "./vault_web_inline_edit.ts";
 import { listDrafts } from "./vault_web_save.ts";
 import { shortcutKeys } from "./vault_web_shortcuts.ts";
 
@@ -88,6 +89,17 @@ export function canEditNote(
 ): boolean {
   if (editUrlFor(repo, path, lastModified)) return true;
   return path.endsWith(".md") && !path.startsWith(stdLibPrefix) && hasDraft(path);
+}
+
+/**
+ * ノートを開いたら、そのまま文字を打てるようにする（鉛筆ボタンで切り替えない）。
+ * 直せないページ（ホーム、設定、フォルダ、見つからないページ、同梱のページ、.md 以外）は、読むだけのまま
+ */
+export async function startEditingOpenNote(client: Client, path: string): Promise<void> {
+  const repo = client.bootConfig.githubRepo;
+  if (!repo || !path.endsWith(".md")) return;
+  if (!canEditNote(repo, path, client.currentPageMeta()?.lastModified)) return;
+  await inlineEditor(client).begin(path, { auto: true });
 }
 
 export function registerVaultWebEditCommand(client: Client, hook: CommandHook) {

@@ -77,6 +77,7 @@ import reducer from "./reducer.ts";
 import {
   type Action,
   type AppViewState,
+  type ConfirmLabels,
   initialViewState,
 } from "./types/ui.ts";
 
@@ -310,13 +311,16 @@ export class MainUI {
 
   confirm(
     message: string,
-    options?: { destructive?: boolean },
+    options?: { destructive?: boolean; confirmLabels?: ConfirmLabels },
   ): Promise<boolean> {
+    // 確認は1つしか出せない。出ているものがあれば「いいえ」で閉じる（待っている処理を止めたままにしない）
+    if (this.viewState.showConfirm) this.viewState.confirmCallback?.(false);
     return new Promise((resolve) => {
       this.viewDispatch({
         type: "show-confirm",
         message,
         destructive: options?.destructive,
+        labels: options?.confirmLabels,
         callback: (value: boolean) => {
           this.viewDispatch({ type: "hide-confirm" });
           this.client.focus();
@@ -553,6 +557,7 @@ export class MainUI {
           <Confirm
             message={viewState.confirmMessage!}
             destructive={viewState.confirmDestructive}
+            labels={viewState.confirmLabels}
             callback={(value) => {
               dispatch({ type: "hide-confirm" });
               viewState.confirmCallback!(value);
@@ -628,16 +633,16 @@ export class MainUI {
                         viewState.current.path,
                         client.currentPageMeta()?.lastModified,
                       )
-                    : button.command === editNoteCommand &&
-                  // 直せないページ（設定、アカウント、作ったホーム、同梱のページ）では出さない。
-                  // GitHub で消されたノートでも、下書きがあれば出す
-                  !!client.bootConfig.githubRepo &&
-                  !!viewState.current &&
-                  canEditNote(
-                    client.bootConfig.githubRepo,
-                    viewState.current.path,
-                    client.currentPageMeta()?.lastModified,
-                  ),
+                    : // ノート（.md）は開けばそのまま打てるので、編集の切り替えボタンは出さない（vault_web_edit.ts の startEditingOpenNote）。
+                      // .base（Obsidian の Bases）は表で出すので、YAML を直す画面へ入るボタンを残す
+                      button.command === editNoteCommand &&
+                      !!client.bootConfig.githubRepo &&
+                      !!viewState.current?.path.endsWith(".base") &&
+                      canEditNote(
+                        client.bootConfig.githubRepo,
+                        viewState.current.path,
+                        client.currentPageMeta()?.lastModified,
+                      ),
               )
               // Until the profile request settles we do not know who the
               // visitor is, and offering "Log in" to someone who is signed in
