@@ -20,10 +20,8 @@ function fakeGithub(commits: { sha: string; date: string }[], options: { activit
   const api: HomeApi = (path) => {
     calls.push(path.replace("/repos/o/r", ""));
     const page = /[?&]page=(\d+)/.exec(path);
-    if (/\/commits\?sha=main&per_page=5$/.test(path)) {
-      return Promise.resolve(
-        json(commits.slice(0, 5).map((c) => ({ sha: c.sha, commit: { message: "m " + c.sha, author: { name: "a", date: c.date } } }))),
-      );
+    if (/\/commits\?sha=main&per_page=1$/.test(path)) {
+      return Promise.resolve(json(commits.slice(0, 1).map((c) => ({ sha: c.sha }))));
     }
     if (/\/commits\?sha=main&per_page=100/.test(path)) {
       const n = Number(page?.[1] ?? 1);
@@ -31,16 +29,14 @@ function fakeGithub(commits: { sha: string; date: string }[], options: { activit
         json(
           commits.slice((n - 1) * 100, n * 100).map((c) => ({
             sha: c.sha,
-            commit: { committer: { date: c.date }, tree: { sha: "tree-" + c.sha } },
+            commit: {
+              message: "Rootlore: m " + c.sha + "\n\nA/" + c.sha + ".md\n\nRootlore-Via: web\nRootlore-Actor: human",
+              author: { name: "a", date: c.date },
+              committer: { date: c.date },
+              tree: { sha: "tree-" + c.sha },
+            },
           })),
         ),
-      );
-    }
-    const detail = /\/commits\/([^?]+)\?per_page=13$/.exec(path);
-    if (detail) {
-      const c = commits.find((x) => x.sha === detail[1])!;
-      return Promise.resolve(
-        json({ sha: c.sha, commit: { message: "m " + c.sha, author: { name: "a", date: c.date } }, files: [] }),
       );
     }
     const tree = /\/git\/trees\/tree-([^?]+)\?recursive=1$/.exec(path);
@@ -85,11 +81,15 @@ test("first run reads everything and saves the head only when every part was rea
   const { promise, updates } = run(github.api);
   const snapshot = await promise;
   expect(snapshot.head).toBe("c4");
-  expect(snapshot.commits.map((c) => c.sha)).toEqual(["c4", "c3b", "c3a", "c2", "c1"]);
+  expect(snapshot.timeline.map((c) => c.sha)).toEqual(["c4", "c3b", "c3a", "c2", "c1"]);
   expect(snapshot.growth?.series.length).toBeGreaterThan(0);
   // 1日の最後のコミットだけを残す（3日は c3b）
   expect(snapshot.days.map((d) => d.sha)).toEqual(["c1", "c2", "c3b", "c4"]);
-  expect(updates.map((u) => Object.keys(u)[0])).toEqual(["commits", "activity", "growth"]);
+  expect(updates.map((u) => Object.keys(u)[0])).toEqual(["timeline", "activity", "growth"]);
+  // 触れたノートは本文のパス一覧から読む（追加の通信なし）。来歴の trailer も読む
+  expect(snapshot.timeline[0]).toMatchObject({ via: "web", actor: "human", paths: ["A/c4.md"], author: "a" });
+  // 初回はコミットの一覧 1 ページ + 草 + ファイル一覧だけ（1 件ずつの詳細は読まない）
+  expect(github.calls.filter((c) => c.includes("/commits/"))).toEqual([]);
 });
 
 test("does nothing more than one request when the head has not changed", async () => {
@@ -97,7 +97,7 @@ test("does nothing more than one request when the head has not changed", async (
   const github = fakeGithub(history);
   const again = await run(github.api, first).promise;
   expect(again).toBe(first);
-  expect(github.calls).toEqual(["/commits?sha=main&per_page=5"]);
+  expect(github.calls).toEqual(["/commits?sha=main&per_page=1"]);
 });
 
 test("after a new commit it reads only the new commit, the new day and the new file list", async () => {
@@ -107,8 +107,9 @@ test("after a new commit it reads only the new commit, the new day and the new f
   const second = await run(github.api, first).promise;
   expect(second.head).toBe("c5");
   expect(second.days.map((d) => d.sha)).toEqual(["c1", "c2", "c3b", "c4", "c5"]);
-  // 詳細は新しいコミットの分だけ。コミットのページは前回の先頭（c4）に着くまで、ファイルの一覧は新しい日の分だけ
-  expect(github.calls.filter((c) => c.includes("/commits/"))).toEqual(["/commits/c5?per_page=13"]);
+  // 1 件ずつの詳細は読まない。コミットのページは前回の先頭（c4）に着くまで、ファイルの一覧は新しい日の分だけ
+  expect(github.calls.filter((c) => c.includes("/commits/"))).toEqual([]);
+  expect(second.timeline.map((c) => c.sha)).toEqual(["c5", "c4", "c3b", "c3a", "c2", "c1"]);
   expect(github.calls.filter((c) => c.includes("per_page=100"))).toHaveLength(1);
   expect(github.calls.filter((c) => c.includes("/git/trees/"))).toEqual(["/git/trees/tree-c5?recursive=1"]);
   expect(second.growth?.times).toHaveLength(5);
@@ -284,4 +285,26 @@ test("a failed check does not stop later checks", async () => {
   scheduler.schedule(false);
   await settle();
   expect(calls).toBe(2);
+});
+
+test("trims the paths of a huge import before saving, and ignores a broken saved timeline", async () => {
+  const { SNAPSHOT_MAX_PATHS, trimSnapshot } = await import("./vault_web_home_cache.ts");
+  const c = (sha: string, n: number) => ({
+    sha,
+    title: "t",
+    date: "2026-12-30T00:00:00Z",
+    author: "a",
+    paths: Array.from({ length: n }, (_, i) => sha + "/n" + i + ".md"),
+  });
+  const snap = { v: 2, head: "h", savedAt: 1, timeline: [c("new", 10), c("big", SNAPSHOT_MAX_PATHS), c("old", 5)], activity: null, growth: null, days: [], sizes: {} } as HomeSnapshot;
+  const out = trimSnapshot(snap);
+  expect(out.timeline[0]!.paths).toHaveLength(10);
+  expect(out.timeline[1]!.paths).toBeUndefined();
+  expect(out.timeline.map((x) => x.sha)).toEqual(["new", "big", "old"]);
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+  writeSnapshot(storage, repo, snap);
+  expect(JSON.parse(store.get(snapshotKey(repo))!).timeline[1].paths).toBeUndefined();
+  store.set(snapshotKey(repo), JSON.stringify({ ...snap, timeline: [{ sha: "x", title: 1, date: "d", author: "a" }] }));
+  expect(readSnapshot(storage, repo)).toBeUndefined();
 });
