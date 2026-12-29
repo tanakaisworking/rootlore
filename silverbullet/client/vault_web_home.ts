@@ -8,29 +8,20 @@
 import { githubApiFetch } from "./vault_web_fetch.ts";
 import { t } from "./vault_web_i18n.ts";
 import type { ActivityWeek } from "./vault_web_activity.ts";
+import type { Growth } from "./vault_web_growth.ts";
 import {
-  buildGrowth,
-  type CommitRef,
-  folderSizes,
-  type Growth,
-  pickSnapshots,
-  type Snapshot,
-  type TreeEntry,
-} from "./vault_web_growth.ts";
+  type CommitDetail,
+  FILES_PER_COMMIT,
+  type HomeSnapshot,
+  type HomeUpdate,
+  readSnapshot,
+  refreshHome,
+  writeSnapshot,
+} from "./vault_web_home_cache.ts";
+
+export { type CommitDetail, FILES_PER_COMMIT };
 
 type Repo = { owner: string; repo: string; branch: string };
-
-type CommitSummary = {
-  sha: string;
-  commit: { message: string; author: { name: string; date: string } | null };
-};
-
-export type CommitDetail = CommitSummary & {
-  files?: { filename: string; status: string; previous_filename?: string }[];
-};
-
-const COMMITS = 5;
-export const FILES_PER_COMMIT = 12;
 
 export const statusLabel: Record<string, string> = {
   added: t("追加", "added"),
@@ -113,7 +104,7 @@ export type HomeState = {
   activity?: ActivityWeek[] | "pending" | null;
   /** フォルダごとのノートの量の移り変わり。取れなかったら null */
   growth?: Growth | null;
-  /** ホームを読み込み直すたび、索引ができたときに増える（知識マップを作り直す） */
+  /** 索引ができたとき、ノートが変わったときに増える（知識マップを作り直す） */
   version: number;
 };
 
@@ -139,86 +130,132 @@ export function notifyIndexReady() {
   setHomeState({ version: homeState.version + 1 });
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * GitHub は初めて頼まれたとき 202 を返して集計を始める。少し待って3回まで頼み直す。
- * ホームを開くのを待たせないよう、vaultWebHome() は待たずに続ける
+ * ホームを開くとき、GitHub の一覧を確かめ直さずに済むか。同期も索引も終わっていて、
+ * 端末の一覧に「ホーム」のノートが無いなら、無いものとしてアプリのホームを出す。
+ * （確かめ直すと、その通信の分だけ、ホームを押してから出るまでが遅れる。
+ * 外で足したばかりの「ホーム」のノートは、次の同期（「最新の状態に更新」）のあとに開く）
  */
-async function loadActivity(apiBase: string, base: string) {
+export function canSkipHomeCheck(
+  pageName: string,
+  indexName: string,
+  ready: boolean,
+  notes: { name: string }[],
+): boolean {
+  return ready && pageName === indexName && !notes.some((n) => n.name === pageName);
+}
+
+// --- 前回の結果で先に出し、裏で確かめる ---
+// ホームを押したとき GitHub の返事を待たない。保存した前回の結果（vault_web_home_cache.ts）をすぐ出し、
+// 画面が落ち着いた（手が空いた）あとに、ブランチの先頭が変わったかだけ確かめる。変わっていなければ何も計算し直さない。
+// 変わっていれば、取れたものから順に画面へ渡す。
+
+/** 続けて押しても、確かめに行くのはこの間隔に1回まで（同期が終わったときは待たずに確かめる） */
+const CHECK_INTERVAL_MS = 60_000;
+/** ノートが変わったあと、索引が追いつくのを待ってから知識マップを作り直す */
+const MAP_REBUILD_DELAY_MS = 2_000;
+
+type Context = { apiBase: string; repo: Repo; base: string };
+let context: Context | undefined;
+let snapshot: HomeSnapshot | undefined;
+let snapshotRead = false;
+let homeOpened = false;
+let refreshing = false;
+/** 確かめている途中で同期が終わった。終わったら、もう1回確かめる */
+let recheck = false;
+let lastCheckAt = 0;
+
+function localStorageOrUndefined(): Storage | undefined {
   try {
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (attempt > 0) await sleep(2000);
-      const res = await githubApiFetch(apiBase, `${base}/stats/commit_activity`);
-      if (res.status === 202) continue;
-      if (res.status === 204) return setHomeState({ activity: [] });
-      if (!res.ok) throw new Error(`commit_activity: ${res.status}`);
-      return setHomeState({ activity: (await res.json()) as ActivityWeek[] });
-    }
-    setHomeState({ activity: "pending" });
-  } catch (e) {
-    console.error("[vault-web] home activity", e);
-    setHomeState({ activity: null });
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
   }
 }
 
-/** コミットの一覧を読む上限（100件ずつ）。これより古いコミットは「成長の記録」に入れない */
-const GROWTH_COMMIT_PAGES = 10;
-/** 「成長の記録」の時点の数の上限（ファイルの一覧を読む回数） */
-const GROWTH_POINTS = 60;
+/** 手が空くまで待つ。requestIdleCallback の無い WebKit では、少し待ってから始める */
+function whenIdle(): Promise<void> {
+  return new Promise((resolve) => {
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void })
+      .requestIdleCallback;
+    if (ric) ric(() => resolve(), { timeout: 3000 });
+    else setTimeout(resolve, 800);
+  });
+}
 
-let growthLoading = false;
+function publish(update: HomeUpdate) {
+  setHomeState(update);
+}
 
-async function loadGrowth(apiBase: string, base: string, branch: string) {
-  if (growthLoading) return;
-  growthLoading = true;
+async function runRefresh(ctx: Context) {
+  const before = snapshot;
   try {
-    const commits: CommitRef[] = [];
-    for (let page = 1; page <= GROWTH_COMMIT_PAGES; page++) {
-      const res = await githubApiFetch(
-        apiBase,
-        `${base}/commits?sha=${encodeURIComponent(branch)}&per_page=100&page=${page}`,
-      );
-      if (!res.ok) throw new Error(`commits: ${res.status}`);
-      const list = (await res.json()) as {
-        commit: { committer: { date: string } | null; tree: { sha: string } };
-      }[];
-      for (const c of list) {
-        if (c.commit.committer) {
-          commits.push({ date: c.commit.committer.date, tree: c.commit.tree.sha });
-        }
-      }
-      if (list.length < 100) break;
-    }
-    const picked = pickSnapshots(commits, GROWTH_POINTS);
-    // ファイルの一覧は SHA で決まるので、ブラウザのキャッシュを使ってよい。大きいので3つずつ読む
-    const snapshots: Snapshot[] = new Array(picked.length);
-    let next = 0;
-    const worker = async () => {
-      while (next < picked.length) {
-        const i = next++;
-        const res = await githubApiFetch(
-          apiBase,
-          `${base}/git/trees/${picked[i]!.tree}?recursive=1`,
-          { cache: "default" },
-        );
-        if (!res.ok) throw new Error(`tree: ${res.status}`);
-        const tree = (await res.json()) as { tree: TreeEntry[] };
-        snapshots[i] = { time: Date.parse(picked[i]!.date), folders: folderSizes(tree.tree) };
-      }
-    };
-    await Promise.all([worker(), worker(), worker()]);
-    setHomeState({ growth: buildGrowth(snapshots) });
+    const next = await refreshHome(
+      {
+        api: (path, init) => githubApiFetch(ctx.apiBase, path, init),
+        base: ctx.base,
+        branch: ctx.repo.branch,
+        publish,
+        sleep,
+        yieldToUi: sleep.bind(null, 0),
+      },
+      before,
+    );
+    if (next === before) return;
+    snapshot = next;
+    writeSnapshot(localStorageOrUndefined(), ctx.repo, next);
+    // ノートが変わった。索引が追いついたころに知識マップを作り直す（初めての計算では、まだ作っていない）
+    if (before) setTimeout(() => setHomeState({ version: homeState.version + 1 }), MAP_REBUILD_DELAY_MS);
   } catch (e) {
-    console.error("[vault-web] home growth", e);
-    setHomeState({ growth: null });
-  } finally {
-    growthLoading = false;
+    console.error("[vault-web] home", e);
+    // 前回の結果が無いときだけ、取れなかったと出す
+    const failed: HomeUpdate = {};
+    if (homeState.commits === undefined) failed.commits = null;
+    if (homeState.activity === undefined) failed.activity = null;
+    if (homeState.growth === undefined) failed.growth = null;
+    setHomeState(failed);
   }
+}
+
+/** force は「同期が終わった」とき（「最新の状態に更新」を含む）。間隔を待たずに確かめる */
+function scheduleRefresh(force: boolean) {
+  const ctx = context;
+  if (!ctx) return;
+  if (refreshing) {
+    if (force) recheck = true;
+    return;
+  }
+  if (!force && Date.now() - lastCheckAt < CHECK_INTERVAL_MS) return;
+  lastCheckAt = Date.now();
+  refreshing = true;
+  void whenIdle()
+    .then(() => runRefresh(ctx))
+    .finally(() => {
+      refreshing = false;
+      if (recheck) {
+        recheck = false;
+        scheduleRefresh(true);
+      }
+    });
+}
+
+/**
+ * 同期が終わったら（保存のあと、「最新の状態に更新」、別の端末の変更を読んだ）、ホームを開いたことがあれば確かめ直す。
+ * ホームを開いていなければ何もしない（ホームを使わない人の通信を増やさない）
+ */
+export function watchHomeSync(
+  client: { eventHook: { addLocalListener: (name: string, fn: () => void) => void } },
+) {
+  client.eventHook.addLocalListener("service-worker:space-sync-complete", () => {
+    if (homeOpened) scheduleRefresh(true);
+  });
 }
 
 export function registerVaultWebHome(apiBase: string, repo: Repo & { disconnected?: boolean }) {
-  const base = `/repos/${repo.owner}/${repo.repo}`;
+  const base = "/repos/" + repo.owner + "/" + repo.repo;
+  context = { apiBase, repo, base };
   (globalThis as any).vaultWebHome = async (): Promise<string> => {
     // まだ GitHub に繋いでいなければ、繋ぎ方を案内する（ノートは無い）
     if (repo.disconnected) {
@@ -230,36 +267,22 @@ ${t(
   "You haven't connected a notes repository yet. Connect one from Account in Settings.",
 )}`;
     }
-    setHomeState({ version: homeState.version + 1 });
-    void loadActivity(apiBase, base);
-    void loadGrowth(apiBase, base, repo.branch);
-    try {
-      const res = await githubApiFetch(
-        apiBase,
-        `${base}/commits?sha=${encodeURIComponent(repo.branch)}&per_page=${COMMITS}`,
-      );
-      if (!res.ok) throw new Error(`commits: ${res.status}`);
-      const list = (await res.json()) as CommitSummary[];
-      // 1件ずつの詳細は SHA で決まるので、ブラウザのキャッシュを使ってよい
-      const details = await Promise.all(
-        list.map(async (c) => {
-          const r = await githubApiFetch(
-            apiBase,
-            `${base}/commits/${c.sha}?per_page=${FILES_PER_COMMIT + 1}`,
-            { cache: "default" },
-          );
-          return r.ok ? ((await r.json()) as CommitDetail) : c;
-        }),
-      );
-      setHomeState({ commits: details });
-      return renderHome(details);
-    } catch (e) {
-      console.error("[vault-web] home", e);
-      setHomeState({ commits: null });
-      return `## ${recentUpdates()}\n\n${t(
-        "更新履歴を取得できませんでした。サイドバーの「最新の状態に更新」から再度お試しください。",
-        "Couldn't load recent updates. Try again with Refresh from GitHub in the sidebar.",
-      )}`;
+    homeOpened = true;
+    // 前回の結果があれば、それをすぐ出す（画面を開いてから1回だけ読む）
+    if (!snapshotRead) {
+      snapshotRead = true;
+      snapshot = readSnapshot(localStorageOrUndefined(), repo);
+      if (snapshot) {
+        setHomeState({
+          commits: snapshot.commits,
+          activity: snapshot.activity ?? undefined,
+          growth: snapshot.growth ?? undefined,
+        });
+      }
     }
+    scheduleRefresh(false);
+    // 前回の結果が無いうちは、読み込み中と出す（本文は画面では隠れていて、画面は homeState から描く）
+    return homeState.commits ? renderHome(homeState.commits) : "## " + t("最近の更新", "Recent updates") + "\n\n" + t("読み込み中…", "Loading…");
   };
 }
+

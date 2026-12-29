@@ -1,0 +1,281 @@
+// vault-web: ホームの「前回の結果」。ホームを押したとき、GitHub を待たずに保存した結果ですぐ出し、
+// 裏で新しいコミットがあるかだけ確かめる。変わっていなければ何も計算し直さない。
+// 保存先はブラウザの localStorage（リポジトリごと。vault には書かない）。サイドバーの「最新」と同じく、
+// 「ローカルのデータを削除」とログアウトで消えるよう、silverbullet. で始める（vault_web_recent.ts）。
+// 成長の記録は、いちばん重い（コミットを最大10ページ、ファイルの一覧を最大60個読む）ので、
+// 1日の最後のコミットの一覧と、コミットごとのフォルダの量を残し、増えた分だけ読む。
+
+import type { ActivityWeek } from "./vault_web_activity.ts";
+import {
+  buildGrowth,
+  type CommitRef,
+  type FolderSize,
+  folderSizes,
+  type Growth,
+  lastCommitOfEachDay,
+  pickSnapshots,
+  type Snapshot,
+  type TreeEntry,
+} from "./vault_web_growth.ts";
+
+export type CommitSummary = {
+  sha: string;
+  commit: { message: string; author: { name: string; date: string } | null };
+};
+
+export type CommitDetail = CommitSummary & {
+  files?: { filename: string; status: string; previous_filename?: string }[];
+};
+
+export type HomeRepo = { owner: string; repo: string; branch: string };
+
+export const COMMITS = 5;
+export const FILES_PER_COMMIT = 12;
+/** コミットの一覧を読む上限（100件ずつ）。これより古いコミットは「成長の記録」に入れない */
+const GROWTH_COMMIT_PAGES = 10;
+/** 「成長の記録」の時点の数の上限（ファイルの一覧を読む回数） */
+const GROWTH_POINTS = 60;
+/** 保存する「1日の最後のコミット」の日数の上限（保存が大きくなりすぎないように） */
+const DAYS_KEPT = 400;
+
+/** 1日の最後のコミット（成長の記録の元） */
+export type DayRef = CommitRef & { sha: string };
+
+/** コミットのファイルの一覧（tree の SHA）ごとの、フォルダの [名前, バイト数, ノート数] */
+type StoredSizes = Record<string, [string, number, number][]>;
+
+export type HomeSnapshot = {
+  v: 1;
+  /** 計算したときのブランチの先頭コミット。すべて取れたときだけ入れる（空なら次に計算し直す） */
+  head: string;
+  savedAt: number;
+  commits: CommitDetail[];
+  activity: ActivityWeek[] | null;
+  growth: Growth | null;
+  days: DayRef[];
+  sizes: StoredSizes;
+};
+
+export type HomeUpdate = {
+  commits?: CommitDetail[] | null;
+  activity?: ActivityWeek[] | "pending" | null;
+  growth?: Growth | null;
+};
+
+export type HomeApi = (path: string, init?: RequestInit) => Promise<Response>;
+
+export type RefreshDeps = {
+  api: HomeApi;
+  /** /repos/{owner}/{repo} */
+  base: string;
+  branch: string;
+  /** 取れたものから順に画面へ渡す */
+  publish: (update: HomeUpdate) => void;
+  sleep: (ms: number) => Promise<void>;
+  /** 重い計算のあいだに、画面の操作を先に通す */
+  yieldToUi: () => Promise<void>;
+};
+
+export function snapshotKey(repo: HomeRepo): string {
+  return "silverbullet.vw-home:" + repo.owner + "/" + repo.repo + "/" + repo.branch;
+}
+
+function validSnapshot(value: unknown): value is HomeSnapshot {
+  const s = value as HomeSnapshot | null;
+  const growth = s?.growth;
+  return (
+    !!s &&
+    s.v === 1 &&
+    typeof s.head === "string" &&
+    Array.isArray(s.commits) &&
+    (s.activity === null || Array.isArray(s.activity)) &&
+    (growth === null || (Array.isArray(growth?.times) && Array.isArray(growth?.series))) &&
+    Array.isArray(s.days) &&
+    typeof s.sizes === "object" &&
+    s.sizes !== null
+  );
+}
+
+/** 前回の結果。無いか、壊れていれば undefined */
+export function readSnapshot(
+  storage: Pick<Storage, "getItem"> | undefined,
+  repo: HomeRepo,
+): HomeSnapshot | undefined {
+  try {
+    const raw = storage?.getItem(snapshotKey(repo));
+    if (!raw) return undefined;
+    const parsed: unknown = JSON.parse(raw);
+    return validSnapshot(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeSnapshot(
+  storage: Pick<Storage, "setItem"> | undefined,
+  repo: HomeRepo,
+  snapshot: HomeSnapshot,
+): void {
+  try {
+    storage?.setItem(snapshotKey(repo), JSON.stringify(snapshot));
+  } catch {
+    // 容量いっぱいなど。保存できなくても、開いている間は画面に出ている
+  }
+}
+
+/**
+ * GitHub は初めて頼まれたとき 202 を返して集計を始める。少し待って3回まで頼み直す。
+ * 取れなければ "pending"（集計中）か null（失敗）
+ */
+async function loadActivity(deps: RefreshDeps): Promise<ActivityWeek[] | "pending" | null> {
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0) await deps.sleep(2000);
+      const res = await deps.api(deps.base + "/stats/commit_activity");
+      if (res.status === 202) continue;
+      if (res.status === 204) return [];
+      if (!res.ok) throw new Error("commit_activity: " + res.status);
+      return (await res.json()) as ActivityWeek[];
+    }
+    return "pending";
+  } catch (e) {
+    console.error("[vault-web] home activity", e);
+    return null;
+  }
+}
+
+type CommitPageItem = {
+  sha: string;
+  commit: { committer: { date: string } | null; tree: { sha: string } };
+};
+
+/** 前回の先頭に着くまで、新しい順にコミットを読む（初めてなら上限まで） */
+async function newCommitRefs(deps: RefreshDeps, stopAt: string): Promise<DayRef[]> {
+  const refs: DayRef[] = [];
+  for (let page = 1; page <= GROWTH_COMMIT_PAGES; page++) {
+    const res = await deps.api(
+      deps.base + "/commits?sha=" + encodeURIComponent(deps.branch) + "&per_page=100&page=" + page,
+    );
+    if (!res.ok) throw new Error("commits: " + res.status);
+    const list = (await res.json()) as CommitPageItem[];
+    for (const c of list) {
+      if (stopAt && c.sha === stopAt) return refs;
+      if (c.commit.committer) {
+        refs.push({ sha: c.sha, date: c.commit.committer.date, tree: c.commit.tree.sha });
+      }
+    }
+    if (list.length < 100) break;
+  }
+  return refs;
+}
+
+const toStored = (folders: Map<string, FolderSize>): [string, number, number][] =>
+  [...folders].map(([name, f]) => [name, f.bytes, f.notes]);
+
+const fromStored = (rows: [string, number, number][]): Map<string, FolderSize> =>
+  new Map(rows.map(([name, bytes, notes]) => [name, { bytes, notes }]));
+
+/** 成長の記録を作る。ファイルの一覧は、前回までに読んだ分を使い、足りない分だけ読む */
+async function loadGrowth(
+  deps: RefreshDeps,
+  prev: HomeSnapshot | undefined,
+): Promise<{ growth: Growth; days: DayRef[]; sizes: StoredSizes }> {
+  const fresh = await newCommitRefs(deps, prev?.head ?? "");
+  const days = lastCommitOfEachDay([...(prev?.days ?? []), ...fresh]).slice(-DAYS_KEPT);
+  const picked = pickSnapshots(days, GROWTH_POINTS);
+  const sizes: StoredSizes = {};
+  const missing: CommitRef[] = [];
+  for (const ref of picked) {
+    const known = prev?.sizes[ref.tree];
+    if (known) sizes[ref.tree] = known;
+    else if (!missing.some((m) => m.tree === ref.tree)) missing.push(ref);
+  }
+  // ファイルの一覧は SHA で決まるので、ブラウザのキャッシュを使ってよい。大きいので3つずつ読む
+  let next = 0;
+  const worker = async () => {
+    while (next < missing.length) {
+      const ref = missing[next++]!;
+      const res = await deps.api(deps.base + "/git/trees/" + ref.tree + "?recursive=1", {
+        cache: "default",
+      });
+      if (!res.ok) throw new Error("tree: " + res.status);
+      const tree = (await res.json()) as { tree: TreeEntry[] };
+      await deps.yieldToUi();
+      sizes[ref.tree] = toStored(folderSizes(tree.tree));
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  await deps.yieldToUi();
+  const snapshots: Snapshot[] = picked.map((ref) => ({
+    time: Date.parse(ref.date),
+    folders: fromStored(sizes[ref.tree]!),
+  }));
+  return { growth: buildGrowth(snapshots), days, sizes };
+}
+
+/**
+ * 前回の結果から、いまのブランチの先頭が変わっていなければ前回のもの（同じ object）をそのまま返す。
+ * 変わっていれば、最近の更新・更新の記録・成長の記録を作り直す（成長は増えた分だけ）。
+ * 取れた順に publish で画面へ渡す。
+ */
+export async function refreshHome(
+  deps: RefreshDeps,
+  prev: HomeSnapshot | undefined,
+): Promise<HomeSnapshot> {
+  const res = await deps.api(
+    deps.base + "/commits?sha=" + encodeURIComponent(deps.branch) + "&per_page=" + COMMITS,
+  );
+  if (!res.ok) throw new Error("commits: " + res.status);
+  const list = (await res.json()) as CommitSummary[];
+  const head = list[0]?.sha ?? "";
+  if (prev && head && prev.head === head) return prev;
+
+  // 1件ずつの詳細は SHA で決まる。前回読んだものは読まない
+  const known = new Map((prev?.commits ?? []).map((c) => [c.sha, c]));
+  const commits = await Promise.all(
+    list.map(async (c): Promise<CommitDetail> => {
+      const have = known.get(c.sha);
+      if (have) return have;
+      const r = await deps.api(
+        deps.base + "/commits/" + c.sha + "?per_page=" + (FILES_PER_COMMIT + 1),
+        { cache: "default" },
+      );
+      return r.ok ? ((await r.json()) as CommitDetail) : c;
+    }),
+  );
+  deps.publish({ commits });
+
+  let complete = true;
+  const activity = await loadActivity(deps);
+  // 取れなかったときは、前回の草のグラフを出したままにする
+  if (Array.isArray(activity) || !prev?.activity) deps.publish({ activity });
+  if (!Array.isArray(activity)) complete = false;
+
+  let growth = prev?.growth ?? null;
+  let days = prev?.days ?? [];
+  let sizes = prev?.sizes ?? {};
+  try {
+    const built = await loadGrowth(deps, prev);
+    growth = built.growth;
+    days = built.days;
+    sizes = built.sizes;
+    deps.publish({ growth });
+  } catch (e) {
+    console.error("[vault-web] home growth", e);
+    complete = false;
+    // 前回の結果があれば、それを出したままにする
+    if (!growth) deps.publish({ growth: null });
+  }
+
+  return {
+    v: 1,
+    head: complete ? head : "",
+    savedAt: Date.now(),
+    commits,
+    activity: Array.isArray(activity) ? activity : (prev?.activity ?? null),
+    growth,
+    days,
+    sizes,
+  };
+}
+

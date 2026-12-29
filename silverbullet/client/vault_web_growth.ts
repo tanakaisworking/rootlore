@@ -43,14 +43,21 @@ const localDay = (date: Date) =>
   `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
 
 /**
+ * 1日に何回コミットしても、その日の最後の1回だけを残す。古い順に並べて返す
+ */
+export function lastCommitOfEachDay<T extends CommitRef>(commits: T[]): T[] {
+  const lastOfDay = new Map<string, T>();
+  const sorted = [...commits].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  for (const c of sorted) lastOfDay.set(localDay(new Date(c.date)), c);
+  return [...lastOfDay.values()];
+}
+
+/**
  * 1日に何回コミットしても、その日の最後の1回だけを使う。古い順に並べ、多すぎるときは
  * 最初と最後を残して等間隔に間引く（ファイルの一覧を読む回数を max までにする）
  */
 export function pickSnapshots(commits: CommitRef[], max: number): CommitRef[] {
-  const lastOfDay = new Map<string, CommitRef>();
-  const sorted = [...commits].sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
-  for (const c of sorted) lastOfDay.set(localDay(new Date(c.date)), c);
-  const days = [...lastOfDay.values()];
+  const days = lastCommitOfEachDay(commits);
   if (days.length <= max) return days;
   const picked: CommitRef[] = [];
   for (let i = 0; i < max; i++) {

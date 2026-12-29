@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { escapeInline, renderHome } from "./vault_web_home.ts";
+import { canSkipHomeCheck, escapeInline, renderHome } from "./vault_web_home.ts";
 
 const commit = (files: { filename: string; status: string }[], message = "AI: update notes") => ({
   sha: "a".repeat(40),
@@ -33,4 +33,15 @@ test("commit messages cannot inject links or html", () => {
   expect(md).not.toContain("[[secret]]");
   expect(md).toContain("\\<img");
   expect(escapeInline("a*b")).toBe("a\\*b");
+});
+
+test("skips the GitHub check only for the app's home when no note has that name and everything is loaded", () => {
+  const notes = [{ name: "a" }, { name: "b/c" }];
+  expect(canSkipHomeCheck("ホーム", "ホーム", true, notes)).toBe(true);
+  // 同期か索引が終わるまでは、いつもどおり確かめる
+  expect(canSkipHomeCheck("ホーム", "ホーム", false, notes)).toBe(false);
+  // 同じ名前のノートがあれば、そのノートを読む
+  expect(canSkipHomeCheck("ホーム", "ホーム", true, [...notes, { name: "ホーム" }])).toBe(false);
+  // ほかのページは、これまでどおり確かめる
+  expect(canSkipHomeCheck("a", "ホーム", true, notes)).toBe(false);
 });

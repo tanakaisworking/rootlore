@@ -44,6 +44,7 @@ import {
   vaultWebPageText,
 } from "./components/vault_web_dialogs.tsx";
 import { ConfirmedMissingError } from "./vault_web_missing_note.ts";
+import { canSkipHomeCheck } from "./vault_web_home.ts";
 import { reportUnconfirmedNote } from "./vault_web_error_reports.ts";
 import { RETRY_DELAYS_MS } from "./vault_web_boot.ts";
 import { signInToOpenTitle } from "./components/vault_web_sign_in_view.tsx";
@@ -675,6 +676,19 @@ export class ContentManager {
     let textFromFile = true;
     let folderPage: string | undefined;
     try {
+      // vault-web: ホームを開くたびに GitHub の一覧を確かめに行かない。端末にホームのノートが無いと分かっていれば、
+      // 無いものとして、アプリのホームを出す（確かめる通信の分だけ表示が遅れるため）
+      if (
+        (globalThis as any).vaultWebHome &&
+        canSkipHomeCheck(
+          pageName,
+          getNameFromPath(this.client.getIndexRef().path),
+          this.client.fullSyncCompleted && this.client.fullIndexCompleted,
+          this.client.ui.viewState.allPages,
+        )
+      ) {
+        throw new ConfirmedMissingError();
+      }
       doc = await this.client.space.readPage(pageName);
     } catch (e: any) {
       if (movedOn()) return;

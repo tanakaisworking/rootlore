@@ -121,6 +121,17 @@ Rootlore-Model: claude-opus-5-6
 - When the browser is signed in, the link names the repository, and the app refuses a link to a repository it is not connected to. When the browser is signed out, the repository is unknown and the link has no `repo`; like the web URL itself, it means the note in the connected repository, which can be a note with the same name in another repository than the sender meant. App versions up to 0.0.20 come to the front and say that such a link cannot be opened, so release the app before deploying the web app.
 - Alternative not taken: Universal Links (macOS) and app URI handlers (Windows) let the operating system choose the app without a browser tab, but they need an associated-domains entitlement and provisioning profile on macOS and package identity on Windows, and a choice made on the web page cannot switch them off.
 
+### Home screen
+
+The home screen shows the last saved result at once and checks GitHub in the background (`silverbullet/client/vault_web_home.ts`, `vault_web_home_cache.ts`).
+
+- The saved result (recent updates, contribution graph, growth chart, and the data to rebuild the chart) lives in the browser's `localStorage` under `silverbullet.vw-home:<owner>/<repo>/<branch>`. It is never written to the vault, and "Delete local data" and sign-out remove it.
+- Opening home reads the saved result and starts no request on the click's path. When the screen is idle (and at most once a minute), one request reads the latest five commits. If the newest commit equals the saved one, nothing is recomputed. A finished sync (including "Refresh from GitHub") checks again without waiting.
+- When the head changed, only the new part is read: the details of new commits, the commit pages up to the saved head, and the file list of each new day. The growth chart keeps the last commit of each day and the folder sizes per file list, so a file list is never read twice.
+- Without a saved result (first launch), the screen appears first and each section fills in as it arrives.
+- The knowledge map waits until the screen has painted, reuses the index rows while the index is unchanged, and is rebuilt after the index becomes ready or the notes changed.
+- Opening home does not ask GitHub for the file list again when the local list and index have no note named like the home page.
+
 ### Sign-in and relay (Worker)
 
 - Cloudflare Workers + Static Assets. Not Pages. Routing uses Hono. GitHub token exchange and refresh are implemented with `fetch` in `worker/github.ts`; no extra library.
