@@ -11,8 +11,6 @@ import { t } from "./vault_web_i18n.ts";
 import type { ActivityWeek } from "./vault_web_activity.ts";
 import type { Growth } from "./vault_web_growth.ts";
 import {
-  type CommitDetail,
-  FILES_PER_COMMIT,
   type HomeSnapshot,
   type HomeUpdate,
   createRefreshScheduler,
@@ -20,8 +18,7 @@ import {
   refreshHome,
   writeSnapshot,
 } from "./vault_web_home_cache.ts";
-
-export { type CommitDetail, FILES_PER_COMMIT };
+import { dayRange, mergeTimeline, type RawCommit, type TimelineCommit, toTimelineCommit } from "./vault_web_timeline.ts";
 
 type Repo = { owner: string; repo: string; branch: string };
 
@@ -43,56 +40,22 @@ export const dateFormat = new Intl.DateTimeFormat(t("ja-JP", "en-US"), {
 
 const recentUpdates = () => t("最近の更新", "Recent updates");
 
-/** 「（変更）」。英語では「 (modified)」 */
-const paren = (label: string) => t(`（${label}）`, ` (${label})`);
-
 /** コミットのメッセージなど、vault の外から来た文字を Markdown として解釈させない */
 export function escapeInline(text: string): string {
   return text.replace(/[\\`*[\]<>~]/g, (ch) => `\\${ch}`);
 }
 
-function noteLine(file: NonNullable<CommitDetail["files"]>[number]): string {
-  const name = file.filename.replace(/\.md$/, "");
-  const label = statusLabel[file.status] ?? file.status;
-  const slash = name.lastIndexOf("/");
-  const base = name.slice(slash + 1);
-  const folder = slash >= 0 ? ` · ${escapeInline(name.slice(0, slash))}` : "";
-  if (file.status === "removed") {
-    return `- ~~${escapeInline(base)}~~${paren(label)}${folder}`;
-  }
-  return `- [[${name}|${base}]]${paren(label)}${folder}`;
-}
-
-export function renderHome(commits: CommitDetail[]): string {
+export function renderHome(timeline: TimelineCommit[]): string {
   // ノートの件数は出さない（端末の一覧は同期の途中だと少なく見え、誤解させるため）
+  // 画面は homeState から描くので、本文は隠れたまま。ここは見出しと日時・書き手だけの軽い写し
   const lines = [`## ${recentUpdates()}`, ""];
-  if (commits.length === 0) {
+  if (timeline.length === 0) {
     lines.push(t("更新履歴はまだありません。", "No updates yet."));
   }
-  for (const c of commits) {
-    const title =
-      c.commit.message.split("\n")[0]!.trim() || t("（コメントなし）", "(no message)");
-    const when = c.commit.author?.date
-      ? dateFormat.format(new Date(c.commit.author.date))
-      : "";
-    lines.push(`### ${escapeInline(title)}`);
-    lines.push(`${when}${c.commit.author?.name ? ` · ${escapeInline(c.commit.author.name)}` : ""}`);
-    lines.push("");
-    // 詳細は FILES_PER_COMMIT + 1 件だけ取る（差分が大きいコミットで重くならないように）
-    const files = (c.files ?? []).slice(0, FILES_PER_COMMIT);
-    const more = (c.files?.length ?? 0) > FILES_PER_COMMIT;
-    const notes = files.filter((f) => f.filename.endsWith(".md"));
-    for (const f of notes) lines.push(noteLine(f));
-    const others = files.length - notes.length;
-    if (others > 0 || more) {
-      const parts = [];
-      if (others > 0) {
-        parts.push(t(`ノート以外のファイル ${others}件`, `${others} other ${others === 1 ? "file" : "files"}`));
-      }
-      if (more) parts.push(t("ほかの変更は省略", "more changes not shown"));
-      lines.push(`- ${parts.join(t("、", ", "))}`);
-    }
-    lines.push("");
+  for (const c of timeline.slice(0, 20)) {
+    const title = c.title || t("（コメントなし）", "(no message)");
+    const when = c.date ? dateFormat.format(new Date(c.date)) : "";
+    lines.push(`- ${escapeInline(title)} — ${when}${c.author ? ` · ${escapeInline(c.author)}` : ""}`);
   }
   return lines.join("\n");
 }
@@ -100,8 +63,19 @@ export function renderHome(commits: CommitDetail[]): string {
 // --- 画面に渡す中身 ---
 
 export type HomeState = {
-  /** 最近のコミット。取れなかったら null、取る前は undefined */
-  commits?: CommitDetail[] | null;
+  /** 最近のコミット（新しい順、軽いメタデータだけ）。取れなかったら null、取る前は undefined */
+  timeline?: TimelineCommit[] | null;
+  /** 「さらに表示」で足した、timeline より古いコミット */
+  extra?: TimelineCommit[];
+  /** これより古いコミットは無い（「さらに表示」を出さない） */
+  moreDone?: boolean;
+  moreLoading?: boolean;
+  /** ヒートマップで選んだ日（UTC、YYYY-MM-DD）。無ければ全期間 */
+  day?: string;
+  /** 選んだ日のコミット。読み込み中は undefined、取れなかったら null */
+  dayCommits?: TimelineCommit[] | null;
+  /** 展開したコミットの変更ファイル（展開するまで取らない） */
+  files?: Record<string, CommitFiles>;
   /** 過去1年の週ごとの数。GitHub が集計中なら "pending"、取れなかったら null */
   activity?: ActivityWeek[] | "pending" | null;
   /** フォルダごとのノートの量の移り変わり。取れなかったら null */
@@ -131,6 +105,16 @@ function setHomeState(patch: Partial<HomeState>) {
 export function notifyIndexReady() {
   setHomeState({ version: homeState.version + 1 });
 }
+
+export type CommitFile = {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  previous_filename?: string;
+};
+/** 読み込み中は "loading"、取れなかったら "error" */
+export type CommitFiles = CommitFile[] | "loading" | "error";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -211,7 +195,7 @@ async function runRefresh(ctx: Context) {
     reportException(e);
     // 前回の結果が無いときだけ、取れなかったと出す
     const failed: HomeUpdate = {};
-    if (homeState.commits === undefined) failed.commits = null;
+    if (homeState.timeline === undefined) failed.timeline = null;
     if (homeState.activity === undefined) failed.activity = null;
     if (homeState.growth === undefined) failed.growth = null;
     setHomeState(failed);
@@ -248,7 +232,7 @@ export function registerVaultWebHome(apiBase: string, repo: Repo & { disconnecte
   (globalThis as any).vaultWebHome = async (): Promise<string> => {
     // まだ GitHub に繋いでいなければ、繋ぎ方を案内する（ノートは無い）
     if (repo.disconnected) {
-      setHomeState({ commits: [], activity: [], growth: null });
+      setHomeState({ timeline: [], activity: [], growth: null });
       return `## ${t("GitHubに接続", "Connect to GitHub")}
 
 ${t(
@@ -263,7 +247,7 @@ ${t(
       snapshot = readSnapshot(localStorageOrUndefined(), repo);
       if (snapshot) {
         setHomeState({
-          commits: snapshot.commits,
+          timeline: snapshot.timeline,
           activity: snapshot.activity ?? undefined,
           growth: snapshot.growth ?? undefined,
         });
@@ -271,7 +255,100 @@ ${t(
     }
     scheduleRefresh(false);
     // 前回の結果が無いうちは、読み込み中と出す（本文は画面では隠れていて、画面は homeState から描く）
-    return homeState.commits ? renderHome(homeState.commits) : "## " + t("最近の更新", "Recent updates") + "\n\n" + t("読み込み中…", "Loading…");
+    return homeState.timeline ? renderHome(homeState.timeline) : "## " + t("最近の更新", "Recent updates") + "\n\n" + t("読み込み中…", "Loading…");
   };
 }
 
+
+// --- ヒートマップの日・さらに表示・展開（どれも、操作したときだけ通信する） ---
+
+/** 日付で絞るとき、1 日分を取るページ数の上限（100 件ずつ） */
+const DAY_PAGES = 5;
+
+export function getRepo(): Repo | undefined {
+  return context?.repo;
+}
+
+const commitsPath = (ctx: Context, query: string) =>
+  ctx.base + "/commits?sha=" + encodeURIComponent(ctx.repo.branch) + "&per_page=100" + query;
+
+async function fetchCommits(ctx: Context, query: string): Promise<TimelineCommit[]> {
+  const res = await githubApiFetch(ctx.apiBase, commitsPath(ctx, query));
+  if (!res.ok) throw new Error("commits: " + res.status);
+  return ((await res.json()) as RawCommit[]).map(toTimelineCommit);
+}
+
+/** ヒートマップの日を選ぶ（UTC の YYYY-MM-DD）。同じ日をもう一度選ぶか undefined で全期間に戻す */
+export async function selectDay(day: string | undefined): Promise<void> {
+  if (!day || day === homeState.day || !dayRange(day)) {
+    setHomeState({ day: undefined, dayCommits: undefined });
+    return;
+  }
+  const ctx = context;
+  if (!ctx) {
+    setHomeState({ day, dayCommits: null });
+    return;
+  }
+  setHomeState({ day, dayCommits: undefined });
+  const range = dayRange(day)!;
+  try {
+    const all: TimelineCommit[] = [];
+    for (let page = 1; page <= DAY_PAGES; page++) {
+      const list = await fetchCommits(ctx, `&since=${range.since}&until=${range.until}&page=${page}`);
+      all.push(...list);
+      if (list.length < 100) break;
+    }
+    if (homeState.day === day) setHomeState({ dayCommits: all });
+  } catch (e) {
+    console.error("[vault-web] home day", e);
+    reportException(e);
+    if (homeState.day === day) setHomeState({ dayCommits: null });
+  }
+}
+
+/** 「さらに表示」。いま出している中でいちばん古いコミットの日時より前を 100 件取る */
+export async function loadMore(): Promise<void> {
+  const ctx = context;
+  const shown = mergeTimeline(homeState.timeline ?? [], homeState.extra ?? [], Infinity);
+  const oldest = shown[shown.length - 1];
+  if (!ctx || !oldest || homeState.moreLoading || homeState.moreDone) return;
+  setHomeState({ moreLoading: true });
+  try {
+    const list = await fetchCommits(ctx, "&until=" + encodeURIComponent(oldest.committed ?? oldest.date));
+    const extra = mergeTimeline(homeState.extra ?? [], list, Infinity);
+    const grew = mergeTimeline(homeState.timeline ?? [], extra, Infinity).length > shown.length;
+    setHomeState({ extra, moreLoading: false, moreDone: list.length < 100 || !grew });
+  } catch (e) {
+    console.error("[vault-web] home more", e);
+    reportException(e);
+    setHomeState({ moreLoading: false });
+  }
+}
+
+/** コミットを展開したとき、変更したファイルと行数を 1 回だけ取る（応答に patch の本文も入るが、表示には使わず捨てる）。閉じている間は呼ばない */
+export async function loadCommitFiles(sha: string): Promise<void> {
+  const ctx = context;
+  if (!ctx || !/^[0-9a-f]{40}$/.test(sha)) return;
+  const have = homeState.files?.[sha];
+  if (have === "loading" || Array.isArray(have)) return;
+  const set = (value: CommitFiles) => setHomeState({ files: { ...homeState.files, [sha]: value } });
+  set("loading");
+  try {
+    const res = await githubApiFetch(ctx.apiBase, ctx.base + "/commits/" + sha + "?per_page=100", { cache: "default" });
+    if (!res.ok) throw new Error("commit: " + res.status);
+    const body = (await res.json()) as { files?: Partial<CommitFile>[] };
+    set(
+      (body.files ?? []).map((f) => ({
+        filename: String(f.filename ?? ""),
+        status: String(f.status ?? ""),
+        additions: Number(f.additions ?? 0),
+        deletions: Number(f.deletions ?? 0),
+        ...(f.previous_filename ? { previous_filename: f.previous_filename } : {}),
+      })),
+    );
+  } catch (e) {
+    console.error("[vault-web] home commit", e);
+    reportException(e);
+    set("error");
+  }
+}

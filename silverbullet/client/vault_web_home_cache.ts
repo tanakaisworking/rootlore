@@ -17,20 +17,12 @@ import {
   type Snapshot,
   type TreeEntry,
 } from "./vault_web_growth.ts";
-
-export type CommitSummary = {
-  sha: string;
-  commit: { message: string; author: { name: string; date: string } | null };
-};
-
-export type CommitDetail = CommitSummary & {
-  files?: { filename: string; status: string; previous_filename?: string }[];
-};
+import { mergeTimeline, type RawCommit, type TimelineCommit, toTimelineCommit } from "./vault_web_timeline.ts";
 
 export type HomeRepo = { owner: string; repo: string; branch: string };
 
-export const COMMITS = 5;
-export const FILES_PER_COMMIT = 12;
+/** ホームの「最近の更新」に保存する件数（コミットの一覧 1 ページ分。続きは「さらに表示」で取る） */
+export const TIMELINE_LIMIT = 100;
 /** コミットの一覧を読む上限（100件ずつ）。これより古いコミットは「成長の記録」に入れない */
 const GROWTH_COMMIT_PAGES = 10;
 /** 「成長の記録」の時点の数の上限（ファイルの一覧を読む回数） */
@@ -45,11 +37,12 @@ export type DayRef = CommitRef & { sha: string };
 type StoredSizes = Record<string, [string, number, number][]>;
 
 export type HomeSnapshot = {
-  v: 1;
+  v: 2;
   /** 計算したときのブランチの先頭コミット。すべて取れたときだけ入れる（空なら次に計算し直す） */
   head: string;
   savedAt: number;
-  commits: CommitDetail[];
+  /** 新しい順。軽いメタデータだけ（ファイルの差分は展開したときに取る） */
+  timeline: TimelineCommit[];
   activity: ActivityWeek[] | null;
   growth: Growth | null;
   days: DayRef[];
@@ -57,7 +50,7 @@ export type HomeSnapshot = {
 };
 
 export type HomeUpdate = {
-  commits?: CommitDetail[] | null;
+  timeline?: TimelineCommit[] | null;
   activity?: ActivityWeek[] | "pending" | null;
   growth?: Growth | null;
 };
@@ -82,14 +75,49 @@ export function snapshotKey(repo: HomeRepo): string {
   return "silverbullet.vw-home:" + repo.owner + "/" + repo.repo + "/" + repo.branch;
 }
 
+/** 保存する paths の上限。大量取り込みで localStorage（約 5MB）を超えて、保存が黙って失敗しないように */
+export const SNAPSHOT_MAX_PATHS = 3000;
+export const SNAPSHOT_MAX_PATH_CHARS = 150_000;
+
+/** 保存用に、タイムライン内の paths を件数・合計文字数の上限まで間引く（新しいコミットから残す。切ったコミットは paths 無し = 開くまで分からない） */
+export function trimSnapshot(snapshot: HomeSnapshot): HomeSnapshot {
+  let count = 0;
+  let chars = 0;
+  const timeline = snapshot.timeline.map((c) => {
+    if (!c.paths) return c;
+    const size = c.paths.reduce((n, p) => n + p.length, 0);
+    if (count + c.paths.length > SNAPSHOT_MAX_PATHS || chars + size > SNAPSHOT_MAX_PATH_CHARS) {
+      const { paths: _drop, ...rest } = c;
+      return rest;
+    }
+    count += c.paths.length;
+    chars += size;
+    return c;
+  });
+  return { ...snapshot, timeline };
+}
+
+function validCommit(c: unknown): boolean {
+  const x = c as TimelineCommit | null;
+  return (
+    !!x &&
+    typeof x.sha === "string" &&
+    typeof x.title === "string" &&
+    typeof x.date === "string" &&
+    typeof x.author === "string" &&
+    (x.paths === undefined || (Array.isArray(x.paths) && x.paths.every((p) => typeof p === "string")))
+  );
+}
+
 function validSnapshot(value: unknown): value is HomeSnapshot {
   const s = value as HomeSnapshot | null;
   const growth = s?.growth;
   return (
     !!s &&
-    s.v === 1 &&
+    s.v === 2 &&
     typeof s.head === "string" &&
-    Array.isArray(s.commits) &&
+    Array.isArray(s.timeline) &&
+    s.timeline.every(validCommit) &&
     (s.activity === null || Array.isArray(s.activity)) &&
     (growth === null || (Array.isArray(growth?.times) && Array.isArray(growth?.series))) &&
     Array.isArray(s.days) &&
@@ -119,7 +147,7 @@ export function writeSnapshot(
   snapshot: HomeSnapshot,
 ): void {
   try {
-    storage?.setItem(snapshotKey(repo), JSON.stringify(snapshot));
+    storage?.setItem(snapshotKey(repo), JSON.stringify(trimSnapshot(snapshot)));
   } catch {
     // 容量いっぱいなど。保存できなくても、開いている間は画面に出ている
   }
@@ -147,29 +175,43 @@ async function loadActivity(deps: RefreshDeps): Promise<ActivityWeek[] | "pendin
   }
 }
 
-type CommitPageItem = {
-  sha: string;
-  commit: { committer: { date: string } | null; tree: { sha: string } };
-};
+type CommitPageItem = RawCommit & { commit: { committer: { date: string } | null; tree: { sha: string } } };
 
-/** 前回の先頭に着くまで、新しい順にコミットを読む（初めてなら上限まで） */
-async function newCommitRefs(deps: RefreshDeps, stopAt: string): Promise<DayRef[]> {
+/**
+ * 前回の先頭に着くまで、新しい順にコミットを読む（初めてなら上限まで）。
+ * 1 回の取得で、成長の記録の元（日ごとの最後のコミット）と、タイムラインの元（メッセージ・作者）の両方を作る。
+ * 1 ページ目が読めたら onFirstPage で渡す（画面を先に出す）
+ */
+async function newCommits(
+  deps: RefreshDeps,
+  stopAt: string,
+  onFirstPage: (fresh: TimelineCommit[], reached: boolean) => void,
+): Promise<{ refs: DayRef[]; fresh: TimelineCommit[]; reached: boolean; pages: number }> {
   const refs: DayRef[] = [];
-  for (let page = 1; page <= GROWTH_COMMIT_PAGES; page++) {
+  const fresh: TimelineCommit[] = [];
+  let reached = false;
+  let pages = 0;
+  for (let page = 1; page <= GROWTH_COMMIT_PAGES && !reached; page++) {
     const res = await deps.api(
       deps.base + "/commits?sha=" + encodeURIComponent(deps.branch) + "&per_page=100&page=" + page,
     );
     if (!res.ok) throw new Error("commits: " + res.status);
     const list = (await res.json()) as CommitPageItem[];
     for (const c of list) {
-      if (stopAt && c.sha === stopAt) return refs;
+      if (stopAt && c.sha === stopAt) {
+        reached = true;
+        break;
+      }
+      fresh.push(toTimelineCommit(c));
       if (c.commit.committer) {
         refs.push({ sha: c.sha, date: c.commit.committer.date, tree: c.commit.tree.sha });
       }
     }
+    pages = page;
+    if (page === 1) onFirstPage(fresh.slice(), reached);
     if (list.length < 100) break;
   }
-  return refs;
+  return { refs, fresh, reached, pages };
 }
 
 const toStored = (folders: Map<string, FolderSize>): [string, number, number][] =>
@@ -182,9 +224,8 @@ const fromStored = (rows: [string, number, number][]): Map<string, FolderSize> =
 async function loadGrowth(
   deps: RefreshDeps,
   prev: HomeSnapshot | undefined,
+  fresh: DayRef[],
 ): Promise<{ growth: Growth; days: DayRef[]; sizes: StoredSizes }> {
-  // 前回の続きから読む。head は取り切れなかったとき空になるので、保存した日付の最新のコミットを目印にする
-  const fresh = await newCommitRefs(deps, prev?.days[prev.days.length - 1]?.sha ?? "");
   const days = lastCommitOfEachDay([...(prev?.days ?? []), ...fresh]).slice(-DAYS_KEPT);
   const picked = pickSnapshots(days, GROWTH_POINTS);
   const sizes: StoredSizes = {};
@@ -218,36 +259,32 @@ async function loadGrowth(
 }
 
 /**
- * 前回の結果から、いまのブランチの先頭が変わっていなければ前回のもの（同じ object）をそのまま返す。
- * 変わっていれば、最近の更新・更新の記録・成長の記録を作り直す（成長は増えた分だけ）。
- * 取れた順に publish で画面へ渡す。
+ * 前回の結果から、いまのブランチの先頭が変わっていなければ前回のもの（同じ object）をそのまま返す（確かめるのは先頭 1 件だけ）。
+ * 変わっていれば、前回の先頭に着くまでのコミットを 1 回の取得で読み、最近の更新（タイムライン）・更新の記録・成長の記録を作り直す
+ * （成長は増えた分だけ）。取れた順に publish で画面へ渡す。
  */
 export async function refreshHome(
   deps: RefreshDeps,
   prev: HomeSnapshot | undefined,
 ): Promise<HomeSnapshot> {
-  const res = await deps.api(
-    deps.base + "/commits?sha=" + encodeURIComponent(deps.branch) + "&per_page=" + COMMITS,
-  );
-  if (!res.ok) throw new Error("commits: " + res.status);
-  const list = (await res.json()) as CommitSummary[];
-  const head = list[0]?.sha ?? "";
-  if (prev && head && prev.head === head) return prev;
+  let head = "";
+  if (prev) {
+    const res = await deps.api(deps.base + "/commits?sha=" + encodeURIComponent(deps.branch) + "&per_page=1");
+    if (!res.ok) throw new Error("commits: " + res.status);
+    head = ((await res.json()) as { sha: string }[])[0]?.sha ?? "";
+    if (head && prev.head === head) return prev;
+  }
 
-  // 1件ずつの詳細は SHA で決まる。前回読んだものは読まない
-  const known = new Map((prev?.commits ?? []).map((c) => [c.sha, c]));
-  const commits = await Promise.all(
-    list.map(async (c): Promise<CommitDetail> => {
-      const have = known.get(c.sha);
-      if (have) return have;
-      const r = await deps.api(
-        deps.base + "/commits/" + c.sha + "?per_page=" + (FILES_PER_COMMIT + 1),
-        { cache: "default" },
-      );
-      return r.ok ? ((await r.json()) as CommitDetail) : c;
-    }),
+  // 前回の続きから読む。head は取り切れなかったとき空になるので、保存した日付の最新のコミットを目印にする
+  const merge = (fresh: TimelineCommit[], reached: boolean) =>
+    reached || !prev ? mergeTimeline(fresh, prev?.timeline ?? [], TIMELINE_LIMIT) : fresh.slice(0, TIMELINE_LIMIT);
+  const loaded = await newCommits(deps, prev?.days[prev.days.length - 1]?.sha ?? "", (fresh, reached) =>
+    deps.publish({ timeline: merge(fresh, reached) }),
   );
-  deps.publish({ commits });
+  const timeline = merge(loaded.fresh, loaded.reached);
+  head = timeline[0]?.sha ?? head;
+  // 1 ページで済んだなら、1 ページ目で出したものと同じ
+  if (loaded.pages > 1) deps.publish({ timeline });
 
   let complete = true;
   const activity = await loadActivity(deps);
@@ -259,7 +296,7 @@ export async function refreshHome(
   let days = prev?.days ?? [];
   let sizes = prev?.sizes ?? {};
   try {
-    const built = await loadGrowth(deps, prev);
+    const built = await loadGrowth(deps, prev, loaded.refs);
     growth = built.growth;
     days = built.days;
     sizes = built.sizes;
@@ -273,10 +310,10 @@ export async function refreshHome(
   }
 
   return {
-    v: 1,
+    v: 2,
     head: complete ? head : "",
     savedAt: Date.now(),
-    commits,
+    timeline,
     activity: Array.isArray(activity) ? activity : (prev?.activity ?? null),
     growth,
     days,

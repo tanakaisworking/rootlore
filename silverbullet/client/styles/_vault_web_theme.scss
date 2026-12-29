@@ -895,6 +895,166 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   font-size: 12px;
 }
 
+.vw-timeline-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 8px;
+}
+
+.vw-timeline-filter {
+  display: inline-flex;
+  gap: 4px;
+
+  button[aria-pressed="true"] {
+    border-color: var(--ui-accent-color);
+    background: var(--ui-surface-hover-background-color);
+    font-weight: 600;
+  }
+}
+
+.vw-timeline-settings {
+  font-size: 12px;
+  color: var(--subtle-color);
+
+  summary {
+    cursor: pointer;
+  }
+
+  > * {
+    margin-top: 8px;
+  }
+}
+
+.vw-timeline-check,
+.vw-timeline-folders {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vw-timeline-check {
+  flex-direction: row;
+  align-items: center;
+}
+
+.vw-timeline-folders textarea {
+  width: min(100%, 320px);
+  border: 1px solid var(--ui-surface-border-color);
+  border-radius: var(--vw-button-small-radius);
+  background: transparent;
+  color: var(--root-color);
+  font: inherit;
+  font-size: 13px;
+}
+
+.vw-timeline-day {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.vw-timeline-group[data-folded="true"] .vw-home-commit-title {
+  color: var(--subtle-color);
+}
+
+.vw-timeline-toggle {
+  flex: none;
+  margin-left: auto;
+}
+
+.vw-timeline-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin-top: 2px;
+  color: var(--subtle-color);
+  font-size: 12px;
+}
+
+.vw-timeline-badge {
+  padding: 0 6px;
+  border: 1px solid var(--ui-surface-border-color);
+  border-radius: 999px;
+  color: var(--subtle-color);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+
+  &[data-kind="ai"] {
+    border-style: dashed;
+  }
+}
+
+.vw-timeline-commits,
+.vw-timeline-files {
+  margin: 6px 0 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--ui-surface-border-color);
+  list-style: none;
+}
+
+.vw-timeline-commit {
+  padding: 4px 0;
+}
+
+.vw-timeline-files li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.vw-timeline-stat {
+  color: var(--subtle-color);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vw-timeline-add {
+  color: var(--root-color);
+}
+
+.vw-timeline-del {
+  color: var(--subtle-color);
+}
+
+.vw-timeline-more {
+  margin-top: 10px;
+}
+
+.vw-contrib-day {
+  cursor: pointer;
+  outline: none;
+
+  &:hover .vw-contrib-cell {
+    stroke: var(--subtle-color);
+    stroke-width: 1;
+  }
+
+  &:focus-visible .vw-contrib-cell {
+    stroke: var(--root-color);
+    stroke-width: 2;
+  }
+
+  &[aria-pressed="true"] .vw-contrib-cell {
+    stroke: var(--root-color);
+    stroke-width: 1.5;
+  }
+}
+
+.vw-home-link-button[aria-pressed="true"] {
+  border-color: var(--ui-accent-color);
+}
+
 .vw-home-graph-scroll {
   overflow-x: auto;
 }
