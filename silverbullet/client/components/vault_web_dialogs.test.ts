@@ -132,10 +132,11 @@ test("要望アイコンはページとして開き、GitHub を直接開かな�
   const html = render(h(SidebarFooterButtons, { client: { ui: { viewState: {} } } as Client }));
   expect(html).not.toContain("github.com");
   expect(html).not.toContain('target="_blank"');
-  // 設定・スキル・アカウント・紹介・要望の順に、すべてボタン
-  expect(html.match(/<button/g)).toHaveLength(5);
-  expect(html).toContain('aria-label="要望"');
-  expect(html.lastIndexOf("<button")).toBeGreaterThan(html.indexOf('aria-label="紹介"'));
+  // 設定・紹介の2つだけ。スキル・アカウント・要望は設定の中から開く
+  expect(html.match(/<button/g)).toHaveLength(2);
+  expect(html).toContain('aria-label="設定"');
+  expect(html).toContain('aria-label="紹介"');
+  for (const label of ["スキル", "アカウント", "要望"]) expect(html).not.toContain(`aria-label="${label}"`);
 });
 
 test("要望のページは、フォームと GitHub の Issue の2つを並べる", () => {

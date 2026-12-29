@@ -662,7 +662,7 @@ html[data-theme="dark"] {
   }
 }
 
-// 左のサイドバーと細い帯の下: 設定とアカウントのボタン（components/vault_web_dialogs.tsx）
+// 左のサイドバーと細い帯の下: 設定と紹介のボタン（components/vault_web_dialogs.tsx）
 #sb-main .vw-sidebar-footer {
   display: flex;
   gap: 2px;
@@ -1856,6 +1856,12 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
     gap: 8px;
     margin-bottom: 12px;
   }
+}
+
+.vw-settings-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .vw-settings-icon {
