@@ -56,6 +56,8 @@ class FakeGitHub {
   /** ノートを読んだ直後（返事を返す前）に、1回だけ呼ぶ。読んでいるあいだに保存が入る場合を作る */
   afterRead?: () => Promise<void>;
   commits: { path: string; text: string }[] = [];
+  /** 届いた GraphQL の query（公開の処理が、履歴・来歴を読まないことの確認に使う） */
+  queries: string[] = [];
   private counter = 100;
 
   setNote(path: string, text: string) {
@@ -92,6 +94,7 @@ class FakeGitHub {
 
   private async graphql(body: { query: string; variables: Record<string, any> }): Promise<Response> {
     const v = body.variables;
+    this.queries.push(body.query);
     if (body.query.includes("object(expression")) {
       if (this.failLookups) return new Response("down", { status: 502 });
       const repository: Record<string, unknown> = {};
@@ -295,6 +298,27 @@ test("オン → ログインなしで読める → 編集 → オフ → 読め
   expect(idOf(again)).not.toBe(id);
   expect((await call("/s/" + id)).status).toBe(404);
   expect((await call("/s/" + idOf(again))).status).toBe(200);
+});
+
+test("来歴（Rootlore-Via・Actor・Model）つきのコミットで保存しても、公開ページにも公開の写しにも出ない。公開の処理は履歴を読まない", async () => {
+  const entry = await share(await enable("Docs/Plan.md"));
+  const id = idOf(entry);
+  const saved = await call("/v/api/gh/commit", {
+    method: "POST",
+    cookie: await cookie(),
+    body: JSON.stringify({
+      files: [{ path: "Docs/Plan.md", content: b64("# Launch plan v2\n\nChanged text."), baseSha: gh.notes.get("Docs/Plan.md")!.oid }],
+      provenance: { via: "cli", actor: "SecretBot", model: "secret-model-9" },
+    }),
+  });
+  expect(saved.status).toBe(200);
+  await flush();
+  const page = await call("/s/" + id);
+  const html = await page.text();
+  expect(html).toContain("Launch plan v2");
+  const everything = html + bucket.dump();
+  expect(everything).not.toMatch(/Rootlore-(Via|Actor|Model)|SecretBot|secret-model-9/);
+  expect(gh.queries.some((query) => query.includes("history("))).toBe(false);
 });
 
 test("同じノートをもう一度オンにしても、リンクは同じ", async () => {

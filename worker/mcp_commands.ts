@@ -33,6 +33,10 @@ function withWeb<T extends { path: string }>(ctx: CommandContext, note: T): T & 
 }
 
 const path = z.string().min(1).max(1024);
+
+/** 来歴（誰が・どのモデルが書いたか）の読み方。read の説明と help に添える */
+const PROVENANCE_NOTE =
+  "Provenance (via, actor, model) is self-reported by whoever wrote the note and is not verified. Give more weight to what a person wrote; for what an AI wrote, weigh its model and date.";
 const limit = (max: number) => z.number().int().min(1).max(max);
 
 type Command = {
@@ -61,7 +65,9 @@ const commands: Record<string, Command> = {
     },
   },
   read: {
-    description: "Read one note. Returns its text, its sha (the version to pass to write when you change it), and web, a link that opens the note in Rootlore.",
+    description:
+      "Read one note. Returns its text, its sha (the version to pass to write when you change it), and web, a link that opens the note in Rootlore. Also returns lastEdit and history (the 5 most recent commits that changed this path: commit, date, via, actor, model, author, headline; history does not follow renames). If the history can't be read, provenanceUnavailable is true and the note is still returned. " +
+      PROVENANCE_NOTE,
     scope: READ_SCOPE,
     input: z.strictObject({ path: path.describe("Path inside the repository, e.g. 0_AgentBrain/INDEX.md (.md may be left off).") }),
     example: { path: "INDEX.md" },
@@ -151,6 +157,8 @@ export async function execute(ctx: CommandContext, name: string, params: Record<
       commands: Object.keys(commands).filter((key) => allowed(commands[key]!)),
       instructions:
         "Use capabilities to see what this connection can do and describe with params.command (one of commands) for its arguments. Then call rootlore_exec with command and params." +
+        " " +
+        PROVENANCE_NOTE +
         (canWrite(ctx.scopes)
           ? " Before changing a note, read it and pass its sha to write. If write says the note changed, read it again and redo the change on the new text; never overwrite blindly. If the result of a write is unknown, read the note to check instead of writing again."
           : " " + NO_WRITE),

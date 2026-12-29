@@ -11,6 +11,7 @@ import { t } from "../vault_web_i18n.ts";
 import { editNoteCommand, noteHistoryCommand } from "../vault_web_edit.ts";
 import { deleteNoteCommand } from "../vault_web_delete.ts";
 import { shareLinkCommand } from "../vault_web_link_share.ts";
+import { editHistoryCommand } from "../vault_web_provenance.ts";
 
 type SidebarAction = {
   key: string;
@@ -58,6 +59,7 @@ export function sidebarActions(client: Client): SidebarAction[] {
         button.command !== editNoteCommand &&
         button.command !== deleteNoteCommand &&
         button.command !== noteHistoryCommand &&
+        button.command !== editHistoryCommand &&
         button.command !== shareLinkCommand,
     )
     .map((button, index) => {

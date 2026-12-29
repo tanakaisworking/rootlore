@@ -212,6 +212,8 @@ Rootlore-Model: claude-opus-5-6
 
 These values are what the writer reports about itself. They are a hint for judging a note, not proof. Notes and their front matter are never changed, and older commits simply have no trailers. Because they live in the Git history, anyone who can read the repository can see them.
 
+To read them back, open a note and choose **Edit history** in the note's menu (the ⋯ menu on a narrow screen). A side panel lists the last edit and the 10 most recent changes to that path, with the time, route, writer, and model. It loads only when you open it. On the command line, `rootlore read NOTE --history [N]` (default 5, at most 20) prints the history to standard error, and `--json --history` adds `lastEdit` and `history` to the JSON (if GitHub can't be reached, the note is still returned with `provenanceError`). Without `--history`, `read` works offline exactly as before. The remote MCP `read` command returns `lastEdit` and the 5 most recent entries as `history`. The history is for that path only, so edits from before a rename are not included.
+
 ## Data and permissions
 
 - Rootlore does not store note bodies on its servers, with one exception: a note you share with a link (see [Share a note with a link](#share-a-note-with-a-link)). Every other note travels only between GitHub and your browser.

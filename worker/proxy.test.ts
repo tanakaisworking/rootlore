@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { blobsGraphQL, datesGraphQL, MAX_BLOBS, MAX_DATES, proxyGitHub } from "./proxy";
+import { blobsGraphQL, datesGraphQL, historyGraphQL, MAX_BLOBS, MAX_DATES, MAX_HISTORY, proxyGitHub } from "./proxy";
 
 const repo = { owner: "me", repo: "notes" };
 const sha = "0123456789abcdef0123456789abcdef01234567";
@@ -44,6 +44,40 @@ describe("datesGraphQL", () => {
     ["a branch with a space", { paths: ["a.md"], branch: "main x" }],
   ])("rejects %s", (_, body) => {
     expect(datesGraphQL(body, repo)).toBeNull();
+  });
+});
+
+describe("historyGraphQL", () => {
+  test("builds a fixed history query; the path goes in variables, never into the query", () => {
+    const built = historyGraphQL({ path: 'a/"x.md', branch: "main", first: 5, query: "{ viewer { login } }" }, repo)!;
+    expect(built.variables).toEqual({ owner: "me", name: "notes", expr: "main", path: 'a/"x.md', first: 5 });
+    expect(built.query).toContain("history(first: $first, path: $path)");
+    expect(built.query).toContain("oid committedDate message author");
+    expect(built.query).not.toContain("viewer");
+    expect(built.query).not.toContain("x.md");
+  });
+
+  test("accepts the largest count", () => {
+    expect(historyGraphQL({ path: "a.md", branch: "main", first: MAX_HISTORY }, repo)).not.toBeNull();
+  });
+
+  test.each([
+    ["a client query", { query: "{ viewer { login } }" }],
+    ["no path", { branch: "main", first: 5 }],
+    ["an empty path", { path: "", branch: "main", first: 5 }],
+    ["a path that is not text", { path: 1, branch: "main", first: 5 }],
+    ["a path that is too long", { path: "a".repeat(1025), branch: "main", first: 5 }],
+    ["a control character in the path", { path: "a\nb.md", branch: "main", first: 5 }],
+    ["no branch", { path: "a.md", first: 5 }],
+    ["a branch expression that points at another thing", { path: "a.md", branch: "main:secret.md", first: 5 }],
+    ["no count", { path: "a.md", branch: "main" }],
+    ["a count of zero", { path: "a.md", branch: "main", first: 0 }],
+    ["a count above the limit", { path: "a.md", branch: "main", first: MAX_HISTORY + 1 }],
+    ["a fractional count", { path: "a.md", branch: "main", first: 1.5 }],
+    ["a count that is text", { path: "a.md", branch: "main", first: "5" }],
+    ["not an object", "query"],
+  ])("rejects %s", (_, body) => {
+    expect(historyGraphQL(body, repo)).toBeNull();
   });
 });
 
