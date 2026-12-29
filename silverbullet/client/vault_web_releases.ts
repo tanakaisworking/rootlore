@@ -6,6 +6,18 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.27",
+    date: "2026-12-30",
+    ja: [
+      "ホームを開くと、前回の結果がすぐに出るようになりました。新しい変更があるときだけ、裏で計算し直します。",
+      "アカウント・スキル・要望を、別のページではなく設定画面の中の項目として並べました。設定を開いて下にスクロールすると、言語やテーマと同じ画面で使えます。",
+    ],
+    en: [
+      "Home now shows the previous result right away and recalculates in the background only when there are new changes.",
+      "Account, Skills and Feedback are now sections of the Settings screen instead of separate pages. Open Settings and scroll down to use them next to Language and Theme.",
+    ],
+  },
+  {
     version: "0.0.26",
     date: "2026-12-30",
     ja: [
