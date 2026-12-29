@@ -92,7 +92,7 @@ const commands: Record<string, Command> = {
         .describe("The sha from read. Leave out to create a new note."),
       model: z
         .string()
-        .max(64)
+        // 長さと文字は、ここでは確かめない（Worker の cleanModel が確かめ、不正なら Rootlore-Model だけを付けない。保存は止めない）
         .optional()
         .describe(
           "Your own model id, e.g. claude-opus-5-6. Recorded in the commit as Rootlore-Model so people and other AIs can judge how much to trust this note. It is self-reported; leave it out if you don't know it.",

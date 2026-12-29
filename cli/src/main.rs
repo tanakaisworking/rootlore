@@ -718,13 +718,14 @@ fn parse_options(args: &[String]) -> Result<Options> {
             }
             "--by" => {
                 i += 1;
-                let by = args.get(i).and_then(|v| provenance::clean_actor(v));
-                o.by = Some(by.ok_or("--by には書き手の名前を付けてください（制御文字なし、64文字まで。例: --by 秘書）")?);
+                // 次のオプションを値として呑まない（--by --model x が、名前 "--model" になるのを防ぐ）
+                let value = args.get(i).filter(|v| !v.starts_with('-')).ok_or("--by に値がありません（書き手の名前を付けてください。例: --by 秘書。- で始まる名前は使えません）")?;
+                o.by = Some(provenance::clean_actor(value).ok_or("--by の名前が使えません（制御文字・書式文字なし、64文字まで。例: --by 秘書）")?);
             }
             "--model" => {
                 i += 1;
-                let model = args.get(i).and_then(|v| provenance::clean_model(v));
-                o.model = Some(model.ok_or("--model にはモデルの ID を付けてください（英数字と . _ : @ / + ( ) - 空白だけ、64文字まで。例: --model claude-opus-5-6）")?);
+                let value = args.get(i).filter(|v| !v.starts_with('-')).ok_or("--model に値がありません（モデルの ID を付けてください。例: --model claude-opus-5-6。- で始まる ID は使えません）")?;
+                o.model = Some(provenance::clean_model(value).ok_or("--model の ID が使えません（英数字と . _ : @ / + ( ) - 空白だけ、64文字まで。例: --model claude-opus-5-6）")?);
             }
             "--file" => {
                 i += 1;
@@ -2056,9 +2057,16 @@ mod option_tests {
     fn by_and_model_are_checked_and_only_for_writes() {
         let o = parse(&["日記/メモ.md", "--by", " 秘書 ", "--model", "claude-opus-5-6"]).unwrap();
         assert_eq!((o.by.as_deref(), o.model.as_deref()), (Some("秘書"), Some("claude-opus-5-6")));
-        for args in [&["--by", "a\nb"][..], &["--by", ""], &["--by"], &["--model", "モデル"], &["--model", "a;b"]] {
+        for args in [&["--by", "a\nb"][..], &["--by", ""], &["--by"], &["--model", "モデル"], &["--model", "a;b"], &["--by", "\u{202e}x"]] {
             assert!(parse(args).is_err(), "{args:?}");
         }
+        // 次のオプションを値として呑まない
+        for args in [&["--by", "--model", "m"][..], &["--model", "--by", "a"], &["x.md", "--by", "--json"], &["--by", "-x"]] {
+            let e = parse(args).err().unwrap_or_default();
+            assert!(e.contains("に値がありません"), "{args:?} {e}");
+        }
+        // 値が - で始まらない通常の指定は通る
+        assert!(parse(&["--by", "a", "--model", "m-1"]).is_ok());
         assert!(command_options("write", &["x.md".into(), "--by".into(), "秘書".into()]).is_ok());
         assert!(command_options("read", &["x.md".into(), "--model".into(), "m".into()]).is_err());
     }

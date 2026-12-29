@@ -17,14 +17,27 @@ pub struct Provenance {
     model: Option<String>,
 }
 
-fn is_control(c: char) -> bool {
-    c.is_control() || c == '\u{2028}' || c == '\u{2029}'
+/// Unicode の書式文字（Cf）。Rust の標準ライブラリには判定がないので、範囲で持つ（TypeScript 側は \p{Cf}）
+fn is_format(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2 | 0x180E
+        | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB
+        | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
+}
+
+/// 使えない文字。制御文字（Cc）、書式文字（Cf。双方向制御 U+202E、ゼロ幅、BOM U+FEFF など）、行・段落の区切り（U+2028・U+2029）。
+/// 前後の空白を除く前の値で調べる（JavaScript の trim は U+FEFF も除くが Rust は除かないので、除いたあとで調べると 3 実装で結果が割れる）
+fn forbidden(c: char) -> bool {
+    c.is_control() || is_format(c) || c == '\u{2028}' || c == '\u{2029}'
 }
 
 /// 前後の空白を除いた、制御文字のない UTF-8（日本語の名前も通す）で最大 64 文字
 pub fn clean_actor(value: &str) -> Option<String> {
+    if value.chars().any(forbidden) {
+        return None;
+    }
     let text = value.trim();
-    if text.is_empty() || text.chars().any(is_control) || text.chars().count() > MAX_NAME {
+    if text.is_empty() || text.chars().count() > MAX_NAME {
         return None;
     }
     Some(text.to_string())
@@ -32,6 +45,9 @@ pub fn clean_actor(value: &str) -> Option<String> {
 
 /// ASCII の [A-Za-z0-9 ._:@/+()-] だけで最大 64 文字
 pub fn clean_model(value: &str) -> Option<String> {
+    if value.chars().any(forbidden) {
+        return None;
+    }
     let text = value.trim();
     let allowed = |c: char| c.is_ascii_alphanumeric() || " ._:@/+()-".contains(c);
     if text.is_empty() || text.chars().count() > MAX_NAME || !text.chars().all(allowed) {
@@ -90,11 +106,20 @@ mod tests {
                 }
             }
             if c == '\\' {
-                let table = [("\\n", '\n'), ("\\r", '\r'), ("\\t", '\t'), ("\\0", '\0'), ("\\x7f", '\u{7f}'), ("\\x85", '\u{85}'), ("\\u2028", '\u{2028}'), ("\\u2029", '\u{2029}')];
+                let table = [("\\n", '\n'), ("\\r", '\r'), ("\\t", '\t'), ("\\0", '\0')];
                 if let Some((key, ch)) = table.iter().find(|(key, _)| rest.starts_with(key)) {
                     out.push(*ch);
                     rest = &rest[key.len()..];
                     continue;
+                }
+                // \xHH（2桁）と \uHHHH（4桁）。16進
+                let digits = if rest.starts_with("\\x") { 2 } else if rest.starts_with("\\u") { 4 } else { 0 };
+                if digits > 0 {
+                    if let Some(ch) = rest.get(2..2 + digits).and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32) {
+                        out.push(ch);
+                        rest = &rest[2 + digits..];
+                        continue;
+                    }
                 }
             }
             out.push(c);

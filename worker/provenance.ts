@@ -18,22 +18,24 @@ const VIAS: readonly Via[] = ["web", "app", "cli", "mcp", "obsidian-sync"];
 /** 画面・アプリ・同期が付ける経路。書き手は人と決まっているので、actor は常に human にする */
 const HUMAN_VIAS: readonly Via[] = ["web", "app", "obsidian-sync"];
 const MODEL = /^[A-Za-z0-9 ._:@/+()-]+$/;
-// 制御文字（C0・DEL・C1）と、行を分ける U+2028・U+2029
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+// 使えない文字。制御文字（Cc）、書式文字（Cf。双方向制御 U+202E、ゼロ幅 U+200B–200F、BOM U+FEFF など）、
+// 行・段落の区切り（Zl・Zp）、対にならないサロゲート（Cs）。前後の空白を除く前の値で調べる
+// （JavaScript の trim は U+FEFF も除くが Rust は除かないので、除いたあとで調べると 3 実装で結果が割れる）
+const FORBIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u;
 
 export const isVia = (value: unknown): value is Via => typeof value === "string" && (VIAS as readonly string[]).includes(value);
 
-/** actor。前後の空白を除いた、制御文字のない UTF-8（日本語の名前も通す）。不正なら undefined */
+/** actor。前後の空白を除いた、使えない文字（FORBIDDEN）のない UTF-8（日本語の名前も通す）。不正なら undefined */
 export function cleanActor(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
+  if (typeof value !== "string" || FORBIDDEN.test(value)) return undefined;
   const text = value.trim();
-  if (text.length === 0 || CONTROL.test(text) || Array.from(text).length > MAX_NAME) return undefined;
+  if (text.length === 0 || Array.from(text).length > MAX_NAME) return undefined;
   return text;
 }
 
 /** model。ASCII の [A-Za-z0-9 ._:@/+()-] だけ。不正なら undefined */
 export function cleanModel(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
+  if (typeof value !== "string" || FORBIDDEN.test(value)) return undefined;
   const text = value.trim();
   if (text.length === 0 || text.length > MAX_NAME || !MODEL.test(text)) return undefined;
   return text;
@@ -45,7 +47,7 @@ export function cleanModel(value: unknown): string | undefined {
  */
 export function actorFromClientName(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
-  return cleanActor(Array.from(value.replace(new RegExp(CONTROL.source, "g"), " ").trim()).slice(0, MAX_NAME).join(""));
+  return cleanActor(Array.from(value.replace(new RegExp(FORBIDDEN.source, "gu"), " ").trim()).slice(0, MAX_NAME).join(""));
 }
 
 /**

@@ -667,6 +667,9 @@ test("書き込み: コミットに来歴の trailer（経路・AI アプリの�
   expect(github0.bodies.at(-1)).toBe("A.md\n\nRootlore-Via: mcp\nRootlore-Actor: Test App\nRootlore-Model: claude-opus-5-6");
   expect((await exec(env0, tokens0.access_token, "write", { path: "B", text: "b", model: "x\nRootlore-Via: web" })).isError).toBe(false);
   expect(github0.bodies.at(-1)).toBe("B.md\n\nRootlore-Via: mcp\nRootlore-Actor: Test App");
+  // 長すぎる model でも、ノートの保存は成功する（Rootlore-Model だけが付かない）
+  expect((await exec(env0, tokens0.access_token, "write", { path: "D", text: "d", model: "m".repeat(100) })).isError).toBe(false);
+  expect(github0.bodies.at(-1)).toBe("D.md\n\nRootlore-Via: mcp\nRootlore-Actor: Test App");
   expect((await exec(env0, tokens0.access_token, "write", { path: "C", text: "c" })).isError).toBe(false);
   expect(github0.bodies.at(-1)).toBe("C.md\n\nRootlore-Via: mcp\nRootlore-Actor: Test App");
 });

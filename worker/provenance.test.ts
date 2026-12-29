@@ -15,8 +15,8 @@ import {
 function decode(text: string): string {
   return text
     .replace(/\{(.)\*(\d+)\}/gu, (_, ch: string, n: string) => ch.repeat(Number(n)))
-    .replace(/\\(n|r|t|0|x7f|x85|u2028|u2029)/g, (_, k: string) =>
-      ({ n: "\n", r: "\r", t: "\t", "0": "\0", x7f: "\x7f", x85: "\x85", u2028: "\u2028", u2029: "\u2029" })[k]!,
+    .replace(/\\(?:(n|r|t|0)|x([0-9a-f]{2})|u([0-9a-f]{4}))/g, (_, c: string | undefined, x: string | undefined, u: string | undefined) =>
+      c ? ({ n: "\n", r: "\r", t: "\t", "0": "\0" })[c]! : String.fromCharCode(parseInt((x ?? u)!, 16)),
     );
 }
 
@@ -60,6 +60,13 @@ describe("parseProvenance", () => {
   test("anything else gives no provenance", () => {
     for (const input of [undefined, null, "web", 1, {}, { via: "other" }, { via: 3 }]) expect(parseProvenance(input)).toBeUndefined();
   });
+});
+
+test("lone surrogates are refused (the case table cannot spell them, and Rust strings cannot hold them)", () => {
+  expect(cleanActor("a\ud800b")).toBeUndefined();
+  expect(cleanActor("a\udc00")).toBeUndefined();
+  expect(cleanActor("a😀b")).toBe("a😀b");
+  expect(cleanModel("m\ud800")).toBeUndefined();
 });
 
 test("actorFromClientName cleans a registered app name", () => {
