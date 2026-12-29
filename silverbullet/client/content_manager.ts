@@ -1,7 +1,8 @@
 import { isolateHistory } from "@codemirror/commands";
 import type { ChangeSet, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { isInlineEditing, leaveInlineEdit } from "./vault_web_inline_edit.ts";
+import { confirmLeaveInlineEdit, isInlineEditing, leaveInlineEdit, navigationCancelled, noteChangedElsewhere } from "./vault_web_inline_edit.ts";
+import { startEditingOpenNote } from "./vault_web_edit.ts";
 import { notFoundError } from "@silverbulletmd/silverbullet/constants";
 import { throttle } from "@silverbulletmd/silverbullet/lib/async";
 import {
@@ -119,6 +120,12 @@ export class ContentManager {
   // with unsaved local edits. The base above deliberately stays put while
   // this is set: the buffer still descends from it, not from the withheld
   // revision.
+  /** vault-web: 移動の世代。確認を出している間に別の移動が始まったかを確かめる（leaveCurrentPage） */
+  private loadEpoch = 0;
+  /** vault-web: ページの移動（リンク・戻る・進むなど、navigator を通るもの）が始まった。同じページの読み直しでは呼ばない */
+  markNavigation(): void {
+    this.loadEpoch++;
+  }
   private pendingExternal?: {
     text: string;
     modified: number | undefined;
@@ -524,6 +531,14 @@ export class ContentManager {
    * Returns { previousPath, loadingDifferentPath }.
    */
   private async leaveCurrentPage(newPath: string) {
+    // vault-web: ノートを開けばいつも編集中。未保存の変更があれば「変更が失われます」を出し、「戻る」なら移動をやめる
+    const epoch = this.loadEpoch;
+    const leaving = confirmLeaveInlineEdit(this.client, newPath);
+    if (leaving) {
+      await leaving;
+      // 確認を出している間に、ほかのページ（戻るボタンなど）へ移っていたら、この移動は取りやめる
+      if (this.loadEpoch !== epoch) throw new Error(navigationCancelled);
+    }
     leaveInlineEdit(this.client, newPath);
     const previousPath = this.client.ui.viewState.current?.path;
     const loadingDifferentPath = previousPath ? previousPath !== newPath : true;
@@ -653,7 +668,13 @@ export class ContentManager {
     navigateWithinPage: boolean = true,
   ) {
     const path = locationState.path;
-    if (isInlineEditing(this.client, path)) return;
+    if (isInlineEditing(this.client, path)) {
+      // vault-web: 開いているノートの中の見出しなどへの移動は、編集中のまま位置だけ動かす
+      if (locationState.details) {
+        try { this.navigateWithinPage(locationState); } catch {}
+      }
+      return;
+    }
     if (!isMarkdownPath(path)) throw Error("This is not a markdown path");
     const startedAt = Date.now();
     // vault-web: 「見つかりません」のページから離れる。前のページを離れる処理を待つあいだに同期が終わっても、前のページを開き直さない
@@ -916,6 +937,9 @@ export class ContentManager {
         console.error("Failed to set cursor at cursor marker:", e);
       }
     }
+
+    // vault-web: ノートを開いたら、そのまま打てる状態にする（鉛筆ボタンで切り替えない）
+    if (!movedOn()) void startEditingOpenNote(this.client, path).catch(console.error);
   }
 
   isDocumentEditor(): this is { documentEditor: ActiveDocumentEditor } & this {
@@ -1135,7 +1159,11 @@ export class ContentManager {
 
   async reloadPageContent(source = "external"): Promise<void> {
     const path = this.client.currentPath();
-    if (isInlineEditing(this.client, path)) return;
+    if (isInlineEditing(this.client, path)) {
+      // vault-web: 編集中の本文は上書きしない。手を付けていなければ最新に入れ替え、編集中なら保存のときにまとめる
+      noteChangedElsewhere(this.client, path);
+      return;
+    }
     if (!isMarkdownPath(path)) {
       return this.reloadEditor();
     }
@@ -1167,6 +1195,14 @@ export class ContentManager {
     this.client.eventHook
       .dispatchEvent("editor:pageReloaded", pageName, pageName)
       .catch(console.error);
+  }
+
+  /** vault-web: 編集中のまま保存した直後に、ノートの更新日時などを読み直す */
+  async refreshPageMeta(path: Path): Promise<void> {
+    const pageName = getNameFromPath(path);
+    const doc = await this.client.space.readPage(pageName);
+    if (this.client.currentPath() !== path) return;
+    await this.refreshCurrentPageMeta(pageName, doc.meta);
   }
 
   private async refreshCurrentPageMeta(

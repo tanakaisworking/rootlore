@@ -5,6 +5,8 @@ fn main() {
             "report",
             "mcp_result",
             "set_menu_state",
+            "finish_quit",
+            "quit_ack",
             "set_error_reports",
             "sync_overview",
             "sync_pick_folder",

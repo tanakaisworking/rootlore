@@ -628,12 +628,15 @@ fn main() {
         .manage(PageLinkDialog::default())
         .manage(mcp::McpState::default())
         .manage(menu::MenuState::default())
+        .manage(menu::Unsaved::default())
         .manage(update::Pending::default())
         .manage(obsidian_sync::SyncUi::default())
         .invoke_handler(tauri::generate_handler![
             report,
             mcp::mcp_result,
             menu::set_menu_state,
+            menu::finish_quit,
+            menu::quit_ack,
             error_report::set_error_reports,
             obsidian_sync::sync_overview,
             obsidian_sync::sync_pick_folder,
@@ -755,6 +758,18 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while running Rootlore")
         .run(move |app, event| {
+            // 保存していない変更があるうちは、閉じる・終了をそのまま通さず、画面の確認に回す
+            match &event {
+                tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { api, .. }, .. } if menu::has_unsaved(app) => {
+                    api.prevent_close();
+                    menu::ask_before_quit(app);
+                }
+                tauri::RunEvent::ExitRequested { api, code: None, .. } if menu::has_unsaved(app) => {
+                    api.prevent_exit();
+                    menu::ask_before_quit(app);
+                }
+                _ => {}
+            }
             // 窓ができ、リンクの受け取り口もある。待っていたリンクをここから受け取る
             if let tauri::RunEvent::Ready = event {
                 log(&serde_json::json!({ "stage": "ready", "startup_ms": launched.elapsed().as_millis() as u64 }).to_string());

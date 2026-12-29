@@ -176,6 +176,7 @@ export default function reducer(
         showConfirm: true,
         confirmMessage: action.message,
         confirmDestructive: action.destructive,
+        confirmLabels: action.labels,
         confirmCallback: action.callback,
       };
     case "hide-confirm":
@@ -184,6 +185,7 @@ export default function reducer(
         showConfirm: false,
         confirmMessage: undefined,
         confirmDestructive: undefined,
+        confirmLabels: undefined,
         confirmCallback: undefined,
       };
     case "set-ui-option":

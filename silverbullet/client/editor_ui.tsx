@@ -11,7 +11,7 @@ import { h, render as preactRender } from "preact";
 import { useEffect, useMemo, useReducer, useState } from "preact/hooks";
 import * as featherIcons from "preact-feather";
 import type { Client } from "./client.ts";
-import { canEditNote, editNoteCommand, historyUrlFor, noteHistoryCommand } from "./vault_web_edit.ts";
+import { editNoteCommand, historyUrlFor, noteHistoryCommand } from "./vault_web_edit.ts";
 import { deleteNoteCommand } from "./vault_web_delete.ts";
 import { renameNoteCommand } from "./vault_web_move.ts";
 import { VaultWebNoteEditor } from "./components/vault_web_note_editor.tsx";
@@ -75,6 +75,7 @@ import reducer from "./reducer.ts";
 import {
   type Action,
   type AppViewState,
+  type ConfirmLabels,
   initialViewState,
 } from "./types/ui.ts";
 
@@ -308,13 +309,16 @@ export class MainUI {
 
   confirm(
     message: string,
-    options?: { destructive?: boolean },
+    options?: { destructive?: boolean; confirmLabels?: ConfirmLabels },
   ): Promise<boolean> {
+    // 確認は1つしか出せない。出ているものがあれば「いいえ」で閉じる（待っている処理を止めたままにしない）
+    if (this.viewState.showConfirm) this.viewState.confirmCallback?.(false);
     return new Promise((resolve) => {
       this.viewDispatch({
         type: "show-confirm",
         message,
         destructive: options?.destructive,
+        labels: options?.confirmLabels,
         callback: (value: boolean) => {
           this.viewDispatch({ type: "hide-confirm" });
           this.client.focus();
@@ -551,6 +555,7 @@ export class MainUI {
           <Confirm
             message={viewState.confirmMessage!}
             destructive={viewState.confirmDestructive}
+            labels={viewState.confirmLabels}
             callback={(value) => {
               dispatch({ type: "hide-confirm" });
               viewState.confirmCallback!(value);
@@ -626,16 +631,8 @@ export class MainUI {
                         viewState.current.path,
                         client.currentPageMeta()?.lastModified,
                       )
-                    : button.command === editNoteCommand &&
-                  // 直せないページ（設定、アカウント、作ったホーム、同梱のページ）では出さない。
-                  // GitHub で消されたノートでも、下書きがあれば出す
-                  !!client.bootConfig.githubRepo &&
-                  !!viewState.current &&
-                  canEditNote(
-                    client.bootConfig.githubRepo,
-                    viewState.current.path,
-                    client.currentPageMeta()?.lastModified,
-                  ),
+                    : // 編集の切り替えボタンは出さない。ノートは開けばそのまま打てる（vault_web_edit.ts の startEditingOpenNote）
+                      false,
               )
               // Until the profile request settles we do not know who the
               // visitor is, and offering "Log in" to someone who is signed in

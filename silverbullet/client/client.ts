@@ -1474,6 +1474,7 @@ export class Client {
     this.pageNavigator = new PathPageNavigator(this);
 
     this.pageNavigator.subscribe(async (locationState) => {
+      this.contentManager.markNavigation();
       console.log(`Now navigating to ${encodeRef(locationState)}`);
 
       if (isMarkdownPath(locationState.path)) {
