@@ -79,6 +79,27 @@ export function datesGraphQL(body: unknown, { owner, repo }: Repo): GraphQLBody 
     variables,
   };
 }
+/** 1回の GraphQL で取る履歴の件数の上限 */
+export const MAX_HISTORY = 20;
+
+/**
+ * 1つのノートの履歴（そのパスに触れたコミットの、新しい順の一覧）。パス・ブランチ・件数だけを受け取り、
+ * query はここで組み立てる（パスは変数で渡す）。history(path:) は名前の変更を追わないので、移したノートの履歴は移したあとから。
+ */
+export function historyGraphQL(body: unknown, { owner, repo }: Repo): GraphQLBody | null {
+  if (!body || typeof body !== "object") return null;
+  const { path, branch, first } = body as { path?: unknown; branch?: unknown; first?: unknown };
+  if (typeof path !== "string" || path.length === 0 || path.length > 1024 || /[\u0000-\u001f]/.test(path)) return null;
+  if (typeof branch !== "string" || branch.length > 255 || !/^[^\s:~^?*[\\]+$/.test(branch)) return null;
+  if (typeof first !== "number" || !Number.isInteger(first) || first < 1 || first > MAX_HISTORY) return null;
+  return {
+    query:
+      "query($owner: String!, $name: String!, $expr: String!, $path: String!, $first: Int!) { repository(owner: $owner, name: $name) { object(expression: $expr) { ... on Commit {\n" +
+      "history(first: $first, path: $path) { nodes { oid committedDate message author { name user { login } } } }\n} } } }",
+    variables: { owner, name: repo, expr: branch, path, first },
+  };
+}
+
 const allowedAccept = new Set(["application/vnd.github.raw+json"]);
 const passResponseHeaders = [
   "Content-Type",
@@ -118,7 +139,7 @@ export async function proxyGitHub(
     } catch {
       return new Response("Bad Request", { status: 400 });
     }
-    const graphql = blobsGraphQL(parsed, repo) ?? datesGraphQL(parsed, repo);
+    const graphql = blobsGraphQL(parsed, repo) ?? datesGraphQL(parsed, repo) ?? historyGraphQL(parsed, repo);
     if (!graphql) return new Response("Forbidden", { status: 403 });
     body = JSON.stringify(graphql);
   }

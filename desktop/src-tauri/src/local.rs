@@ -18,6 +18,8 @@ pub const PORT: u16 = 37420;
 const ORIGIN: &str = "http://127.0.0.1:37420";
 /// 1回の GraphQL で取る blob の上限（画面の batchSize と同じ）
 pub const MAX_BLOBS: usize = 250;
+/// 1回の GraphQL で取る履歴の件数の上限（worker/proxy.ts の MAX_HISTORY）
+pub const MAX_HISTORY: u64 = 20;
 
 /// 画面と、中継する口
 pub struct AppState {
@@ -611,11 +613,36 @@ fn send_login(state: &AppState, request: Request) -> Result<(), String> {
 /// トークン直は、GitHub に送る問い合わせをここで組み立てる。GitHub App はうちのサーバーが組み立てるので、
 /// 一覧のまま送る（組み立てたものを送るとサーバーが断り、ノートの中身が取り込めなかった。worker/proxy.ts の blobsGraphQL）
 fn graphql_body(mode: crate::store::Mode, body: &[u8], owner: &str, repo: &str) -> Option<Vec<u8>> {
-    let query = blobs_query(body, owner, repo)?;
+    let query = blobs_query(body, owner, repo).or_else(|| history_query(body, owner, repo))?;
     Some(match mode {
         crate::store::Mode::Token => query.into_bytes(),
         crate::store::Mode::App => body.to_vec(),
     })
+}
+
+/// 画面から届いた「ノートの履歴」の入力（場所・ブランチ・件数）を、GitHub に送れる GraphQL の本文にする（worker/proxy.ts の historyGraphQL と同じ）。
+/// 形の違うものは None。query はここで組み立て、場所は変数で渡す。history(path:) は名前の変更を追わない
+pub fn history_query(body: &[u8], owner: &str, repo: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let path = parsed.get("path")?.as_str()?;
+    let branch = parsed.get("branch")?.as_str()?;
+    let first = parsed.get("first")?.as_u64()?;
+    if path.is_empty() || path.chars().count() > 1024 || path.chars().any(|c| (c as u32) < 0x20) {
+        return None;
+    }
+    // ブランチ名だけ（main:path や ^ ~ など、別のものを指す書き方は通さない）
+    if branch.chars().count() > 255 || branch.is_empty() || branch.chars().any(|c| c.is_whitespace() || ":~^?*[\\".contains(c)) {
+        return None;
+    }
+    if first == 0 || first > MAX_HISTORY {
+        return None;
+    }
+    let query = "query($owner: String!, $name: String!, $expr: String!, $path: String!, $first: Int!) { repository(owner: $owner, name: $name) { object(expression: $expr) { ... on Commit {\nhistory(first: $first, path: $path) { nodes { oid committedDate message author { name user { login } } } }\n} } } }";
+    serde_json::to_string(&serde_json::json!({
+        "query": query,
+        "variables": { "owner": owner, "name": repo, "expr": branch, "path": path, "first": first },
+    }))
+    .ok()
 }
 
 /// 画面から届いた blob の SHA の一覧を、GitHub に送れる GraphQL の本文にする。
@@ -821,6 +848,46 @@ mod blobs_tests {
         assert!(text.contains(&format!(r#"b0: object(oid: "{sha}")"#)));
         // 画面から送られた query は使わない
         assert!(!text.contains("viewer"));
+    }
+
+    #[test]
+    fn history_requests_are_checked_and_built_for_both_modes() {
+        let body = r#"{"path":"日記/メモ.md","branch":"main","first":5}"#;
+        let app = graphql_body(crate::store::Mode::App, body.as_bytes(), "me", "notes").unwrap();
+        assert_eq!(app, body.as_bytes());
+        let token = graphql_body(crate::store::Mode::Token, body.as_bytes(), "me", "notes").unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&token).unwrap();
+        assert_eq!(parsed["variables"], serde_json::json!({ "owner": "me", "name": "notes", "expr": "main", "path": "日記/メモ.md", "first": 5 }));
+        let text = parsed["query"].as_str().unwrap();
+        assert!(text.contains("history(first: $first, path: $path)") && text.contains("oid committedDate message author"));
+        // 場所は変数で渡す（query には入れない）
+        assert!(!text.contains("メモ"));
+        assert!(history_query(br#"{"path":"a.md","branch":"main","first":20}"#, "me", "notes").is_some());
+    }
+
+    #[test]
+    fn refuses_bad_history_requests() {
+        for body in [
+            r#"{"query":"{ viewer { login } }"}"#,
+            r#"{"branch":"main","first":5}"#,
+            r#"{"path":"","branch":"main","first":5}"#,
+            r#"{"path":1,"branch":"main","first":5}"#,
+            r#"{"path":"a
+b.md","branch":"main","first":5}"#,
+            r#"{"path":"a.md","first":5}"#,
+            r#"{"path":"a.md","branch":"main:secret.md","first":5}"#,
+            r#"{"path":"a.md","branch":"main x","first":5}"#,
+            r#"{"path":"a.md","branch":"main"}"#,
+            r#"{"path":"a.md","branch":"main","first":0}"#,
+            r#"{"path":"a.md","branch":"main","first":21}"#,
+            r#"{"path":"a.md","branch":"main","first":1.5}"#,
+            r#"{"path":"a.md","branch":"main","first":"5"}"#,
+        ] {
+            assert!(history_query(body.as_bytes(), "me", "notes").is_none(), "should refuse {body}");
+            assert!(graphql_body(crate::store::Mode::App, body.as_bytes(), "me", "notes").is_none(), "should refuse {body}");
+        }
+        let long = format!(r#"{{"path":"{}","branch":"main","first":5}}"#, "a".repeat(1025));
+        assert!(history_query(long.as_bytes(), "me", "notes").is_none());
     }
 
     #[test]

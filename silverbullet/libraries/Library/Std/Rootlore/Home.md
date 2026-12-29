@@ -1,5 +1,5 @@
 ---
-description: vault-web で足したボタン（編集、履歴、リンクで共有、最新の状態に更新）
+description: vault-web で足したボタン（編集、履歴、編集履歴、リンクで共有、最新の状態に更新）
 tags: meta
 ---
 vault-web で足したもの。開いているノートをこの画面で直して GitHub に保存するボタン（`client/vault_web_edit.ts`、`client/components/vault_web_note_editor.tsx`）と、GitHub の最新を取りに行く更新ボタン。編集ボタンと履歴のボタン（GitHub でノートの変更の履歴を開く）は上部のバーの右端（`client/editor_ui.tsx`）、ほかのボタンは左のサイドバーと細い帯に「ホーム、更新、検索」の順に並ぶ（`client/components/vault_web_sidebar_actions.tsx`。並びは priority の大きい順）。サイドバーを開くボタンは、細い帯とスマートフォンの「☰」にある。
@@ -21,6 +21,13 @@ table.insert(config.get("actionButtons", {}), {
   description = "履歴",
   command = "Vault: Note history",
   priority = 4.4,
+  dropdown = false,
+})
+table.insert(config.get("actionButtons", {}), {
+  icon = "git-commit",
+  description = "編集履歴",
+  command = "Vault: Edit history",
+  priority = 4.41,
   dropdown = false,
 })
 table.insert(config.get("actionButtons", {}), {

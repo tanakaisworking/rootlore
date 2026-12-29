@@ -39,3 +39,10 @@ describe("公開ページのフッター", () => {
   });
 });
 
+
+describe("来歴は公開ページに出ない", () => {
+  it("ページ・「見られません」の画面のどちらにも、trailer の名前は無い", () => {
+    const html = sharePage(input) + sharePage({ ...input, lang: "ja" }) + shareGonePage("en") + shareGonePage("ja");
+    expect(html).not.toMatch(/Rootlore-(Via|Actor|Model)/);
+  });
+});
