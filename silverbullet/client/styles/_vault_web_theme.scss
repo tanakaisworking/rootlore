@@ -212,6 +212,11 @@ html[data-theme="dark"] {
   }
 }
 
+// 左のサイドバーの上の行（ホーム・検索など）と「ファイル一覧」の間には線を引かない
+#sb-main .sb-nav-root-lhs .sb-nav-header {
+  border-bottom: 0;
+}
+
 // サイドバー（ノートの一覧）: 小さめの文字と低めの行、角の丸いハイライト
 #sb-main .sb-nav-root-lhs,
 #sb-main .sb-nav-root-rhs {
