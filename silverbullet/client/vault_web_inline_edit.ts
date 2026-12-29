@@ -67,6 +67,7 @@ export class InlineNoteEditor {
   private opening = 0;
   private pending = false;
   private settling?: Promise<boolean>;
+  private wantFocus = false;
   private inflight?: Promise<void>;
 
   constructor(private client: Client) {}
@@ -109,6 +110,8 @@ export class InlineNoteEditor {
   /** auto: ノートを開いたときに自動で始める（入力欄に移らず、読み込み中の判定も画面側に任せる。失敗したときは理由を知らせる） */
   async begin(path: string, { auto = false }: { auto?: boolean } = {}): Promise<boolean> {
     const repo = this.client.bootConfig.githubRepo;
+    // 自動で始めている最中に、人が頼んだ（新規作成の直後など）ときは、始まりしだい入力欄に移す
+    if (this.pending && !auto && this.client.currentPath() === path) this.wantFocus = true;
     if (!repo || this.pending || (!auto && this.client.ui.viewState?.isLoading) || !path.endsWith(".md") || path.startsWith("Library/Std/")) return false;
     if (this.state) { if (!auto) this.client.focus(); return this.state.path === path; }
     const opening = ++this.opening;
@@ -134,7 +137,8 @@ export class InlineNoteEditor {
       this.reconfigure();
       if (this.client.undoHistoryCompartment) this.client.editorView.dispatch({ effects: this.client.undoHistoryCompartment.reconfigure(history()) });
       this.emit();
-      if (!auto) this.client.focus();
+      if (!auto || this.wantFocus) this.client.focus();
+      this.wantFocus = false;
       if (draft) this.client.ui.flashNotification(t("下書きから編集を再開しました。", "Resumed your draft."));
       return true;
     } catch (e) {

@@ -41,7 +41,8 @@ export function installVaultShortcuts(client: Client): () => void {
       noEditorHistory = true;
     }
     const field = target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
-    const nativeEditing = !noEditorHistory && !!field && !(field.matches(".cm-content") && (client.editorView?.state.readOnly ?? client.isReadOnlyMode()));
+    // 取り消しの履歴が無いノート本文では、取り消しを「ファイル移動」へ回す。検索欄など、ほかの入力欄には回さない
+    const nativeEditing = !(noEditorHistory && field?.matches(".cm-content")) && !!field && !(field.matches(".cm-content") && (client.editorView?.state.readOnly ?? client.isReadOnlyMode()));
     const command = vaultShortcutCommand(event, isMacLike, nativeEditing);
     if (!command || !client.ui.viewState.commands.has(command)) return;
     event.preventDefault();

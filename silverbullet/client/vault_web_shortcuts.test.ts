@@ -99,3 +99,18 @@ test("in an editable note, undo goes to the editor while it has history, and to 
   const withoutHistory = make(clean);
   expect(withoutHistory.run).toHaveBeenCalledExactlyOnceWith("Vault: Undo move");
 });
+
+test("a search box keeps its own undo even when the note has no undo history", async () => {
+  const { inlineEditor } = await import("./vault_web_inline_edit.ts");
+  const { EditorState } = await import("@codemirror/state");
+  const { history } = await import("@codemirror/commands");
+  const add = vi.fn(); vi.stubGlobal("addEventListener", add); vi.stubGlobal("removeEventListener", vi.fn());
+  const run = vi.fn(async () => {});
+  const c = { bootConfig: { githubRepo: {} }, isReadOnlyMode: () => true, editorView: { state: EditorState.create({ doc: "a", extensions: [history()] }) },
+    ui: { viewState: { commands: new Map(vaultShortcuts.map((x) => [x.command, {}])) } }, runCommandByName: run, reportError: vi.fn() } as unknown as Client;
+  inlineEditor(c).state = { path: "a.md", base: { text: "a", sha: null }, text: "a", draftId: "d", saving: false, conflict: false, stale: false };
+  installVaultShortcuts(c);
+  const e = { ...keyEvent("z"), defaultPrevented: false, repeat: false, target: { closest: (q: string) => q.includes(".vw-note-editor") ? null : { matches: () => false } }, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+  add.mock.calls[0][1](e);
+  expect(run).not.toHaveBeenCalled(); expect(e.preventDefault).not.toHaveBeenCalled();
+});

@@ -278,3 +278,21 @@ test("two leave questions at once share one confirmation", async () => {
   expect(second).toBe(first); expect(s.client.ui.confirm).toHaveBeenCalledOnce();
   asking.resolve(false); expect(await first).toBe(false);
 });
+
+test("a request to edit made while the automatic start is still running focuses the editor when it is ready", async () => {
+  const s = setup(); const pending = deferred<any>(); s.readFile.mockReturnValueOnce(pending.promise);
+  const auto = s.editor.begin(path, { auto: true });
+  expect(await s.editor.begin(path)).toBe(false);
+  expect(s.client.focus).not.toHaveBeenCalled();
+  pending.resolve({ data: new TextEncoder().encode("# Original\n\nBody"), meta: { lastModified: 1000 } });
+  expect(await auto).toBe(true); expect(s.client.focus).toHaveBeenCalledOnce();
+});
+
+test("moving to another page with unsaved changes is held back by loadPage itself, and the text stays", async () => {
+  const s = setup(); await s.editor.begin(path, { auto: true }); s.edit("typed");
+  vi.mocked(s.client.ui.confirm).mockResolvedValue(false);
+  const self = { client: s.client, loadEpoch: 0, missingPageShown: undefined, leaveCurrentPage: (ContentManager.prototype as any).leaveCurrentPage };
+  await expect(ContentManager.prototype.loadPage.call(self as any, { path: "other.md" as any })).rejects.toThrow(navigationCancelled);
+  expect(isInlineEditing(s.client)).toBe(true); expect(s.view.state.doc.toString()).toBe("typed");
+  expect(s.client.space.readPage).not.toHaveBeenCalled();
+});

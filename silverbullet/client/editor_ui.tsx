@@ -11,7 +11,7 @@ import { h, render as preactRender } from "preact";
 import { useEffect, useMemo, useReducer, useState } from "preact/hooks";
 import * as featherIcons from "preact-feather";
 import type { Client } from "./client.ts";
-import { editNoteCommand, historyUrlFor, noteHistoryCommand } from "./vault_web_edit.ts";
+import { canEditNote, editNoteCommand, historyUrlFor, noteHistoryCommand } from "./vault_web_edit.ts";
 import { deleteNoteCommand } from "./vault_web_delete.ts";
 import { renameNoteCommand } from "./vault_web_move.ts";
 import { VaultWebNoteEditor } from "./components/vault_web_note_editor.tsx";
@@ -633,8 +633,16 @@ export class MainUI {
                         viewState.current.path,
                         client.currentPageMeta()?.lastModified,
                       )
-                    : // 編集の切り替えボタンは出さない。ノートは開けばそのまま打てる（vault_web_edit.ts の startEditingOpenNote）
-                      false,
+                    : // ノート（.md）は開けばそのまま打てるので、編集の切り替えボタンは出さない（vault_web_edit.ts の startEditingOpenNote）。
+                      // .base（Obsidian の Bases）は表で出すので、YAML を直す画面へ入るボタンを残す
+                      button.command === editNoteCommand &&
+                      !!client.bootConfig.githubRepo &&
+                      !!viewState.current?.path.endsWith(".base") &&
+                      canEditNote(
+                        client.bootConfig.githubRepo,
+                        viewState.current.path,
+                        client.currentPageMeta()?.lastModified,
+                      ),
               )
               // Until the profile request settles we do not know who the
               // visitor is, and offering "Log in" to someone who is signed in
