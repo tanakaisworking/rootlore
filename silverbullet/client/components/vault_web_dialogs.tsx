@@ -438,6 +438,25 @@ function SettingsPage({ client }: { client: Client }) {
       <p className="vw-dialog-note">
         {t("設定はこの端末にのみ保存されます。", "Settings are saved on this device only.")}
       </p>
+      {/* 左下に常時出していたスキル・アカウント・要望の入口。ページは今までどおりで、ここから開く */}
+      <SettingsSection icon={<User size={16} />} title={t("アカウントとサポート", "Account and support")}>
+        <div className="vw-settings-links">
+          {([
+            ["account", <User size={15} />],
+            ["skills", <Package size={15} />],
+            ["feedback", <Send size={15} />],
+          ] as [VaultWebPage, ComponentChildren][]).map(([page, icon]) => (
+            <Button
+              key={page}
+              onClick={() =>
+                void openVaultWebPage(client, page).catch((e) => client.reportError(e, "open page"))
+              }
+            >
+              <IconLabel icon={icon}>{pageTitles[page]}</IconLabel>
+            </Button>
+          ))}
+        </div>
+      </SettingsSection>
       <SettingsSection icon={<Globe size={16} />} title={t("言語", "Language")}>
         <Choices<LanguageSetting>
           label={t("言語", "Language")}
@@ -1043,10 +1062,7 @@ export function SidebarFooterButtons({ client }: { client: Client }) {
   return (
     <>
       {button("settings", <Settings size={18} />)}
-      {button("skills", <Package size={18} />)}
-      {button("account", <User size={18} />)}
       {button("share", <Share2 size={18} />)}
-      {button("feedback", <Send size={18} />)}
     </>
   );
 }

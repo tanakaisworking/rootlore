@@ -1,4 +1,4 @@
-// vault-web: 要望のページ。左のサイドバーの下の Send ボタンから開く（GitHub を直接開かない）。
+// vault-web: 要望のページ。設定の中の「要望」から開く（GitHub を直接開かない）。
 // 送り方は2つ: 公開される GitHub の Issue と、運営だけが読むフォーム（Worker の /api/feedback に送る。worker/feedback.ts）。
 import { useState } from "preact/hooks";
 import { Github } from "preact-feather";

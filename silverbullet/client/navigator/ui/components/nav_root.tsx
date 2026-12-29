@@ -740,7 +740,7 @@ export function NavRoot({
           onClose={() => setTreeMenu(undefined)}
         />
       )}
-      {/* vault-web: 左のサイドバーの下に、設定とアカウントのボタン */}
+      {/* vault-web: 左のサイドバーの下に、設定と紹介のボタン（スキル・アカウント・要望は設定の中） */}
       {slot === "lhs" && (
         <div className="vw-sidebar-footer">
           <SidebarFooterButtons client={client} />

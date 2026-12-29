@@ -226,8 +226,8 @@ export function registerVaultWebHome(apiBase: string, repo: Repo & { disconnecte
       return `## ${t("GitHubに接続", "Connect to GitHub")}
 
 ${t(
-  "まだノートのリポジトリに接続していません。左のサイドバーの下にあるアカウントのページから接続してください。",
-  "You haven't connected a notes repository yet. Connect one from the account page at the bottom of the sidebar.",
+  "まだノートのリポジトリに接続していません。設定の「アカウント」から接続してください。",
+  "You haven't connected a notes repository yet. Connect one from Account in Settings.",
 )}`;
     }
     setHomeState({ version: homeState.version + 1 });
