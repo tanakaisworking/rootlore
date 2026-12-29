@@ -6,6 +6,16 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.26",
+    date: "2026-12-30",
+    ja: [
+      "左下に並んでいた「スキル」「アカウント」「要望」のボタンを、設定ページの「アカウントとサポート」にまとめました。左下は設定と紹介の2つだけになり、3つのページは設定から今までどおり開けます。",
+    ],
+    en: [
+      "Moved the Skills, Account and Feedback buttons from the bottom left into Settings, under Account and support. The bottom left now has only Settings and Share, and the three pages open from Settings as before.",
+    ],
+  },
+  {
     version: "0.0.25",
     date: "2026-12-30",
     ja: [
