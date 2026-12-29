@@ -1742,6 +1742,17 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
 
 // 要望のページ（components/vault_web_feedback_view.tsx）。送り方を2つ並べる
 .vw-feedback {
+  // 要望の欄の中の小見出し（設定の欄の見出しより一段下）
+  .vw-feedback-block + .vw-feedback-block {
+    margin-top: 20px;
+  }
+
+  .vw-feedback-block h4 {
+    margin: 0 0 8px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
   .vw-feedback-lead {
     margin: 0 0 16px;
     font-size: 15px;
@@ -1856,12 +1867,6 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
     gap: 8px;
     margin-bottom: 12px;
   }
-}
-
-.vw-settings-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .vw-settings-icon {

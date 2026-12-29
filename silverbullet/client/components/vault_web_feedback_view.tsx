@@ -1,10 +1,9 @@
-// vault-web: 要望のページ。設定の中の「要望」から開く（GitHub を直接開かない）。
+// vault-web: 要望の欄（設定の画面の中に載せる。GitHub を直接開かない）。
 // 送り方は2つ: 公開される GitHub の Issue と、運営だけが読むフォーム（Worker の /api/feedback に送る。worker/feedback.ts）。
 import { useState } from "preact/hooks";
 import { Github } from "preact-feather";
 import { Button } from "@silverbulletmd/silverbullet/ui";
 import { t } from "../vault_web_i18n.ts";
-import { PageFrame } from "./vault_web_page_frame.tsx";
 
 /** Rootlore の要望を受け付ける Issue 作成。URL は画面ではなく、ここに1つだけ持つ */
 export const FEEDBACK_ISSUE_URL =
@@ -65,7 +64,7 @@ export function FeedbackView({
   };
 
   return (
-    <PageFrame title={t("要望", "Feedback")} className="vw-feedback">
+    <div className="vw-feedback">
       <p className="vw-feedback-lead">
         {t(
           "Rootlore への要望や、直してほしいところを送れます。",
@@ -73,8 +72,8 @@ export function FeedbackView({
         )}
       </p>
 
-      <section className="vw-dialog-section">
-        <h3>{t("フォームで送る", "Send with the form")}</h3>
+      <div className="vw-feedback-block">
+        <h4>{t("フォームで送る", "Send with the form")}</h4>
         <p className="vw-dialog-note">
           {t(
             "公開されません。Rootlore の運営だけが読みます。",
@@ -149,10 +148,10 @@ export function FeedbackView({
             </div>
           </form>
         )}
-      </section>
+      </div>
 
-      <section className="vw-dialog-section">
-        <h3>{t("GitHub で送る", "Send on GitHub")}</h3>
+      <div className="vw-feedback-block">
+        <h4>{t("GitHub で送る", "Send on GitHub")}</h4>
         <div className="vw-feedback-options">
           <a
             className="vw-feedback-option"
@@ -176,7 +175,7 @@ export function FeedbackView({
             </span>
           </a>
         </div>
-      </section>
-    </PageFrame>
+      </div>
+    </div>
   );
 }
