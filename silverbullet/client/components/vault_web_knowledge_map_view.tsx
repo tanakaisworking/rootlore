@@ -422,15 +422,19 @@ function afterFirstPaint(): Promise<void> {
  * 索引から読んだページと関係。ホームを開き直しても、索引が変わっていない（version が同じ）あいだは
  * 読み直さない（ノートが多いと、読むのに時間がかかる）
  */
-let indexRowsCache: { version: number; rows: Promise<[MapPage[], MapRelation[]]> } | undefined;
+let indexRowsCache:
+  | { version: number; at: number; rows: Promise<[MapPage[], MapRelation[]]> }
+  | undefined;
+/** version が変わらなくても、索引が追いついたり作り直されたりするので、これだけ経ったら読み直す */
+const INDEX_ROWS_TTL_MS = 30_000;
 
 function indexRows(client: Client, version: number): Promise<[MapPage[], MapRelation[]]> {
-  if (indexRowsCache?.version !== version) {
+  if (indexRowsCache?.version !== version || Date.now() - indexRowsCache.at > INDEX_ROWS_TTL_MS) {
     const rows = Promise.all([
       client.queryLuaObjects<MapPage>("page", {}),
       client.queryLuaObjects<MapRelation>("relation", {}),
     ]);
-    indexRowsCache = { version, rows };
+    indexRowsCache = { version, at: Date.now(), rows };
     // 読めなかったときは残さない（次に開いたとき読み直す）
     rows.catch(() => {
       if (indexRowsCache?.rows === rows) indexRowsCache = undefined;

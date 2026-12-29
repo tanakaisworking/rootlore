@@ -74,6 +74,8 @@ export type RefreshDeps = {
   sleep: (ms: number) => Promise<void>;
   /** 重い計算のあいだに、画面の操作を先に通す */
   yieldToUi: () => Promise<void>;
+  /** 途中で失敗したものを記録する（エラー報告）。確認全体の失敗は呼び出し側が記録する */
+  report?: (e: unknown) => void;
 };
 
 export function snapshotKey(repo: HomeRepo): string {
@@ -140,6 +142,7 @@ async function loadActivity(deps: RefreshDeps): Promise<ActivityWeek[] | "pendin
     return "pending";
   } catch (e) {
     console.error("[vault-web] home activity", e);
+    deps.report?.(e);
     return null;
   }
 }
@@ -180,7 +183,8 @@ async function loadGrowth(
   deps: RefreshDeps,
   prev: HomeSnapshot | undefined,
 ): Promise<{ growth: Growth; days: DayRef[]; sizes: StoredSizes }> {
-  const fresh = await newCommitRefs(deps, prev?.head ?? "");
+  // 前回の続きから読む。head は取り切れなかったとき空になるので、保存した日付の最新のコミットを目印にする
+  const fresh = await newCommitRefs(deps, prev?.days[prev.days.length - 1]?.sha ?? "");
   const days = lastCommitOfEachDay([...(prev?.days ?? []), ...fresh]).slice(-DAYS_KEPT);
   const picked = pickSnapshots(days, GROWTH_POINTS);
   const sizes: StoredSizes = {};
@@ -262,6 +266,7 @@ export async function refreshHome(
     deps.publish({ growth });
   } catch (e) {
     console.error("[vault-web] home growth", e);
+    deps.report?.(e);
     complete = false;
     // 前回の結果があれば、それを出したままにする
     if (!growth) deps.publish({ growth: null });
@@ -279,3 +284,39 @@ export async function refreshHome(
   };
 }
 
+
+/**
+ * 裏での確認の予約。手が空くまで待ってから run を1つだけ動かす。
+ * 通常の要求は intervalMs に1回まで。force（同期が終わった）は間隔を待たず、確認中なら終わったあとにもう1回動かす
+ */
+export function createRefreshScheduler(deps: {
+  now: () => number;
+  whenIdle: () => Promise<void>;
+  run: () => Promise<void>;
+  intervalMs: number;
+}): { schedule: (force: boolean) => void } {
+  let running = false;
+  let again = false;
+  let lastStartedAt = -Infinity;
+  const schedule = (force: boolean): void => {
+    if (running) {
+      if (force) again = true;
+      return;
+    }
+    if (!force && deps.now() - lastStartedAt < deps.intervalMs) return;
+    lastStartedAt = deps.now();
+    running = true;
+    void deps
+      .whenIdle()
+      .then(deps.run)
+      .catch(() => {})
+      .finally(() => {
+        running = false;
+        if (again) {
+          again = false;
+          schedule(true);
+        }
+      });
+  };
+  return { schedule };
+}

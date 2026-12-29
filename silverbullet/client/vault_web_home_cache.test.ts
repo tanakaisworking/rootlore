@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  createRefreshScheduler,
   type HomeApi,
   type HomeSnapshot,
   type HomeUpdate,
@@ -174,3 +175,113 @@ test("keeps the last commit of each day, oldest first", () => {
   expect(picked.map((c) => c.tree)).toEqual(["b", "c"]);
 });
 
+
+test("after an unfinished run it still reads commits only up to the newest saved day", async () => {
+  const first = await run(fakeGithub(history).api).promise;
+  const withNew = [{ sha: "c5", date: day(5) }, ...history];
+  // 集計中で終わった（head が空）
+  const unfinished = await run(fakeGithub(withNew, { activity: 202 }).api, first).promise;
+  expect(unfinished.head).toBe("");
+  const github = fakeGithub([{ sha: "c6", date: day(6) }, ...withNew]);
+  const next = await run(github.api, unfinished).promise;
+  expect(next.head).toBe("c6");
+  // 10ページ読み直さず、保存した最新の日（c5）に着いた1ページで止まる
+  expect(github.calls.filter((c) => c.includes("per_page=100"))).toHaveLength(1);
+  expect(next.days.map((d) => d.sha)).toEqual(["c1", "c2", "c3b", "c4", "c5", "c6"]);
+});
+
+test("reports the parts that failed so they reach error reports", async () => {
+  const first = await run(fakeGithub(history).api).promise;
+  const next = [{ sha: "c5", date: day(5) }, ...history];
+  const github = fakeGithub(next);
+  const failing: HomeApi = (path, init) =>
+    path.includes("/git/trees/") ? Promise.resolve(json({}, 500)) : github.api(path, init);
+  const reported: unknown[] = [];
+  await refreshHome(
+    {
+      api: failing,
+      base: "/repos/o/r",
+      branch: "main",
+      publish: () => {},
+      sleep: () => Promise.resolve(),
+      yieldToUi: () => Promise.resolve(),
+      report: (e) => reported.push(e),
+    },
+    first,
+  );
+  expect(reported).toHaveLength(1);
+});
+
+function schedulerHarness(intervalMs = 60_000) {
+  let time = 1_000_000;
+  const runs: string[] = [];
+  const releases: (() => void)[] = [];
+  const scheduler = createRefreshScheduler({
+    now: () => time,
+    whenIdle: () => Promise.resolve(),
+    run: () =>
+      new Promise<void>((resolve) => {
+        runs.push("run");
+        releases.push(resolve);
+      }),
+    intervalMs,
+  });
+  return { scheduler, runs, releases, advance: (ms: number) => (time += ms) };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("a normal request within the interval does not check again, a forced one does", async () => {
+  const h = schedulerHarness();
+  h.scheduler.schedule(false);
+  await settle();
+  h.releases[0]!();
+  await settle();
+  h.advance(10_000);
+  h.scheduler.schedule(false);
+  await settle();
+  expect(h.runs).toHaveLength(1);
+  h.scheduler.schedule(true);
+  await settle();
+  expect(h.runs).toHaveLength(2);
+  h.releases[1]!();
+  await settle();
+  h.advance(61_000);
+  h.scheduler.schedule(false);
+  await settle();
+  expect(h.runs).toHaveLength(3);
+});
+
+test("a sync that finishes during a check starts one more check afterwards", async () => {
+  const h = schedulerHarness();
+  h.scheduler.schedule(false);
+  await settle();
+  h.scheduler.schedule(true);
+  h.scheduler.schedule(true);
+  await settle();
+  expect(h.runs).toHaveLength(1);
+  h.releases[0]!();
+  await settle();
+  expect(h.runs).toHaveLength(2);
+  h.releases[1]!();
+  await settle();
+  expect(h.runs).toHaveLength(2);
+});
+
+test("a failed check does not stop later checks", async () => {
+  let calls = 0;
+  const scheduler = createRefreshScheduler({
+    now: () => 0,
+    whenIdle: () => Promise.resolve(),
+    run: () => {
+      calls++;
+      return Promise.reject(new Error("network"));
+    },
+    intervalMs: 0,
+  });
+  scheduler.schedule(false);
+  await settle();
+  scheduler.schedule(false);
+  await settle();
+  expect(calls).toBe(2);
+});

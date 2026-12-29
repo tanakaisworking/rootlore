@@ -6,6 +6,7 @@
 // Lua（virtualPage）にしないのは、初回は索引が終わるまで Lua が読み込まれず、数分のあいだ「見つかりません」になるため。
 
 import { githubApiFetch } from "./vault_web_fetch.ts";
+import { reportException } from "./vault_web_error_reports.ts";
 import { t } from "./vault_web_i18n.ts";
 import type { ActivityWeek } from "./vault_web_activity.ts";
 import type { Growth } from "./vault_web_growth.ts";
@@ -14,6 +15,7 @@ import {
   FILES_PER_COMMIT,
   type HomeSnapshot,
   type HomeUpdate,
+  createRefreshScheduler,
   readSnapshot,
   refreshHome,
   writeSnapshot,
@@ -133,8 +135,8 @@ export function notifyIndexReady() {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * ホームを開くとき、GitHub の一覧を確かめ直さずに済むか。同期も索引も終わっていて、
- * 端末の一覧に「ホーム」のノートが無いなら、無いものとしてアプリのホームを出す。
+ * ホームを開くとき、GitHub の一覧を確かめ直さずに済むか。同期が終わっていて、端末の一覧
+ * （同期のたびに作り直される allKnownFiles）に「ホーム」のノートが無いなら、無いものとしてアプリのホームを出す。
  * （確かめ直すと、その通信の分だけ、ホームを押してから出るまでが遅れる。
  * 外で足したばかりの「ホーム」のノートは、次の同期（「最新の状態に更新」）のあとに開く）
  */
@@ -142,9 +144,9 @@ export function canSkipHomeCheck(
   pageName: string,
   indexName: string,
   ready: boolean,
-  notes: { name: string }[],
+  hasNote: (name: string) => boolean,
 ): boolean {
-  return ready && pageName === indexName && !notes.some((n) => n.name === pageName);
+  return ready && pageName === indexName && !hasNote(pageName);
 }
 
 // --- 前回の結果で先に出し、裏で確かめる ---
@@ -162,11 +164,6 @@ let context: Context | undefined;
 let snapshot: HomeSnapshot | undefined;
 let snapshotRead = false;
 let homeOpened = false;
-let refreshing = false;
-/** 確かめている途中で同期が終わった。終わったら、もう1回確かめる */
-let recheck = false;
-let lastCheckAt = 0;
-
 function localStorageOrUndefined(): Storage | undefined {
   try {
     return globalThis.localStorage;
@@ -200,6 +197,7 @@ async function runRefresh(ctx: Context) {
         publish,
         sleep,
         yieldToUi: sleep.bind(null, 0),
+        report: reportException,
       },
       before,
     );
@@ -210,6 +208,7 @@ async function runRefresh(ctx: Context) {
     if (before) setTimeout(() => setHomeState({ version: homeState.version + 1 }), MAP_REBUILD_DELAY_MS);
   } catch (e) {
     console.error("[vault-web] home", e);
+    reportException(e);
     // 前回の結果が無いときだけ、取れなかったと出す
     const failed: HomeUpdate = {};
     if (homeState.commits === undefined) failed.commits = null;
@@ -219,26 +218,16 @@ async function runRefresh(ctx: Context) {
   }
 }
 
+const scheduler = createRefreshScheduler({
+  now: Date.now,
+  whenIdle,
+  run: () => (context ? runRefresh(context) : Promise.resolve()),
+  intervalMs: CHECK_INTERVAL_MS,
+});
+
 /** force は「同期が終わった」とき（「最新の状態に更新」を含む）。間隔を待たずに確かめる */
 function scheduleRefresh(force: boolean) {
-  const ctx = context;
-  if (!ctx) return;
-  if (refreshing) {
-    if (force) recheck = true;
-    return;
-  }
-  if (!force && Date.now() - lastCheckAt < CHECK_INTERVAL_MS) return;
-  lastCheckAt = Date.now();
-  refreshing = true;
-  void whenIdle()
-    .then(() => runRefresh(ctx))
-    .finally(() => {
-      refreshing = false;
-      if (recheck) {
-        recheck = false;
-        scheduleRefresh(true);
-      }
-    });
+  if (context) scheduler.schedule(force);
 }
 
 /**

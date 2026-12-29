@@ -129,8 +129,8 @@ The home screen shows the last saved result at once and checks GitHub in the bac
 - Opening home reads the saved result and starts no request on the click's path. When the screen is idle (and at most once a minute), one request reads the latest five commits. If the newest commit equals the saved one, nothing is recomputed. A finished sync (including "Refresh from GitHub") checks again without waiting.
 - When the head changed, only the new part is read: the details of new commits, the commit pages up to the saved head, and the file list of each new day. The growth chart keeps the last commit of each day and the folder sizes per file list, so a file list is never read twice.
 - Without a saved result (first launch), the screen appears first and each section fills in as it arrives.
-- The knowledge map waits until the screen has painted, reuses the index rows while the index is unchanged, and is rebuilt after the index becomes ready or the notes changed.
-- Opening home does not ask GitHub for the file list again when the local list and index have no note named like the home page.
+- The knowledge map waits until the screen has painted, reuses the index rows for 30 seconds while the index version is unchanged, and is rebuilt after the index becomes ready or the notes changed.
+- Opening home does not ask GitHub for the file list again when the local file list (rebuilt on every sync) has no note named like the home page. A note with that name added elsewhere opens after the next sync ("Refresh from GitHub").
 
 ### Sign-in and relay (Worker)
 

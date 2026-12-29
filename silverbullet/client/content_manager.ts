@@ -683,8 +683,8 @@ export class ContentManager {
         canSkipHomeCheck(
           pageName,
           getNameFromPath(this.client.getIndexRef().path),
-          this.client.fullSyncCompleted && this.client.fullIndexCompleted,
-          this.client.ui.viewState.allPages,
+          this.client.fullSyncCompleted && this.client.clientSystem.knownFilesLoaded,
+          (name) => this.client.clientSystem.allKnownFiles.has(name + ".md"),
         )
       ) {
         throw new ConfirmedMissingError();
