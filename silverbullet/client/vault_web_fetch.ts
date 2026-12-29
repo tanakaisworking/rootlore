@@ -97,6 +97,27 @@ function expectedRepo(path: string): string | undefined {
   return repo ? `${repo.owner}/${repo.repo}` : undefined;
 }
 
+/**
+ * 書き込みに添える来歴の経路（Worker の worker/provenance.ts）。デスクトップアプリの画面なら app、ブラウザなら web。
+ * 書き手（actor）は Worker が human にする。Service Worker からは画面の判定ができないので web にする（そこから書き込みはしない）
+ */
+export function writeVia(): "app" | "web" {
+  return (globalThis as any).__TAURI_INTERNALS__ ? "app" : "web";
+}
+
+/** 書き込み（/commit・/move・/delete）の JSON の本文に provenance を足す。JSON でない本文や、すでにある本文はそのまま */
+export function withProvenance(path: string, init: RequestInit): RequestInit {
+  if (path !== "/commit" && path !== "/move" && path !== "/delete") return init;
+  if (typeof init.body !== "string") return init;
+  try {
+    const body = JSON.parse(init.body);
+    if (!body || typeof body !== "object" || Array.isArray(body) || "provenance" in body) return init;
+    return { ...init, body: JSON.stringify({ ...body, provenance: { via: writeVia() } }) };
+  } catch {
+    return init;
+  }
+}
+
 /** apiBase は `<origin>/api/gh` か `<origin>/v/api/gh` */
 export async function githubApiFetch(
   apiBase: string,
@@ -105,6 +126,7 @@ export async function githubApiFetch(
   // 画面で直した本文を保存しているときは、ログイン画面へ移らない（移ると、直した本文がなくなる）。呼んだ側が 401 を見て知らせる
   { redirectToLogin = true }: { redirectToLogin?: boolean } = {},
 ): Promise<Response> {
+  init = withProvenance(path, init);
   const expected = expectedRepo(path);
   if (expected) {
     const headers = new Headers(init.headers);

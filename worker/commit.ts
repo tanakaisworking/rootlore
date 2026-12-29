@@ -19,6 +19,7 @@ import {
   readLimitedText,
 } from "./file_rules";
 import { githubHeaders } from "./github";
+import { parseProvenance, withTrailers, type Provenance } from "./provenance";
 import type { Repo } from "./proxy";
 import type { ShareSync } from "./share_sync";
 
@@ -44,6 +45,8 @@ export type CommitRequest = {
   symlinks?: CommitLink[];
   deletions: CommitDeletion[];
   message?: string;
+  /** 来歴（worker/provenance.ts）。あればコミットメッセージの末尾に trailer として付く */
+  provenance?: Provenance;
 };
 export type Conflict = { path: string; sha: string | null };
 
@@ -62,8 +65,8 @@ const isSha = (value: unknown): value is string => typeof value === "string" && 
  */
 export function parseCommitRequest(body: unknown): CommitRequest | null {
   if (!body || typeof body !== "object") return null;
-  const { files, symlinks = [], deletions = [], message, obsidianConfig: rawObsidian } =
-    body as { files?: unknown; symlinks?: unknown; deletions?: unknown; message?: unknown; obsidianConfig?: unknown };
+  const { files, symlinks = [], deletions = [], message, obsidianConfig: rawObsidian, provenance: rawProvenance } =
+    body as { files?: unknown; symlinks?: unknown; deletions?: unknown; message?: unknown; obsidianConfig?: unknown; provenance?: unknown };
   const obsidianConfig = parseObsidianConfig(rawObsidian);
   if (obsidianConfig === null) return null;
   if (!Array.isArray(files) || !Array.isArray(symlinks) || !Array.isArray(deletions)) return null;
@@ -108,11 +111,14 @@ export function parseCommitRequest(body: unknown): CommitRequest | null {
     seen.add(path);
     parsedDeletions.push({ path, baseSha });
   }
+  // 不正な来歴は捨てるだけで、保存は止めない
+  const provenance = parseProvenance(rawProvenance);
   return {
     files: parsed,
     symlinks: parsedLinks,
     deletions: parsedDeletions,
     ...(message !== undefined ? { message: message.trim() } : {}),
+    ...(provenance ? { provenance } : {}),
   };
 }
 
@@ -199,7 +205,7 @@ export function commitMutation({ owner, repo }: Repo, branch: string, headOid: s
       input: {
         branch: { repositoryNameWithOwner: `${owner}/${repo}`, branchName: branch },
         expectedHeadOid: headOid,
-        message: { headline: request.message ?? commitHeadline(paths), body: allPaths(request).join("\n") },
+        message: { headline: request.message ?? commitHeadline(paths), body: withTrailers(allPaths(request).join("\n"), request.provenance) },
         fileChanges: {
           additions: request.files.map((file) => ({ path: file.path, contents: file.content })),
           ...(request.deletions.length ? { deletions: request.deletions.map((d) => ({ path: d.path })) } : {}),
@@ -405,7 +411,7 @@ async function commitWithLinks(token: string, repo: Repo, branch: string, reques
     });
     const headline = request.message ?? commitHeadline(request.files.map((file) => file.path));
     const commit = await rest<{ sha: string }>(token, "POST", `${repoPath}/git/commits`, {
-      message: `${headline}\n\n${allPaths(request).join("\n")}`,
+      message: withTrailers(`${headline}\n\n${allPaths(request).join("\n")}`, request.provenance),
       tree: newTree.sha,
       parents: [check.headOid],
     });

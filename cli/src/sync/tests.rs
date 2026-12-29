@@ -35,6 +35,8 @@ struct Mock {
     old_worker: bool,
     /// 書き込みの要求に付いていた obsidianConfig
     obsidian_flags: Vec<bool>,
+    /// 書き込みの要求に付いていた provenance
+    provenances: Vec<Value>,
     /// 受けた要求の数（通信しなかったことを確かめる）
     requests: usize,
 }
@@ -73,6 +75,7 @@ fn handle(mock: &Mutex<Mock>, mut req: tiny_http::Request) {
         let v: Value = serde_json::from_str(&body).unwrap();
         let obsidian = v["obsidianConfig"].as_bool() == Some(true);
         m.obsidian_flags.push(obsidian);
+        m.provenances.push(v["provenance"].clone());
         let (source, destination) = if url == "/api/gh/delete" {
             (v["path"].as_str().unwrap().to_string(), None)
         } else {
@@ -130,6 +133,7 @@ fn handle(mock: &Mutex<Mock>, mut req: tiny_http::Request) {
         let v: Value = serde_json::from_str(&body).unwrap();
         let obsidian = v["obsidianConfig"].as_bool() == Some(true);
         m.obsidian_flags.push(obsidian);
+        m.provenances.push(v["provenance"].clone());
         let files = v["files"].as_array().unwrap();
         // Worker と同じ決まり（古い Worker は .md・.base だけ）で、送れないものがあれば要求ごと断る
         let accepted = files.iter().all(|f| {
@@ -1241,4 +1245,16 @@ fn on_mac_rules_names_are_kept_as_they_are() {
     assert_eq!(r.downloaded, [SPACE_DIR], "{r:?}");
     assert_eq!(w.read(SPACE_DIR).as_deref(), Some("元\n"));
     assert!(w.ctx.dir.load().unwrap().local_names.is_empty());
+}
+
+#[test]
+fn every_write_carries_the_obsidian_sync_provenance() {
+    let mut w = World::new(&[("a.md", "A\n"), ("b.md", "B\n")], &[]);
+    w.sync();
+    w.write("a.md", "A2\n");
+    w.remove("b.md");
+    w.sync();
+    let seen = w.mock.lock().unwrap().provenances.clone();
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert!(seen.iter().all(|p| *p == json!({ "via": "obsidian-sync" })), "{seen:?}");
 }

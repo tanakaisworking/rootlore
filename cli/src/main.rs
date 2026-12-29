@@ -9,6 +9,7 @@
 mod linkable;
 mod local_name;
 mod net;
+mod provenance;
 mod rank;
 mod sync;
 mod update;
@@ -661,6 +662,9 @@ struct Options {
     /// 読んだときの版。Some(None) は「まだないノートとして書く」（--base new）
     base: Option<Option<String>>,
     message: Option<String>,
+    /// write・append・resolve の来歴（--by・--model。確かめ済み）。環境変数より先
+    by: Option<String>,
+    model: Option<String>,
     /// resolve で消す食い違いの写しと、読んだときの版（conflicts で読んだもの）
     copies: Vec<(String, String)>,
     /// write と append の本文を、標準入力の代わりに読むファイル
@@ -680,7 +684,7 @@ fn options_help() -> &'static str {
 /// - で始まる引数は、知っているオプションか -- の後ろでなければ受け付けない（場所や言葉として扱うと、
 /// rootlore append --help で「--help.md」ができてしまう）
 fn parse_options(args: &[String]) -> Result<Options> {
-    let mut o = Options { words: vec![], limit: 20, prefix: String::new(), json: false, no_pull: false, base: None, message: None, copies: vec![], file: None, sort_new: false, sort_given: false, help: false };
+    let mut o = Options { words: vec![], limit: 20, prefix: String::new(), json: false, no_pull: false, base: None, message: None, by: None, model: None, copies: vec![], file: None, sort_new: false, sort_given: false, help: false };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -711,6 +715,16 @@ fn parse_options(args: &[String]) -> Result<Options> {
                 i += 1;
                 let message = args.get(i).map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m.chars().count() <= 200 && !m.chars().any(char::is_control));
                 o.message = Some(message.ok_or("--message には1行（200文字まで）の説明を付けてください")?);
+            }
+            "--by" => {
+                i += 1;
+                let by = args.get(i).and_then(|v| provenance::clean_actor(v));
+                o.by = Some(by.ok_or("--by には書き手の名前を付けてください（制御文字なし、64文字まで。例: --by 秘書）")?);
+            }
+            "--model" => {
+                i += 1;
+                let model = args.get(i).and_then(|v| provenance::clean_model(v));
+                o.model = Some(model.ok_or("--model にはモデルの ID を付けてください（英数字と . _ : @ / + ( ) - 空白だけ、64文字まで。例: --model claude-opus-5-6）")?);
             }
             "--file" => {
                 i += 1;
@@ -759,6 +773,9 @@ fn command_options(command: &str, args: &[String]) -> Result<Options> {
     }
     if o.file.is_some() && !o.help && !matches!(command, "write" | "append") {
         return Err(format!("--file は write と append だけで使えます（rootlore {command} には付けられません。使い方は rootlore --help）"));
+    }
+    if (o.by.is_some() || o.model.is_some()) && !o.help && !matches!(command, "write" | "append" | "resolve") {
+        return Err(format!("--by と --model は write・append・resolve だけで使えます（rootlore {command} には付けられません。使い方は rootlore --help）"));
     }
     if o.sort_given && !o.help && command != "search" {
         return Err(format!("--sort は search だけで使えます（rootlore {command} には付けられません。使い方は rootlore --help）"));
@@ -1101,23 +1118,34 @@ fn confirm_after_unknown(api: &mut Api, path: &str, text: &str, cause: String) -
     ))
 }
 
+/// 書き込みの来歴。--by・--model が、環境変数 ROOTLORE_ACTOR・ROOTLORE_MODEL より先。
+/// 指定がなければ、書き手は付けない（CLI は人にも AI にも使われるので、人とは決めつけない）。環境変数が不正なら警告して付けない
+fn writer_provenance(o: &Options) -> provenance::Provenance {
+    let env = |name: &str| std::env::var(name).ok();
+    let (by, warnings) = provenance::writer(o.by.as_deref(), o.model.as_deref(), env("ROOTLORE_ACTOR").as_deref(), env("ROOTLORE_MODEL").as_deref());
+    for warning in warnings {
+        eprintln!("注意: {warning}");
+    }
+    by
+}
+
 /// Worker の /api/gh/commit に送る。files は（場所、本文、読んだときの版）、deletions は（食い違いの写し、版）
-fn send(api: &mut Api, files: &[(&str, &str, Option<&str>)], deletions: &[(&str, &str)], message: Option<&str>) -> Result<Sent> {
+fn send(api: &mut Api, files: &[(&str, &str, Option<&str>)], deletions: &[(&str, &str)], message: Option<&str>, by: &provenance::Provenance) -> Result<Sent> {
     // 手元の写しのリポジトリを添える。ログインし直して別のリポジトリを選んだあと、古い写しの版で
     // 新しいリポジトリに書かないよう、Worker が照合する（違えば 412 {"error":"repo"}）
     let expected = open_store().ok().and_then(|s| s.state.repo).map(|r| format!("{}/{}", r.owner, r.repo));
-    send_to(api, files, deletions, message, expected.as_deref())
+    send_to(api, files, deletions, message, expected.as_deref(), by)
 }
 
 /// send の本体。expected は、書くつもりのリポジトリ（owner/repo）。同期フォルダは写しではなく自分の設定のリポジトリを添える
-fn send_to(api: &mut Api, files: &[(&str, &str, Option<&str>)], deletions: &[(&str, &str)], message: Option<&str>, expected: Option<&str>) -> Result<Sent> {
+fn send_to(api: &mut Api, files: &[(&str, &str, Option<&str>)], deletions: &[(&str, &str)], message: Option<&str>, expected: Option<&str>, by: &provenance::Provenance) -> Result<Sent> {
     for (path, text, _) in files {
         if text.len() > MAX_NOTE_BYTES {
             return Err(format!("大きすぎて送れません（1MB まで）: {path}"));
         }
     }
     let files: Vec<(&str, &[u8], Option<&str>)> = files.iter().map(|(p, t, b)| (*p, t.as_bytes(), *b)).collect();
-    send_raw(api, &files, deletions, message, expected, false)
+    send_raw(api, &files, deletions, message, expected, false, by)
 }
 
 /// 送る本体。本文はバイト列（同期フォルダの添付も送る）。obsidian_config は同期フォルダが .obsidian/ を同期するときだけ付ける
@@ -1129,6 +1157,7 @@ fn send_raw(
     message: Option<&str>,
     expected: Option<&str>,
     obsidian_config: bool,
+    by: &provenance::Provenance,
 ) -> Result<Sent> {
     let encode = |data: &[u8]| base64::engine::general_purpose::STANDARD.encode(data);
     let mut body = json!({
@@ -1138,6 +1167,8 @@ fn send_raw(
     if let Some(m) = message {
         body["message"] = json!(m);
     }
+    // 来歴。Worker が確かめ直して、コミットメッセージ末尾の trailer にする（古い Worker は無視する）
+    body["provenance"] = by.to_json();
     if obsidian_config {
         body["obsidianConfig"] = json!(true);
     }
@@ -1323,6 +1354,7 @@ fn write(o: &Options, append: bool) -> Result<Done> {
 fn write_inner(o: &Options, append: bool, path: &str, input: &str) -> Result<Done> {
     let path = path.to_string();
     let mut api = Api::new()?;
+    let by = writer_provenance(o);
     let store = store_for_write(&mut api)?;
     check_writable(&store, &path)?;
     // 読んだときの版。ここでは取り込まない（取り込むと、読んでからの GitHub の変更に気づけなくなる）。
@@ -1348,7 +1380,7 @@ fn write_inner(o: &Options, append: bool, path: &str, input: &str) -> Result<Don
         input.to_string()
     };
     for _ in 0..MAX_ROUNDS {
-        let sent = match send(&mut api, &[(&path, &text, base.as_deref())], &[], message) {
+        let sent = match send(&mut api, &[(&path, &text, base.as_deref())], &[], message, &by) {
             Ok(sent) => sent,
             Err(e) if e.starts_with(SENT_UNKNOWN) => {
                 let sha = confirm_after_unknown(&mut api, &path, &text, e)?;
@@ -1374,7 +1406,7 @@ fn write_inner(o: &Options, append: bool, path: &str, input: &str) -> Result<Don
                     let ancestor = text_at(&mut api, &store, &path, base.as_deref())?;
                     match merge3(&ancestor, &text, &theirs) {
                         Ok(result) => text = result,
-                        Err(marked) => return save_conflict(&mut api, &path, now, &marked, message),
+                        Err(marked) => return save_conflict(&mut api, &path, now, &marked, message, &by),
                     }
                     merged = true;
                 }
@@ -1429,7 +1461,7 @@ fn keep_in(dir: &Path, path: &str, data: &[u8], now: u64, keep_extension: bool) 
 }
 
 /// GitHub のノートには触らず、印付きのまとめを隣の写しに残す
-fn save_conflict(api: &mut Api, path: &str, theirs_sha: Option<String>, marked: &str, message: Option<&str>) -> Result<Done> {
+fn save_conflict(api: &mut Api, path: &str, theirs_sha: Option<String>, marked: &str, message: Option<&str>, by: &provenance::Provenance) -> Result<Done> {
     let now = now_secs();
     // GitHub に残せなければ（大きすぎる、送れない）、この PC に残して場所を知らせる。本文は標準入力でしか渡されていないので、なくさない
     let keep_here = |reason: String| -> Result<Done> {
@@ -1446,7 +1478,7 @@ fn save_conflict(api: &mut Api, path: &str, theirs_sha: Option<String>, marked: 
     for n in 0..5u64 {
         let copy = conflict_copy_name(path, &stamp(now + n));
         let note = format!("Rootlore: {} の食い違いを残す", path.rsplit('/').next().unwrap_or(path).trim_end_matches(".md"));
-        let sent = match send(api, &[(&copy, marked, None)], &[], Some(message.unwrap_or(&note))) {
+        let sent = match send(api, &[(&copy, marked, None)], &[], Some(message.unwrap_or(&note)), by) {
             Ok(sent) => sent,
             Err(e) => return keep_here(e),
         };
@@ -1535,6 +1567,7 @@ fn resolve(o: &Options) -> Result<Done> {
     let path = note_name(o, "直すノートの場所を付けてください: rootlore resolve 日記/メモ.md")?;
     let text = stdin_text()?;
     let mut api = Api::new()?;
+    let by = writer_provenance(o);
     // conflicts で見た写しの版で送る（そのあと GitHub で変わっていれば、断られる）
     let store = store_for_write(&mut api)?;
     check_writable(&store, &path)?;
@@ -1570,7 +1603,7 @@ fn resolve(o: &Options) -> Result<Done> {
     let mut text = text;
     let mut base = base;
     for _ in 0..MAX_ROUNDS {
-        let sent = match send(&mut api, &[(&path, &text, base.as_deref())], &deletions, Some(&message)) {
+        let sent = match send(&mut api, &[(&path, &text, base.as_deref())], &deletions, Some(&message), &by) {
             Ok(sent) => sent,
             Err(e) if e.starts_with(SENT_UNKNOWN) => {
                 // ノートと写しの削除は1つのコミットなので、ノートが直した本文になっていれば、写しも消えている
@@ -1602,7 +1635,7 @@ fn resolve(o: &Options) -> Result<Done> {
         let theirs = text_at(&mut api, &store, &path, now.as_deref()).map_err(|e| keep(e, &text))?;
         match merge3(&ancestor, &text, &theirs) {
             Ok(result) => text = result,
-            Err(marked) => return save_conflict(&mut api, &path, now, &marked, o.message.as_deref()),
+            Err(marked) => return save_conflict(&mut api, &path, now, &marked, o.message.as_deref(), &by),
         }
         base = now;
     }
@@ -1698,6 +1731,8 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   --no-pull    取り込まずに、前回の写しで答える（最後の取り込みから30秒以内も、取り込まない）。search の関連順では、更新日も GitHub に聞かない。search の関連順では、更新日も GitHub に聞かない
   --base SHA   読んだときの版（read --json の sha。まだないノートは new）。append では省ける
   --message M  コミットの説明（1行）
+  --by NAME    write・append・resolve の書き手の名前。GitHub の履歴に Rootlore-Actor として残る（環境変数 ROOTLORE_ACTOR でも指定できる。--by が先）
+  --model ID   write・append・resolve のモデルの ID（例: claude-opus-5-6）。履歴に Rootlore-Model として残る（環境変数 ROOTLORE_MODEL でも指定できる）
   --copy P@SHA resolve で消す食い違いの写しと、読んだときの版（いくつでも）
   --file F     write・append の本文を、標準入力の代わりにファイル F から読む。標準入力にもパイプや
                ファイルがつながっていたら、どちらを書くか決められないのでエラー（何も書かない。
@@ -1712,6 +1747,7 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
 環境変数:
   ROOTLORE_URL               接続先と、返事に添える Web の URL の基準（既定 https://rootlore.app）
   ROOTLORE_NO_UPDATE_CHECK   付けると、新しい版の確認（1日1回、結果のあとに1行の知らせ）をしない
+  ROOTLORE_ACTOR / ROOTLORE_MODEL  write・append・resolve の書き手とモデル（--by・--model が先）。履歴に残る
   HTTPS_PROXY / https_proxy  プロキシを通す（NO_PROXY / no_proxy に合う宛先は通さない）
 ";
 
@@ -2014,6 +2050,17 @@ mod option_tests {
 
     fn parse(args: &[&str]) -> Result<super::Options, String> {
         parse_options(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn by_and_model_are_checked_and_only_for_writes() {
+        let o = parse(&["日記/メモ.md", "--by", " 秘書 ", "--model", "claude-opus-5-6"]).unwrap();
+        assert_eq!((o.by.as_deref(), o.model.as_deref()), (Some("秘書"), Some("claude-opus-5-6")));
+        for args in [&["--by", "a\nb"][..], &["--by", ""], &["--by"], &["--model", "モデル"], &["--model", "a;b"]] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        assert!(command_options("write", &["x.md".into(), "--by".into(), "秘書".into()]).is_ok());
+        assert!(command_options("read", &["x.md".into(), "--model".into(), "m".into()]).is_err());
     }
 
     #[test]

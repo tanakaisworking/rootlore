@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { deleteFile, handleDelete, parseDeleteRequest } from "./delete";
-import { handleMove } from "./move";
+import { handleMove, parseMoveRequest } from "./move";
 
 afterEach(() => vi.unstubAllGlobals());
 const sha = (n: number) => n.toString(16).padStart(40, "0");
@@ -123,4 +123,14 @@ test("the delete endpoint returns 409 for a conflict and accepts JSON POST only"
   expect((await handleDelete(new Request("https://app/api/gh/delete"), "token", repo, "main")).status).toBe(405);
   expect((await handleDelete(post(request, {}), "token", repo, "main")).status).toBe(415);
   expect((await handleDelete(post({ path: "Library/Std/x.md", baseSha: noteSha }), "token", repo, "main")).status).toBe(400);
+});
+
+test("delete and move put the provenance trailers after the message; without it the message is unchanged", async () => {
+  expect(parseDeleteRequest({ ...request, provenance: { via: "obsidian-sync" } })).toEqual({ ...request, provenance: { via: "obsidian-sync", actor: "human" } });
+  expect(parseDeleteRequest({ ...request, provenance: { via: "mcp" } })).toEqual(request);
+  const writes = github();
+  await deleteFile("token", repo, "main", { ...request, provenance: { via: "web", actor: "human" } });
+  expect(writes[1]!.body.message).toBe("Rootlore: Delete folder/note.md\n\nRootlore-Via: web\nRootlore-Actor: human");
+  expect(parseMoveRequest({ source: "a.md", destination: "b.md", baseSha: noteSha, provenance: { via: "app" } })).toEqual({ source: "a.md", destination: "b.md", baseSha: noteSha, provenance: { via: "app", actor: "human" } });
+  expect(parseMoveRequest({ source: "a", destination: "b", folder: true })).toEqual({ source: "a", destination: "b", folder: true });
 });
