@@ -5,6 +5,7 @@ import { Button } from "@silverbulletmd/silverbullet/ui";
 import { X } from "preact-feather";
 import type { Client } from "../client.ts";
 import type { HistoryEntry } from "../../../worker/history.ts";
+import { inlineEditor } from "../vault_web_inline_edit.ts";
 import { t } from "../vault_web_i18n.ts";
 import { PANEL_ENTRIES, provenancePanel, viaLabel, whenLabel, whoLabel } from "../vault_web_provenance.ts";
 
@@ -32,6 +33,14 @@ export function ProvenancePanelView({ client }: { client: Client }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<Element | null>(null);
   useEffect(() => panel.subscribe(() => refresh((n) => n + 1)), [panel]);
+  // 編集を始めたら閉じる（パネルが編集中の本文を覆わないように）
+  const editor = inlineEditor(client);
+  useEffect(
+    () => editor.subscribe(() => {
+      if (editor.state) panel.close();
+    }),
+    [editor, panel],
+  );
   const state = panel.state;
   const open = state.status !== "closed";
   const current = client.currentPath();

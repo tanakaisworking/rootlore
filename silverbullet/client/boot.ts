@@ -22,7 +22,7 @@ import { exportKey, importKey } from "@silverbulletmd/silverbullet/lib/crypto";
 import "./debug.ts";
 import { loadWithRetry, reportBootConfigFailed, reportSlowBoot, showBootFailed } from "./vault_web_boot.ts";
 import { waitForControl } from "./vault_web_service_worker.ts";
-import { registerVaultWebHome } from "./vault_web_home.ts";
+import { registerVaultWebHome, watchHomeSync } from "./vault_web_home.ts";
 import { language, t } from "./vault_web_i18n.ts";
 import { appNotOpened, noteArrival, openArrivalInApp, saveLinkTarget } from "./vault_web_open_in_app.ts";
 import { isDesktopApp } from "./components/vault_web_feedback_view.tsx";
@@ -350,6 +350,8 @@ async function bootApp() {
     }, 1000);
   }
   globalThis.client = client;
+  // vault-web: 同期が終わったら、ホームの結果を確かめ直す（ホームを開いたことがあるときだけ）
+  watchHomeSync(client);
   clientProxy.setTarget(client);
   await client.init(encryptionKey);
   clientReady.resolve(client);

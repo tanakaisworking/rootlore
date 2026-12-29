@@ -406,6 +406,43 @@ function createMap(
   };
 }
 
+/** 描く前に、画面を1度描き終えるまで待つ。手が空くのを待てない WebKit では、次の描画のあとに続ける */
+function afterFirstPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    const idle = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void })
+      .requestIdleCallback;
+    requestAnimationFrame(() => {
+      if (idle) idle(() => resolve(), { timeout: 1000 });
+      else setTimeout(resolve, 50);
+    });
+  });
+}
+
+/**
+ * 索引から読んだページと関係。ホームを開き直しても、索引が変わっていない（version が同じ）あいだは
+ * 読み直さない（ノートが多いと、読むのに時間がかかる）
+ */
+let indexRowsCache:
+  | { version: number; at: number; rows: Promise<[MapPage[], MapRelation[]]> }
+  | undefined;
+/** version が変わらなくても、索引が追いついたり作り直されたりするので、これだけ経ったら読み直す */
+const INDEX_ROWS_TTL_MS = 30_000;
+
+function indexRows(client: Client, version: number): Promise<[MapPage[], MapRelation[]]> {
+  if (indexRowsCache?.version !== version || Date.now() - indexRowsCache.at > INDEX_ROWS_TTL_MS) {
+    const rows = Promise.all([
+      client.queryLuaObjects<MapPage>("page", {}),
+      client.queryLuaObjects<MapRelation>("relation", {}),
+    ]);
+    indexRowsCache = { version, at: Date.now(), rows };
+    // 読めなかったときは残さない（次に開いたとき読み直す）
+    rows.catch(() => {
+      if (indexRowsCache?.rows === rows) indexRowsCache = undefined;
+    });
+  }
+  return indexRowsCache.rows;
+}
+
 type MapState =
   | { kind: "loading" }
   | { kind: "indexing" }
@@ -456,14 +493,14 @@ export function KnowledgeMap({
 
     void (async () => {
       if (!el) return;
+      // ホームの文字と表を先に出し、マップは画面が落ち着いてから作る（ノートが多いと、作るあいだ操作が止まる）
+      await afterFirstPaint();
+      if (disposed) return;
       if (!(await client.objectIndex.isIndexAvailable())) {
         setState({ kind: "indexing" });
         return;
       }
-      const [pages, relations] = await Promise.all([
-        client.queryLuaObjects<MapPage>("page", {}),
-        client.queryLuaObjects<MapRelation>("relation", {}),
-      ]);
+      const [pages, relations] = await indexRows(client, version);
       const data = buildKnowledgeMap(pages, relations);
       if (disposed) return;
       if (data.nodes.length === 0) {

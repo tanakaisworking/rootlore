@@ -3869,7 +3869,7 @@ a.vw-ob-action {
 // ノート画面の「編集履歴」パネル（components/vault_web_provenance_panel.tsx）。右側に控えめに出す。スマホ幅では下から出す
 .vw-prov-panel {
   position: fixed;
-  top: 56px;
+  top: calc(8px + var(--sb-top-height) + var(--sb-standalone-top-offset, 0px));
   right: 12px;
   bottom: 12px;
   z-index: 590;
