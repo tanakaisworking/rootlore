@@ -6,6 +6,16 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.25",
+    date: "2026-12-30",
+    ja: [
+      "GitHub につないだあとのファイル一覧・検索・最近の更新・知識マップに、同梱の見本ノート（Library > Std > Rootlore > Demo）が混ざって出る問題を修正しました。あなたのノートは変更していません。",
+    ],
+    en: [
+      "Fixed the bundled sample notes (Library > Std > Rootlore > Demo) showing up in the file list, search, recent changes and knowledge map after you connect to GitHub. Your own notes were not changed.",
+    ],
+  },
+  {
     version: "0.0.24",
     date: "2026-12-27",
     ja: [
