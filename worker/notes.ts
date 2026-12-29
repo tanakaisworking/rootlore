@@ -18,8 +18,9 @@ import {
   parseCommitRequest,
 } from "./commit";
 import { githubHeaders } from "./github";
+import { lastEdit, parseHistory, type HistoryEntry } from "./history";
 import { parseProvenance } from "./provenance";
-import { blobsGraphQL, datesGraphQL, MAX_BLOBS, MAX_DATES, type Repo } from "./proxy";
+import { blobsGraphQL, datesGraphQL, historyGraphQL, MAX_BLOBS, MAX_DATES, type Repo } from "./proxy";
 import { analyze, type Found, rank, round2, searchTerms } from "./search_rank";
 
 const API = "https://api.github.com";
@@ -134,13 +135,45 @@ export async function listNotes(token: string, repo: NotesRepo, { prefix = "", l
   return { total: list.length, notes: list.slice(0, limit) };
 }
 
+/** read が返す履歴の件数（直近） */
+export const READ_HISTORY = 5;
+
+/**
+ * ノートの履歴（新しい順）。そのパスに触れたコミットだけで、名前を変える前の履歴は含まない。
+ * 取れなければ undefined（種類だけ記録する。パスや本文は記録しない）
+ */
+export async function noteHistory(token: string, repo: NotesRepo, path: string, first: number): Promise<HistoryEntry[] | undefined> {
+  const skipped = (reason: string) => {
+    console.warn(JSON.stringify({ stage: "read-history", reason }));
+    return undefined;
+  };
+  try {
+    const query = historyGraphQL({ path, branch: repo.branch, first }, repo);
+    if (!query) return skipped("bad request");
+    const res = await github(token, "/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(query),
+    });
+    if (!res.ok) return skipped(`http ${res.status}`);
+    const body = (await res.json()) as { errors?: { type?: string }[] };
+    if (body.errors?.some((e) => e.type === "RATE_LIMITED")) return skipped("rate limited");
+    return parseHistory(body) ?? skipped("no history");
+  } catch (e) {
+    return skipped(e instanceof NotesError ? "rate limited" : e instanceof GitHubUnauthorized ? "unauthorized" : "fetch failed");
+  }
+}
+
 export async function readNote(token: string, repo: NotesRepo, { path }: { path?: string }) {
   if (!path) throw new NotesError("path を指定してください（例: 0_AgentBrain/INDEX.md）");
   const name = path.endsWith(".md") ? path : path + ".md";
   const note = (await notes(token, repo)).find((n) => n.name === name);
   if (!note) throw new NotesError("ノートが見つかりません: " + name);
-  // sha は書き換えるとき（writeNote）に渡す版
-  return { path: name, sha: note.sha, text: await blobText(token, repo, note.sha) };
+  const [text, history] = await Promise.all([blobText(token, repo, note.sha), noteHistory(token, repo, name, READ_HISTORY)]);
+  // sha は書き換えるとき（writeNote）に渡す版。来歴は書き手の自己申告で、取れなくても読みは成功させる
+  return history
+    ? { path: name, sha: note.sha, text, lastEdit: lastEdit(history) ?? null, history }
+    : { path: name, sha: note.sha, text, provenanceUnavailable: true };
 }
 
 /** 書き込みの結果が分からない（GitHub に届いたあとで失敗したかもしれない）。AI に繰り返させず、読んで確かめさせる */

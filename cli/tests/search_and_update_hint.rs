@@ -18,6 +18,10 @@ struct Fake {
     addr: String,
     manifest_hits: Arc<AtomicUsize>,
     graphql_hits: Arc<AtomicUsize>,
+    /// true の間、ノートの履歴の問い合わせは 502 を返す
+    history_fails: Arc<AtomicBool>,
+    /// 最後に届いたノートの履歴の問い合わせの本文
+    last_history_request: Arc<std::sync::Mutex<String>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -80,7 +84,10 @@ impl Fake {
         let manifest_hits = Arc::new(AtomicUsize::new(0));
         let graphql_hits = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
+        let history_fails = Arc::new(AtomicBool::new(false));
+        let last_history_request = Arc::new(std::sync::Mutex::new(String::new()));
         let (hits, graphql, stopped) = (manifest_hits.clone(), graphql_hits.clone(), stop.clone());
+        let (fails, last_request) = (history_fails.clone(), last_history_request.clone());
         std::thread::spawn(move || {
             let dates = [("a.md", "2026-01-01T00:00:00Z"), ("b.md", "2026-12-01T00:00:00Z"), ("c.md", "2026-06-01T00:00:00Z")];
             while !stopped.load(Ordering::SeqCst) {
@@ -97,6 +104,20 @@ impl Fake {
                         } else if line.starts_with("POST /api/gh/graphql") {
                             graphql.fetch_add(1, Ordering::SeqCst);
                             let asked: serde_json::Value = serde_json::from_str(&body).unwrap();
+                            if asked.get("path").is_some() {
+                                // ノートの履歴（worker/proxy.ts の historyGraphQL の入力）
+                                *last_request.lock().unwrap() = body.clone();
+                                if fails.load(Ordering::SeqCst) {
+                                    respond(stream, "502 Bad Gateway", "{}");
+                                    continue;
+                                }
+                                let nodes = serde_json::json!([
+                                    { "oid": "a".repeat(40), "committedDate": "2026-12-30T01:02:03Z", "message": "Rootlore: a (MCP)\n\na.md\n\nRootlore-Via: mcp\nRootlore-Actor: Claude\nRootlore-Model: claude-opus-5-6", "author": { "name": "Rootlore", "user": { "login": "me" } } },
+                                    { "oid": "b".repeat(40), "committedDate": "2026-12-01T00:00:00Z", "message": "古いコミット", "author": { "name": "Taro", "user": null } }
+                                ]);
+                                respond(stream, "200 OK", &serde_json::json!({ "data": { "repository": { "object": { "history": { "nodes": nodes } } } } }).to_string());
+                                continue;
+                            }
                             let mut object = serde_json::Map::new();
                             for (i, path) in asked["paths"].as_array().unwrap().iter().enumerate() {
                                 let date = dates.iter().find(|(p, _)| Some(*p) == path.as_str()).map(|(_, d)| *d).unwrap_or("2026-01-01T00:00:00Z");
@@ -112,7 +133,7 @@ impl Fake {
                 }
             }
         });
-        Fake { home, addr, manifest_hits, graphql_hits, stop }
+        Fake { home, addr, manifest_hits, graphql_hits, history_fails, last_history_request, stop }
     }
 
     fn run(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
@@ -261,4 +282,85 @@ fn a_large_limit_does_not_ask_for_more_dates() {
     assert_eq!(json["total"], 153);
     assert_eq!(json["dated"], 100);
     assert_eq!(fake.date_requests(), 2);
+}
+
+#[test]
+fn read_without_history_asks_github_for_nothing_and_keeps_the_same_json_keys() {
+    let fake = Fake::new("read-plain", true);
+    let o = fake.run(&["read", "a.md", "--json", "--no-pull"], &[]);
+    assert!(o.status.success(), "{}", err(&o));
+    let json: serde_json::Value = serde_json::from_str(out(&o).trim()).unwrap();
+    let mut keys: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["path", "sha", "text", "web"]);
+    assert_eq!(fake.date_requests(), 0);
+    let text = fake.run(&["read", "a.md", "--no-pull"], &[]);
+    assert_eq!(out(&text), "# a\nalpha beta\n");
+    assert!(!err(&text).contains("履歴"), "{}", err(&text));
+    assert_eq!(fake.date_requests(), 0);
+}
+
+#[test]
+fn read_json_with_history_adds_last_edit_and_history() {
+    let fake = Fake::new("read-history-json", true);
+    let o = fake.run(&["read", "a.md", "--json", "--no-pull", "--history", "3"], &[]);
+    assert!(o.status.success(), "{}", err(&o));
+    let json: serde_json::Value = serde_json::from_str(out(&o).trim()).unwrap();
+    // 既存のキーはそのまま
+    assert_eq!(json["path"], "a.md");
+    assert_eq!(json["text"], "# a\nalpha beta\n");
+    assert!(json["sha"].is_string() && json["web"].is_string());
+    assert_eq!(
+        json["lastEdit"],
+        serde_json::json!({ "commit": "a".repeat(40), "date": "2026-12-30T01:02:03Z", "author": "Rootlore", "via": "mcp", "actor": "Claude", "model": "claude-opus-5-6" })
+    );
+    assert_eq!(json["history"].as_array().unwrap().len(), 2);
+    assert_eq!(json["history"][1], serde_json::json!({ "commit": "b".repeat(40), "date": "2026-12-01T00:00:00Z", "headline": "古いコミット", "author": "Taro" }));
+    assert!(json.get("provenanceError").is_none());
+    // 送る入力は、場所・ブランチ・件数だけ
+    let asked: serde_json::Value = serde_json::from_str(&fake.last_history_request.lock().unwrap()).unwrap();
+    assert_eq!(asked, serde_json::json!({ "path": "a.md", "branch": "main", "first": 3 }));
+}
+
+#[test]
+fn read_with_history_prints_the_body_on_stdout_and_the_history_on_stderr() {
+    let fake = Fake::new("read-history-text", true);
+    let o = fake.run(&["read", "a.md", "--no-pull", "--history"], &[]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "# a\nalpha beta\n");
+    let asked: serde_json::Value = serde_json::from_str(&fake.last_history_request.lock().unwrap()).unwrap();
+    assert_eq!(asked["first"], 5);
+    let e = err(&o);
+    assert!(e.contains("自己申告") && e.contains("このパスでの履歴"), "{e}");
+    assert!(e.contains("2026-12-30T01:02:03Z  mcp · Claude · claude-opus-5-6  Rootlore: a (MCP)"), "{e}");
+    assert!(e.contains("2026-12-01T00:00:00Z  Taro  古いコミット"), "{e}");
+}
+
+#[test]
+fn read_still_succeeds_when_the_history_cannot_be_read() {
+    let fake = Fake::new("read-history-fails", true);
+    fake.history_fails.store(true, Ordering::SeqCst);
+    let o = fake.run(&["read", "a.md", "--json", "--no-pull", "--history"], &[]);
+    assert!(o.status.success(), "{}", err(&o));
+    let json: serde_json::Value = serde_json::from_str(out(&o).trim()).unwrap();
+    assert_eq!(json["text"], "# a\nalpha beta\n");
+    assert!(json["provenanceError"].as_str().unwrap().contains("502"), "{json}");
+    assert!(json.get("history").is_none() && json.get("lastEdit").is_none());
+    let text = fake.run(&["read", "a.md", "--no-pull", "--history"], &[]);
+    assert!(text.status.success());
+    assert_eq!(out(&text), "# a\nalpha beta\n");
+    assert!(err(&text).contains("履歴を取れませんでした"), "{}", err(&text));
+}
+
+#[test]
+fn history_count_is_checked_before_asking_and_only_read_takes_it() {
+    let fake = Fake::new("read-history-count", true);
+    for args in [&["read", "a.md", "--history", "0", "--no-pull"][..], &["read", "a.md", "--history", "21", "--no-pull"], &["search", "alpha", "--history", "--no-pull"]] {
+        let o = fake.run(args, &[]);
+        assert!(!o.status.success(), "{args:?}");
+        assert!(out(&o).is_empty(), "{args:?}");
+    }
+    assert_eq!(fake.date_requests(), 0);
+    let top = fake.run(&["read", "a.md", "--history", "20", "--no-pull", "--json"], &[]);
+    assert!(top.status.success(), "{}", err(&top));
 }

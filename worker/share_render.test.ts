@@ -1,5 +1,19 @@
 import { describe, expect, test } from "vitest";
 import { checkShape, imageCandidates, parseNote, renderNote, SHAPE, ShareRefused, ShareTooLarge, stripFrontmatter } from "./share_render";
+import adminSource from "./share_admin.ts?raw";
+import apiSource from "./share_api.ts?raw";
+import commentsSource from "./share_comments.ts?raw";
+import envSource from "./share_env.ts?raw";
+import githubSource from "./share_github.ts?raw";
+import imageSource from "./share_image.ts?raw";
+import pageSource from "./share_page.ts?raw";
+import publicSource from "./share_public.ts?raw";
+import renderSource from "./share_render.ts?raw";
+import reportSource from "./share_report.ts?raw";
+import storeSource from "./share_store.ts?raw";
+import syncSource from "./share_sync.ts?raw";
+import { parseHistory } from "./history";
+import { sharePage } from "./share_page";
 
 const BASE = "/s/abc/a/";
 const render = (text: string, images: Record<string, string> = {}) =>
@@ -306,5 +320,43 @@ describe("解析の前の上限（構造を読まず、行の見た目だけで�
     parseNote(("[[a".repeat(160) + "\n\n").repeat(30), "t");
     parseNote(("![[".repeat(160) + "\n\n").repeat(30), "t");
     expect(performance.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe("来歴（コミットの trailer）は公開の出力に出ない", () => {
+  // コミットの履歴（Rootlore-Via・Actor・Model つき）を持つノート。公開の出力は、ノートの本文の写しだけから作る
+  const history = parseHistory({
+    data: {
+      repository: {
+        object: {
+          history: {
+            nodes: [
+              {
+                oid: "a".repeat(40),
+                committedDate: "2026-12-30T00:00:00Z",
+                message: "Rootlore: Plan (MCP)\n\nPlan.md\n\nRootlore-Via: mcp\nRootlore-Actor: SecretBot\nRootlore-Model: secret-model-9",
+                author: { name: "Taro", user: { login: "taro" } },
+              },
+            ],
+          },
+        },
+      },
+    },
+  })!;
+  const leak = /Rootlore-(Via|Actor|Model)|SecretBot|secret-model-9/;
+
+  test("履歴は読めているが、ページの出力には出ない", () => {
+    expect(history[0]).toMatchObject({ via: "mcp", actor: "SecretBot", model: "secret-model-9" });
+    const html = sharePage({ lang: "en", title: "Plan", body: render("# Plan\n\nShip it."), updatedAt: "2026-12-30T00:00:00Z", legal: true });
+    expect(html).toContain("Ship it.");
+    expect(html).not.toMatch(leak);
+  });
+
+  test("公開の処理（share_*.ts）は、履歴・来歴・ノートの読み出しを読み込まず、trailer の名前も持たない", () => {
+    const sources = { share_admin: adminSource, share_api: apiSource, share_comments: commentsSource, share_env: envSource, share_github: githubSource, share_image: imageSource, share_page: pageSource, share_public: publicSource, share_render: renderSource, share_report: reportSource, share_store: storeSource, share_sync: syncSource };
+    for (const [name, source] of Object.entries(sources)) {
+      expect(source, name).not.toMatch(/from "\.\/(history|provenance|notes)"/);
+      expect(source, name).not.toMatch(/Rootlore-(Via|Actor|Model)/);
+    }
   });
 });

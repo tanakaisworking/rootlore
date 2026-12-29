@@ -132,6 +132,8 @@ type GitHubState = {
   graphqlLimited?: boolean;
   /** ノートの場所 → 最後に触れたコミットの日時（無ければ 2026-01-01）。false で履歴の問い合わせを 502 にし、"limited" で GraphQL の利用上限（200 の errors）にする */
   dates?: Record<string, string> | false | "limited";
+  /** ノートの場所 → 履歴のコミット（新しい順）。無ければ空の履歴。false で履歴の問い合わせを 502 にする（read は成功し、provenanceUnavailable が付く） */
+  history?: Record<string, { oid: string; committedDate: string; message: string; author: { name: string; user: { login: string } | null } }[]> | false;
   /** 届いたコミットの見出し */
   commits: string[];
   /** コミットのメッセージの本文（パス一覧と trailer） */
@@ -228,6 +230,13 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
           state.bodies.push(input.message.body);
           state.head = String(state.commits.length).repeat(40).slice(0, 40);
           return Response.json({ data: { createCommitOnBranch: { commit: { oid: state.head } } } });
+        }
+        // ノートの履歴の問い合わせ（worker/proxy.ts の historyGraphQL）
+        if (query.includes("history(first: $first")) {
+          if (state.history === false) return new Response("bad gateway", { status: 502 });
+          expect(variables).toMatchObject({ owner: "me", name: "notes", expr: "main" });
+          const nodes = (state.history?.[variables.path as string] ?? []).slice(0, variables.first as number);
+          return Response.json({ data: { repository: { object: { history: { nodes } } } } });
         }
         // 更新日の問い合わせ（worker/proxy.ts の datesGraphQL）。場所は変数で渡る
         if (query.includes("history(first: 1")) {
@@ -400,8 +409,36 @@ test("AI アプリは、GitHub でログインした人のノートだけを探�
     web: "https://rootlore.app/v/%E6%97%A5%E8%A8%98/11-07",
   });
 
+  github.history = {
+    "買い物.md": [
+      {
+        oid: "a".repeat(40),
+        committedDate: "2026-12-30T01:02:03Z",
+        message: "Rootlore: 買い物 (MCP)\n\n買い物.md\n\nRootlore-Via: mcp\nRootlore-Actor: Claude\nRootlore-Model: claude-opus-5-6",
+        author: { name: "Rootlore", user: { login: "me" } },
+      },
+      { oid: "b".repeat(40), committedDate: "2026-12-01T00:00:00Z", message: "古いコミット", author: { name: "Taro", user: null } },
+    ],
+  };
   const read = JSON.parse((await exec(env, tokens.access_token, "read", { path: "買い物" })).text);
-  expect(read).toEqual({ path: "買い物.md", sha: sha(2), text: "# 買い物\n牛乳\n", web: "https://rootlore.app/v/%E8%B2%B7%E3%81%84%E7%89%A9" });
+  // 既存のキー（path・sha・text・web）は変えず、来歴を足す
+  expect(read).toEqual({
+    path: "買い物.md",
+    sha: sha(2),
+    text: "# 買い物\n牛乳\n",
+    web: "https://rootlore.app/v/%E8%B2%B7%E3%81%84%E7%89%A9",
+    lastEdit: { commit: "a".repeat(40), date: "2026-12-30T01:02:03Z", author: "Rootlore", via: "mcp", actor: "Claude", model: "claude-opus-5-6" },
+    history: [
+      { commit: "a".repeat(40), date: "2026-12-30T01:02:03Z", headline: "Rootlore: 買い物 (MCP)", author: "Rootlore", via: "mcp", actor: "Claude", model: "claude-opus-5-6" },
+      { commit: "b".repeat(40), date: "2026-12-01T00:00:00Z", headline: "古いコミット", author: "Taro" },
+    ],
+  });
+
+  // 履歴が取れなくても read は成功する
+  github.history = false;
+  const noHistory = JSON.parse((await exec(env, tokens.access_token, "read", { path: "買い物" })).text);
+  expect(noHistory).toEqual({ path: "買い物.md", sha: sha(2), text: "# 買い物\n牛乳\n", web: "https://rootlore.app/v/%E8%B2%B7%E3%81%84%E7%89%A9", provenanceUnavailable: true });
+  github.history = undefined;
 
   // 隠しフォルダはノートとして出さない（画面・デスクトップ版と同じ）
   const all = JSON.parse((await exec(env, tokens.access_token, "list", {})).text);

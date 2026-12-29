@@ -62,6 +62,7 @@ import { registerVaultMoveCommands } from "./vault_web_move.ts";
 import { registerVaultNewNoteCommand, registerVaultNewNoteHereCommand } from "./vault_web_new_note.ts";
 import { registerVaultDeleteCommand } from "./vault_web_delete.ts";
 import { registerLinkShare } from "./vault_web_link_share.ts";
+import { registerProvenance } from "./vault_web_provenance.ts";
 import { registerVaultWebDialogCommands } from "./components/vault_web_dialogs.tsx";
 import { restoreDocks, setViewDefaults } from "./navigator/navigator.ts";
 import { clearScriptViews, setLuaEnvSource } from "./navigator/registry.ts";
@@ -173,6 +174,8 @@ export class ClientSystem {
     registerVaultDeleteCommand(client, this.commandHook);
     // vault-web: ノートをリンクで共有する（client/vault_web_link_share.ts。Worker が有効にしているときだけ）
     registerLinkShare(client, this.commandHook);
+    // vault-web: ノート画面の編集履歴（誰が・どの経路で・どのモデルで書いたか。client/vault_web_provenance.ts）
+    registerProvenance(client, this.commandHook);
     // vault-web: 設定のページとアカウントのページ（client/components/vault_web_dialogs.tsx）
     registerVaultWebDialogCommands(client, this.commandHook);
     const gitAvailable =

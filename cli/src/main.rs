@@ -6,6 +6,7 @@
 // 送るときは読んだときの版を添え、GitHub で先に変わっていれば3方向でまとめる。同じ所がぶつかったら、
 // GitHub のノートはそのままにして、印付きのまとめを「ノート名.conflicted-日時.md」に残す（何も消さない）。
 
+mod history;
 mod linkable;
 mod local_name;
 mod net;
@@ -672,6 +673,8 @@ struct Options {
     /// search を、更新が新しい順にする（--sort new）
     sort_new: bool,
     sort_given: bool,
+    /// read の --history [N]（そのノートの履歴を N 件）。N を省くと 5 件
+    history: Option<usize>,
     /// --help か -h が付いた。何もせずに使い方を出す
     help: bool,
 }
@@ -684,7 +687,7 @@ fn options_help() -> &'static str {
 /// - で始まる引数は、知っているオプションか -- の後ろでなければ受け付けない（場所や言葉として扱うと、
 /// rootlore append --help で「--help.md」ができてしまう）
 fn parse_options(args: &[String]) -> Result<Options> {
-    let mut o = Options { words: vec![], limit: 20, prefix: String::new(), json: false, no_pull: false, base: None, message: None, by: None, model: None, copies: vec![], file: None, sort_new: false, sort_given: false, help: false };
+    let mut o = Options { words: vec![], limit: 20, prefix: String::new(), json: false, no_pull: false, base: None, message: None, by: None, model: None, copies: vec![], file: None, sort_new: false, sort_given: false, history: None, help: false };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -742,6 +745,17 @@ fn parse_options(args: &[String]) -> Result<Options> {
                 };
                 o.sort_given = true;
             }
+            "--history" => {
+                // 次が数字だけなら件数（場所は --history より前に書く）。数字でなければ件数は既定の 5
+                let count = match args.get(i + 1).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
+                    Some(v) => {
+                        i += 1;
+                        v.parse::<usize>().ok().filter(|n| (1..=history::MAX_HISTORY).contains(n))
+                    }
+                    None => Some(history::DEFAULT_HISTORY),
+                };
+                o.history = Some(count.ok_or(format!("--history の件数は 1〜{} にしてください", history::MAX_HISTORY))?);
+            }
             "--no-pull" => o.no_pull = true,
             "--help" | "-h" => {
                 o.help = true;
@@ -777,6 +791,9 @@ fn command_options(command: &str, args: &[String]) -> Result<Options> {
     }
     if (o.by.is_some() || o.model.is_some()) && !o.help && !matches!(command, "write" | "append" | "resolve") {
         return Err(format!("--by と --model は write・append・resolve だけで使えます（rootlore {command} には付けられません。使い方は rootlore --help）"));
+    }
+    if o.history.is_some() && !o.help && command != "read" {
+        return Err(format!("--history は read だけで使えます（rootlore {command} には付けられません。使い方は rootlore --help）"));
     }
     if o.sort_given && !o.help && command != "search" {
         return Err(format!("--sort は search だけで使えます（rootlore {command} には付けられません。使い方は rootlore --help）"));
@@ -926,12 +943,22 @@ fn read(o: &Options) -> Result<()> {
     let data = fs::read(store.notes_dir().join(&name)).map_err(|e| e.to_string())?;
     // UTF-8 でないノートを置き換え文字にして渡すと、それを直して送ったときに元の文字が壊れる
     let text = String::from_utf8(data.clone()).map_err(|_| format!("UTF-8 ではないノートは読めません: {name}"))?;
+    // 履歴は、付けたときだけ GitHub に聞く（付けなければ、これまでどおり手元の写しだけで答える）
+    let past = o.history.map(|n| note_history(&store, &name, n));
     if o.json {
         // sha は、このあと write --base に渡す（読んでから書くまでに GitHub で変わっても、気づける）。
         // 記録の版ではなく、読んだ中身から計算する（ほかの rootlore の取り込みと重なっても、本文と版がずれない）
         let mut out = json!({ "path": name, "sha": git_blob_sha(&data), "text": text });
         if let Some(web) = note_web_link(&name) {
             out["web"] = json!(web);
+        }
+        match &past {
+            Some(Ok(list)) => {
+                out["lastEdit"] = history::last_edit(list).unwrap_or(Value::Null);
+                out["history"] = json!(list);
+            }
+            Some(Err(e)) => out["provenanceError"] = json!(e),
+            None => {}
         }
         println!("{out}");
     } else {
@@ -942,8 +969,32 @@ fn read(o: &Options) -> Result<()> {
         if let Some(web) = note_web_link(&name) {
             eprintln!("Web: {web}");
         }
+        match &past {
+            Some(Ok(list)) if list.is_empty() => eprintln!("履歴: このパスで見つかったコミットはありません"),
+            Some(Ok(list)) => {
+                eprintln!("履歴（このパスでの履歴。名前を変える前は含みません。経路・書き手・モデルは書き手の自己申告）:");
+                for entry in list {
+                    eprintln!("{}", history::line(entry));
+                }
+            }
+            Some(Err(e)) => eprintln!("履歴を取れませんでした（本文は読めています）: {e}"),
+            None => {}
+        }
     }
     Ok(())
+}
+
+/// ノートの履歴を GitHub から読む（read --history）。取れなければ理由を返す（read 自体は成功させる）
+fn note_history(store: &Store, path: &str, count: usize) -> Result<Vec<Value>> {
+    let repo = store.state.repo.as_ref().ok_or("接続先のリポジトリが分かりません（rootlore pull で取り込んでください）")?;
+    let mut api = Api::new()?;
+    api.agent = net::agent(&api.base, history::HISTORY_TIMEOUT).redirects(0).build();
+    let body = json!({ "path": path, "branch": repo.branch, "first": count }).to_string();
+    let response = api.json("POST", "/api/gh/graphql", Some(&body))?;
+    if response["errors"].as_array().is_some_and(|e| e.iter().any(|e| e["type"] == "RATE_LIMITED")) {
+        return Err("GitHub の利用上限に達しました。しばらく待ってから、もう一度試してください".into());
+    }
+    history::entries(&response).ok_or_else(|| "履歴を読めませんでした".to_string())
 }
 
 fn is_sha(text: &str) -> bool {
@@ -1688,7 +1739,9 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   rootlore login --headless      ブラウザが別の PC にあるとき。URL を開いてログインし、最後に開けなかったページの URL を貼る
   rootlore logout                この PC のログインを消す
   rootlore search <言葉…>        取り込んでから探す（空白で区切ると、多くの語に当たったノートが先頭。区切り記号・全半角・大文字小文字・かなの違いは同じ扱い）
-  rootlore read <場所>           取り込んでから読む（例: 0_AgentBrain/INDEX.md）。Web 版で開く URL は標準エラーに「Web: …」と出す（--json は web）
+  rootlore read <場所> [--history [N]]  取り込んでから読む（例: 0_AgentBrain/INDEX.md）。Web 版で開く URL は標準エラーに「Web: …」と出す（--json は web）。
+                                 --history を付けると、そのノートの直近 N 件（標準 5、最大 20）の履歴を GitHub から読み、標準エラーに出す
+                                 （--json は lastEdit と history。取れなければ provenanceError を添えて、本文はそのまま返す）。N は --history の直後に書く
   rootlore list                  ノートの場所の一覧
   rootlore link <場所>           ノートを開くリンクを出す（1行目: Mac アプリで開く rootlore://…、2行目: Web の URL）
   rootlore pull                  取り込むだけ
@@ -1728,6 +1781,8 @@ const HELP: &str = "rootlore — Rootlore の CLI。GitHub が正本の Vault �
   --limit N    search の件数（標準 20）
   --sort new   search を、ノートの最終更新（GitHub の履歴）が新しい順にする（標準は関連順。関連順の上位 100 件の中で並べる）。結果には更新日を出す
   --prefix P   フォルダで絞る（例: 0_AgentBrain/）
+  --history [N] read で、そのノートの履歴（日時・経路・書き手・モデル・見出し）を N 件（標準 5、最大 20）出す。このパスでの履歴で、名前を変える前は含まない。
+               経路・書き手・モデルは書き手の自己申告（GitHub のコミットの Rootlore-Via・Actor・Model）。付けないときは何も変わらず、通信もしない
   --json       機械が読む形で出す
   --no-pull    取り込まずに、前回の写しで答える（最後の取り込みから30秒以内も、取り込まない）。search の関連順では、更新日も GitHub に聞かない。search の関連順では、更新日も GitHub に聞かない
   --base SHA   読んだときの版（read --json の sha。まだないノートは new）。append では省ける
