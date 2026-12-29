@@ -33,17 +33,20 @@ pub fn handle(rest: &str, body: &[u8], expected: Option<&str>, target: &Target) 
         }
     }
     let Ok(body) = serde_json::from_slice::<Value>(body) else { return (400, json!({ "error": "invalid" })) };
+    // 来歴（Worker の worker/provenance.ts と同じ決まり）。不正なら付けないだけで、保存は止めない
+    let by = crate::provenance::parse(body.get("provenance"));
+    let by = by.as_ref();
     let result = match rest {
         "/commit" => match parse_commit(&body) {
-            Some(request) => commit(target, &request),
+            Some(request) => commit(target, &request, by),
             None => return (400, json!({ "error": "invalid" })),
         },
         "/move" => match parse_move(&body) {
-            Some(request) => move_file(target, &request),
+            Some(request) => move_file(target, &request, by),
             None => return (400, json!({ "error": "invalid" })),
         },
         "/delete" => match parse_delete(&body) {
-            Some(request) => delete_file(target, &request),
+            Some(request) => delete_file(target, &request, by),
             None => return (400, json!({ "error": "invalid" })),
         },
         _ => return (404, json!({ "error": "not-found" })),
@@ -300,15 +303,17 @@ enum Found {
 struct GitHub<'a> {
     agent: ureq::Agent,
     target: &'a Target<'a>,
+    /// コミットメッセージの末尾に付ける来歴
+    by: Option<&'a crate::provenance::Provenance>,
 }
 
 impl<'a> GitHub<'a> {
-    fn new(target: &'a Target<'a>) -> Self {
+    fn new(target: &'a Target<'a>, by: Option<&'a crate::provenance::Provenance>) -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(60))
             .build();
-        GitHub { agent, target }
+        GitHub { agent, target, by }
     }
 
     /// 返事の状態が 2xx なら JSON、422 は Ok(None)（ブランチが先に進んだ）、401 は Unauthorized
@@ -393,6 +398,7 @@ impl<'a> GitHub<'a> {
                 Err(reply) => return Ok(Err(reply)),
             };
             let tree = self.json("POST", "/trees", Some(json!({ "base_tree": root, "tree": changes })))?;
+            let message = crate::provenance::with_trailers(&message, self.by);
             let next = self.json("POST", "/commits", Some(json!({ "message": message, "tree": tree["sha"], "parents": [oid] })))?;
             let next_sha = next["sha"].as_str().unwrap_or("").to_string();
             match self.call("PATCH", &format!("/refs/heads/{}", self.ref_path()), Some(json!({ "sha": next_sha, "force": false })))? {
@@ -411,8 +417,8 @@ fn current_sha(found: &Found) -> Option<String> {
     }
 }
 
-fn commit(target: &Target, request: &CommitRequest) -> Result<Reply, Failure> {
-    let gh = GitHub::new(target);
+fn commit(target: &Target, request: &CommitRequest, by: Option<&crate::provenance::Provenance>) -> Result<Reply, Failure> {
+    let gh = GitHub::new(target, by);
     // 中身は先に GitHub に置く（やり直しても同じ blob を使う）
     let mut blobs = Vec::new();
     for file in &request.files {
@@ -467,8 +473,8 @@ fn commit(target: &Target, request: &CommitRequest) -> Result<Reply, Failure> {
     })
 }
 
-fn move_file(target: &Target, (source, destination, base): &(String, String, Option<String>)) -> Result<Reply, Failure> {
-    let gh = GitHub::new(target);
+fn move_file(target: &Target, (source, destination, base): &(String, String, Option<String>), by: Option<&crate::provenance::Provenance>) -> Result<Reply, Failure> {
+    let gh = GitHub::new(target, by);
     let outcome = gh.edit(&[source.as_str(), destination.as_str()], |found| match (&found[0], &found[1], base) {
         (Found::Entry { sha, kind, .. }, Found::Missing, None) if kind == "tree" => Ok((
             vec![
@@ -489,8 +495,8 @@ fn move_file(target: &Target, (source, destination, base): &(String, String, Opt
     Ok(outcome.map(|_| (200, json!({ "moved": true }))).unwrap_or_else(|reply| reply))
 }
 
-fn delete_file(target: &Target, (path, base): &(String, String)) -> Result<Reply, Failure> {
-    let gh = GitHub::new(target);
+fn delete_file(target: &Target, (path, base): &(String, String), by: Option<&crate::provenance::Provenance>) -> Result<Reply, Failure> {
+    let gh = GitHub::new(target, by);
     let outcome = gh.edit(&[path.as_str()], |found| match &found[0] {
         Found::Entry { sha, mode, kind } if kind == "blob" && sha == base => Ok((
             vec![json!({ "path": path, "mode": mode, "type": "blob", "sha": Value::Null })],

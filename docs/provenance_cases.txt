@@ -1,0 +1,58 @@
+# 来歴（worker/provenance.ts）の値の検査。worker/provenance.test.ts（vitest）、cli/src/provenance.rs と desktop/src-tauri/src/provenance.rs（cargo test）が読む。
+# 1行はタブ区切り。種類（actor / model / via）、ok か no、値、（ok のとき）前後の空白を除いたあとの値。
+#   no は、その値を捨てる（actor・model）、または trailer ごと付けない（via）。
+# 値の中の書き方。\n \r \t \0 と \xHH（2桁）・\uHHHH（4桁、16進）はその文字。{字*N} はその字を N 回くり返す（長さの上限の検査用）。
+# actor は制御文字・書式文字（双方向制御、ゼロ幅、BOM、U+00AD など）・行区切りのない UTF-8（日本語の名前も通す）で最大 64 文字（Unicode のコードポイント）。model は ASCII の [A-Za-z0-9 ._:@/+()-] で最大 64 文字。
+actor	ok	human	human
+actor	ok	claude-code	claude-code
+actor	ok	コード工場長	コード工場長
+actor	ok	秘書	秘書
+actor	ok	  Claude Code  	Claude Code
+actor	ok	bot@example (v2)	bot@example (v2)
+actor	ok	{あ*64}	{あ*64}
+actor	ok	{😀*64}	{😀*64}
+actor	no	{あ*65}
+actor	no	{😀*65}
+actor	no	
+actor	no	   
+actor	no	a\nb
+actor	no	a\rb
+actor	no	a\tb
+actor	no	a\0b
+actor	no	a\x7fb
+actor	no	a\x85b
+actor	no	a\u2028b
+actor	no	a\u2029b
+actor	no	a\u202eb
+actor	no	\u202eabc
+actor	no	a\u200bb
+actor	no	a\u200fb
+actor	no	\ufeffabc
+actor	no	abc\ufeff
+actor	no	a\u00adb
+actor	no	a\u2066b
+actor	no	a\u2060b
+actor	ok	全角　空白は中だけ	全角　空白は中だけ
+model	no	\ufeffgpt-6
+model	no	gpt-6\ufeff
+model	no	gpt\u200b-6
+
+model	ok	claude-opus-5-6	claude-opus-5-6
+model	ok	  gpt-6.2-sol  	gpt-6.2-sol
+model	ok	org/model:v1.5+x (beta)@2	org/model:v1.5+x (beta)@2
+model	ok	{a*64}	{a*64}
+model	no	{a*65}
+model	no	
+model	no	モデル
+model	no	a\nb
+model	no	a!b
+model	no	a;b
+via	ok	web
+via	ok	app
+via	ok	cli
+via	ok	mcp
+via	ok	obsidian-sync
+via	no	Web
+via	no	sync
+via	no	
+via	no	web\n

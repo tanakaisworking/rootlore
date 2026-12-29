@@ -72,6 +72,28 @@ All note bodies live in the browser because backlinks, the graph, tags, and full
   - Without the flag, every request gives the same result as before, except that attachments and `.canvas` can now be committed. Commits still delete only conflict copies.
   - The remote MCP's `write` still uses `isWritablePath` (`.md`/`.base` only) and never sends the flag, so an AI cannot write attachments or `.obsidian/`, where `main.js` is code Obsidian runs. The desktop app's direct writes never accept `.obsidian/` either.
 
+### Provenance (who wrote a change)
+
+Added on 2026-12-30. Every write that goes through Rootlore ends its commit message with Git trailers, in a paragraph of their own after the path list (the note text and front matter are never touched):
+
+```
+Rootlore: Journal ほか1件
+
+Journal.md
+Inbox/idea.md
+
+Rootlore-Via: mcp
+Rootlore-Actor: Claude Code
+Rootlore-Model: claude-opus-5-6
+```
+
+- One module decides the rules: `worker/provenance.ts` (`parseProvenance`, `withTrailers`, `parseTrailers`). `Rootlore-Via` is `web`, `app`, `cli`, `mcp`, or `obsidian-sync`. `Rootlore-Actor` is any UTF-8 without control characters (Cc), format characters (Cf, such as the bidirectional controls U+202E, zero-width U+200B–U+200F, and the BOM U+FEFF), line or paragraph separators (U+2028, U+2029), or lone surrogates, trimmed, up to 64 code points. The forbidden characters are checked before trimming so that the three implementations agree, so Japanese bot names work. `Rootlore-Model` is ASCII `[A-Za-z0-9 ._:@/+()-]`, up to 64 characters. The order is always Via, Actor, Model, and only values that exist are written.
+- Clients send a structured `provenance` object next to the existing request fields (they never send trailer text), and the Worker builds the trailers. `/api/gh/commit` adds them in both commit paths (the GraphQL body and the Git Data API path used for skills), and `/api/gh/move` and `/api/gh/delete` add them through `editTree`. The desktop app's direct writes do the same in `desktop/src-tauri/src/direct_write.rs` (rules in `desktop/src-tauri/src/provenance.rs`), and the CLI checks the same rules first (`cli/src/provenance.rs`). The examples in `docs/provenance_cases.txt` are read by the Worker tests (vitest) and by the cargo tests of the CLI and the desktop app, so the three stay the same.
+- Who fills in what: the web page and the desktop page add `via` in one place (`githubApiFetch` in `vault_web_fetch.ts`: `app` inside Tauri, otherwise `web`). For `web`, `app`, and `obsidian-sync` the Worker always writes the actor `human` and no model, whatever the request says. The CLI sends `cli` with `--by`/`--model` or `ROOTLORE_ACTOR`/`ROOTLORE_MODEL` (flag first; a bad flag stops the command, a bad variable warns and is dropped), and sends no actor when none is given because people and AI both use the CLI. `rootlore sync` sends `obsidian-sync` for its commits, moves, and deletes.
+- Remote MCP: `mcp` is set by the Worker and is never accepted from a request body. The actor is the client name the AI app registered with OAuth. MCP reports `clientInfo` only during `initialize` and the Worker is stateless, so the name is read once at consent time (`lookupClient` in `worker/mcp_auth.ts`) and kept in the grant's props as `mcpClient` (cleaned by `actorFromClientName`). Grants made before this change have no name, and then only `Rootlore-Via: mcp` is written. The model comes from the optional `model` argument of `write`, which is the AI's own report, because the protocol has no standard way to learn it.
+- Invalid `actor` and `model` values are dropped and never fail a save. An unknown or disallowed `via` drops all trailers. Old Workers ignore the `provenance` field, and commits made before this change have no trailers, so readers must treat "no trailers" as a normal case.
+- These are self-reported values, not authentication. Anyone with the token could write anything, as with commit messages today. The trailers sit in the Git history, so everyone who can read the repository can read them. They are never part of a shared page, because the shared copy is built from the note text only.
+
 ### CLI sync folder (`rootlore sync`)
 
 - The CLI keeps one folder (the one Obsidian opens) in step with the repository. It is separate from the read-only cache the other CLI commands use; neither reads or writes the other. The code is in `cli/src/sync/`: `plan.rs` decides every action as a pure function of the last synced version (base), the local files, and GitHub; `apply.rs` carries it out and rewrites a local file only if its SHA right before the write still matches the plan.

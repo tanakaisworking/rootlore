@@ -18,6 +18,7 @@ import {
   parseCommitRequest,
 } from "./commit";
 import { githubHeaders } from "./github";
+import { parseProvenance } from "./provenance";
 import { blobsGraphQL, datesGraphQL, MAX_BLOBS, MAX_DATES, type Repo } from "./proxy";
 import { analyze, type Found, rank, round2, searchTerms } from "./search_rank";
 
@@ -152,8 +153,10 @@ export class WriteUnknown extends Error {}
 export async function writeNote(
   token: string,
   repo: NotesRepo,
-  { path, text, sha }: { path: string; text: string; sha?: string | null },
+  { path, text, sha, model }: { path: string; text: string; sha?: string | null; model?: string },
   beforeSend?: BeforeSend,
+  /** 来歴の書き手。OAuth に登録された AI アプリの名前（worker/mcp_auth.ts）。無ければ付けない */
+  actor?: string,
 ) {
   const name = path.endsWith(".md") ? path : path + ".md";
   // Idea.MD のような指定に .md を足すと、別のノート（Idea.MD.md）を作ってしまう
@@ -174,6 +177,9 @@ export async function writeNote(
     message: headline,
   });
   if (!request) throw new NotesError("The note is too large to save (the limit is 1 MB).");
+  // 来歴（コミットメッセージの trailer）。model は AI の自己申告で、不正な値は捨てる。経路 mcp はここだけが付ける
+  const provenance = parseProvenance({ via: "mcp", actor, model }, { allowMcp: true });
+  if (provenance) request.provenance = provenance;
   let outcome;
   try {
     outcome = await commitFiles(token, repo, repo.branch, request, beforeSend);

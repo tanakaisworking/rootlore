@@ -2,20 +2,22 @@
 // 間に誰か（AI など）が書き換えていたら、消さずに 409 を返す。消したファイルも GitHub の履歴には残る。
 // 消してよい場所は file_rules.ts の isEditablePath。.obsidian/ の設定は、CLI の同期が obsidianConfig を付けたときだけ。
 import { isEditablePath, parseObsidianConfig } from "./file_rules";
+import { parseProvenance, type Provenance } from "./provenance";
 import { ApiError, editTree, readJsonRequest } from "./tree_edit";
 import type { Repo } from "./proxy";
 import type { ShareSync } from "./share_sync";
 
-export type DeleteRequest = { path: string; baseSha: string };
+export type DeleteRequest = { path: string; baseSha: string; provenance?: Provenance };
 
 export function parseDeleteRequest(body: unknown): DeleteRequest | null {
   if (!body || typeof body !== "object") return null;
-  const { path, baseSha, obsidianConfig: rawObsidian } = body as Record<string, unknown>;
+  const { path, baseSha, obsidianConfig: rawObsidian, provenance: rawProvenance } = body as Record<string, unknown>;
   const obsidianConfig = parseObsidianConfig(rawObsidian);
   if (obsidianConfig === null) return null;
   if (typeof path !== "string" || !isEditablePath(path, { obsidianConfig }) ||
     typeof baseSha !== "string" || !/^[a-f0-9]{40}$/.test(baseSha)) return null;
-  return { path, baseSha };
+  const provenance = parseProvenance(rawProvenance);
+  return { path, baseSha, ...(provenance ? { provenance } : {}) };
 }
 
 export function deleteFile(token: string, repo: Repo, branch: string, request: DeleteRequest): Promise<boolean> {
@@ -25,7 +27,7 @@ export function deleteFile(token: string, repo: Repo, branch: string, request: D
       message: `Rootlore: Delete ${request.path}`,
       changes: [{ path: request.path, mode: found.mode, type: "blob", sha: null }],
     };
-  });
+  }, undefined, request.provenance);
 }
 
 export async function handleDelete(request: Request, token: string, repo: Repo, branch: string, sync?: ShareSync): Promise<Response> {

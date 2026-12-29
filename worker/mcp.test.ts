@@ -134,6 +134,8 @@ type GitHubState = {
   dates?: Record<string, string> | false | "limited";
   /** 届いたコミットの見出し */
   commits: string[];
+  /** コミットのメッセージの本文（パス一覧と trailer） */
+  bodies: string[];
 };
 
 /** repos: App を入れたリポジトリ（1つなら選ぶ画面を出さずに進む） */
@@ -147,6 +149,7 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
     blobs: { [sha(1)]: "# 11月7日\nRootlore の MCP を足した\n", [sha(2)]: "# 買い物\n牛乳\n" },
     head: "c".repeat(40),
     commits: [],
+    bodies: [],
   };
   const issue = () => {
     state.issued += 1;
@@ -222,6 +225,7 @@ function fakeGitHub(repos = ["notes"]): GitHubState {
             state.blobs[blob] = new TextDecoder().decode(Uint8Array.from(atob(contents), (ch) => ch.charCodeAt(0)));
           }
           state.commits.push(input.message.headline);
+          state.bodies.push(input.message.body);
           state.head = String(state.commits.length).repeat(40).slice(0, 40);
           return Response.json({ data: { createCommitOnBranch: { commit: { oid: state.head } } } });
         }
@@ -653,6 +657,22 @@ test("クライアントの登録は、接続元ごとの回数の上限を超�
   expect(seen).toEqual(["203.0.113.9", "203.0.113.9"]);
 });
 
+
+test("書き込み: コミットに来歴の trailer（経路・AI アプリの名前・自己申告のモデル）が付く", async () => {
+  const env0 = await makeEnv();
+  const github0 = fakeGitHub();
+  const { tokens: tokens0 } = await connect(env0);
+  // 来歴: 経路 mcp、登録された AI アプリの名前、自己申告のモデル。不正なモデルは捨てて保存は成功する
+  expect((await exec(env0, tokens0.access_token, "write", { path: "A", text: "a", model: "claude-opus-5-6" })).isError).toBe(false);
+  expect(github0.bodies.at(-1)).toBe("A.md\n\nRootlore-Via: mcp\nRootlore-Actor: Test App\nRootlore-Model: claude-opus-5-6");
+  expect((await exec(env0, tokens0.access_token, "write", { path: "B", text: "b", model: "x\nRootlore-Via: web" })).isError).toBe(false);
+  expect(github0.bodies.at(-1)).toBe("B.md\n\nRootlore-Via: mcp\nRootlore-Actor: Test App");
+  // 長すぎる model でも、ノートの保存は成功する（Rootlore-Model だけが付かない）
+  expect((await exec(env0, tokens0.access_token, "write", { path: "D", text: "d", model: "m".repeat(100) })).isError).toBe(false);
+  expect(github0.bodies.at(-1)).toBe("D.md\n\nRootlore-Via: mcp\nRootlore-Actor: Test App");
+  expect((await exec(env0, tokens0.access_token, "write", { path: "C", text: "c" })).isError).toBe(false);
+  expect(github0.bodies.at(-1)).toBe("C.md\n\nRootlore-Via: mcp\nRootlore-Actor: Test App");
+});
 
 test("書き込み: 新しいノートを作り、読んだ版から書き換える。読んだあとに変わっていたら上書きしない", async () => {
   const env = await makeEnv();

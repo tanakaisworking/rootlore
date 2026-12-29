@@ -202,3 +202,30 @@ test("the sign-in-again URL skips the sign-in page and still comes back to the o
   );
   expect(loginUrl(undefined, "/.auth/login")).toBe("/.auth/login");
 });
+
+test("writes carry their route (web or app) as provenance; other calls and bodies are left alone", async () => {
+  const sent: (string | undefined)[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    sent.push(init.body as string | undefined);
+    return Response.json({ ok: true });
+  });
+  const json = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: "a.md", baseSha: "x" }) };
+  await githubApiFetch(api, "/delete", json);
+  expect(JSON.parse(sent.pop()!)).toEqual({ path: "a.md", baseSha: "x", provenance: { via: "web" } });
+  // デスクトップアプリの画面（Tauri）では app
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  await githubApiFetch(api, "/commit", { ...json, body: JSON.stringify({ files: [] }) });
+  expect(JSON.parse(sent.pop()!)).toEqual({ files: [], provenance: { via: "app" } });
+  vi.unstubAllGlobals();
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    sent.push(init.body as string | undefined);
+    return Response.json({ ok: true });
+  });
+  // すでにある provenance、JSON でない本文、読み取りの呼び出しはそのまま
+  await githubApiFetch(api, "/move", { ...json, body: JSON.stringify({ provenance: { via: "cli" } }) });
+  expect(JSON.parse(sent.pop()!)).toEqual({ provenance: { via: "cli" } });
+  await githubApiFetch(api, "/commit", { ...json, body: "not json" });
+  expect(sent.pop()).toBe("not json");
+  await githubApiFetch(api, "/graphql", json);
+  expect(JSON.parse(sent.pop()!)).toEqual({ path: "a.md", baseSha: "x" });
+});

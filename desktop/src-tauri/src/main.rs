@@ -16,6 +16,7 @@ mod mcp_config;
 mod menu;
 mod obsidian_sync;
 mod page_link;
+mod provenance;
 #[cfg(windows)]
 mod startup_gate;
 mod store;

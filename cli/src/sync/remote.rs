@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::plan::Shas;
 use super::rules::{sync_rule, Scope};
+use crate::provenance::Provenance;
 use crate::{api_base, fetch_blobs, path_segment, send_raw, Api, Repo, Result, Sent, TreeEntry, LOGIN_NEEDED};
 
 /// 空のリポジトリのとき（デスクトップアプリは「リポジトリが空です」で見分ける。vault_web_obsidian_sync.ts の failureKind）
@@ -69,7 +70,7 @@ fn full_name(repo: &Repo) -> String {
 
 /// 1つのコミットで送る。files は（場所、本文、GitHub の今の版）。obsidian は .obsidian/ を同期しているとき
 pub fn commit(api: &mut Api, repo: &Repo, files: &[(&str, &[u8], Option<&str>)], obsidian: bool) -> Result<Sent> {
-    send_raw(api, files, &[], None, Some(&full_name(repo)), obsidian)
+    send_raw(api, files, &[], None, Some(&full_name(repo)), obsidian, &Provenance::obsidian_sync())
 }
 
 /// 削除・移動の結果
@@ -84,6 +85,8 @@ fn edit(api: &mut Api, repo: &Repo, route: &str, mut body: Value, obsidian: bool
     if obsidian {
         body["obsidianConfig"] = json!(true);
     }
+    // 来歴。Obsidian の同期での削除・移動（Worker がコミットメッセージの trailer にする）
+    body["provenance"] = Provenance::obsidian_sync().to_json();
     let expected = full_name(repo);
     let resp = api.call_allowing("POST", route, &[("X-Rootlore-Repo", &expected)], Some(&body.to_string()), Some(409)).map_err(|e| {
         if e.ends_with("HTTP 412") {

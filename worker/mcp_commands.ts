@@ -22,6 +22,8 @@ export type CommandContext = {
   webUrl?: string;
   /** 書いたノートが公開中なら、公開ページも合わせる（worker/share_sync.ts）。公開機能が無効なら無い */
   shareSync?: ShareSync;
+  /** 来歴の actor。OAuth に登録された AI アプリの名前。古い許可には無い */
+  actor?: string;
 };
 
 /** 返すノートに、Web 版で開く URL（web）を添える。リンクにできない名前には付けない */
@@ -88,11 +90,18 @@ const commands: Record<string, Command> = {
         .nullable()
         .optional()
         .describe("The sha from read. Leave out to create a new note."),
+      model: z
+        .string()
+        // 長さと文字は、ここでは確かめない（Worker の cleanModel が確かめ、不正なら Rootlore-Model だけを付けない。保存は止めない）
+        .optional()
+        .describe(
+          "Your own model id, e.g. claude-opus-5-6. Recorded in the commit as Rootlore-Model so people and other AIs can judge how much to trust this note. It is self-reported; leave it out if you don't know it.",
+        ),
     }),
     example: { path: "Inbox/idea.md", text: "# Idea\n\nWrite things down.", sha: "<sha from read>" },
     run: async (ctx, params) => {
       // 新しく作るときは、送る前に、その場所に残った前の公開を止める（画面の保存と同じ止め方）
-      const written = await writeNote(ctx.token, ctx.repo, params, ctx.shareSync && ((created) => ctx.shareSync!.beforeCommit(created)));
+      const written = await writeNote(ctx.token, ctx.repo, params, ctx.shareSync && ((created) => ctx.shareSync!.beforeCommit(created)), ctx.actor);
       ctx.shareSync?.committed([{ path: written.path, content: base64Of(params.text), sha: written.sha, created: written.created }]);
       return withWeb(ctx, written);
     },

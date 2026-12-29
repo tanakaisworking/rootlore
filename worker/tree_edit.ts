@@ -3,6 +3,7 @@
 // 確かめた後に別のコミットが入ったら、それを取り込んでやり直す（force:false の fast-forward で上書きしない）。
 import { githubHeaders } from "./github";
 import { readLimitedText } from "./file_rules";
+import { withTrailers, type Provenance } from "./provenance";
 import type { Repo } from "./proxy";
 
 /** 移動・削除してよい場所の決まりは file_rules.ts にある */
@@ -25,7 +26,7 @@ export class ApiError extends Error {
  */
 export type BeforeEdit = () => Promise<void>;
 
-export async function editTree(token: string, repo: Repo, branch: string, paths: string[], plan: Plan, beforeEdit?: BeforeEdit): Promise<boolean> {
+export async function editTree(token: string, repo: Repo, branch: string, paths: string[], plan: Plan, beforeEdit?: BeforeEdit, provenance?: Provenance): Promise<boolean> {
   const base = `https://api.github.com/repos/${repo.owner}/${repo.repo}/git`;
   async function api(path: string, method = "GET", body?: unknown): Promise<any> {
     const res = await fetch(base + path, {
@@ -71,7 +72,7 @@ export async function editTree(token: string, repo: Repo, branch: string, paths:
     if (!decided) return false;
     if (beforeEdit) await beforeEdit().catch(() => {});
     const tree = await api("/trees", "POST", { base_tree: root, tree: decided.changes });
-    const next = await api("/commits", "POST", { message: decided.message, tree: tree.sha, parents: [oid] });
+    const next = await api("/commits", "POST", { message: withTrailers(decided.message, provenance), tree: tree.sha, parents: [oid] });
     try {
       await api(refPath, "PATCH", { sha: next.sha, force: false });
       return true;

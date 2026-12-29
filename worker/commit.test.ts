@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   commitFiles,
   commitHeadline,
+  commitMutation,
   gitBlobSha,
   handleCommit,
   headQuery,
@@ -543,5 +544,44 @@ describe("handleCommit", () => {
     const res = await handleCommit(post({ files: [files[0]] }), "t", repo, "main");
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: "refresh" });
+  });
+});
+
+describe("来歴（provenance）", () => {
+  const request = (provenance?: unknown) => parseCommitRequest({ files: [{ path: "a.md", content: b64("x"), baseSha: null }], ...(provenance === undefined ? {} : { provenance }) })!;
+
+  test("a request without provenance gives the same commit message as before", () => {
+    expect(request().provenance).toBeUndefined();
+    const variables = commitMutation(repo, "main", "c1", request()).variables as any;
+    expect(variables.input.message).toEqual({ headline: "Rootlore: a", body: "a.md" });
+  });
+
+  test("provenance is kept after validation, and mcp cannot be claimed in a request", () => {
+    expect(request({ via: "web", actor: "someone" }).provenance).toEqual({ via: "web", actor: "human" });
+    expect(request({ via: "cli", actor: "秘書", model: "claude-sonnet-5-5" }).provenance).toEqual({ via: "cli", actor: "秘書", model: "claude-sonnet-5-5" });
+    expect(request({ via: "mcp", actor: "x" }).provenance).toBeUndefined();
+    expect(request({ via: "nope" }).provenance).toBeUndefined();
+    // 不正な値は捨てるだけで、要求そのものは通る
+    expect(request({ via: "cli", actor: "a\nRootlore-Via: mcp" }).provenance).toEqual({ via: "cli" });
+  });
+
+  test("the trailers go in their own last paragraph of the GraphQL commit body", () => {
+    const variables = commitMutation(repo, "main", "c1", request({ via: "cli", actor: "秘書", model: "m-1" })).variables as any;
+    expect(variables.input.message.headline).toBe("Rootlore: a");
+    expect(variables.input.message.body).toBe("a.md\n\nRootlore-Via: cli\nRootlore-Actor: 秘書\nRootlore-Model: m-1");
+  });
+
+  test("the REST commit (skills) carries the trailers too", async () => {
+    const calls = restMock({
+      "POST /graphql": () => head("c1", null, 2),
+      "GET /repos/me/notes/git/commits/c1": () => ({ tree: { sha: "t1" } }),
+      "POST /repos/me/notes/git/blobs": () => ({ sha: "b1" }),
+      "POST /repos/me/notes/git/trees": () => ({ sha: "t2" }),
+      "POST /repos/me/notes/git/commits": () => ({ sha: "c2" }),
+      "PATCH /repos/me/notes/git/refs/heads/main": () => ({}),
+    });
+    await commitFiles("t", repo, "main", { files: [skillFile], symlinks: [skillLink], deletions: [], provenance: { via: "web", actor: "human" } });
+    const commit = calls.find((call) => call.method === "POST" && call.path === "/repos/me/notes/git/commits")!;
+    expect(commit.body.message).toBe("Rootlore: SKILL\n\n.claude/skills/okf/SKILL.md\n.agents/skills/okf\n\nRootlore-Via: web\nRootlore-Actor: human");
   });
 });

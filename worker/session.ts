@@ -14,6 +14,8 @@ export type Session = {
   refreshToken: string;
   /** epoch ms */
   refreshTokenExpiresAt: number;
+  /** MCP の許可に結び付けた、AI アプリの登録名（worker/mcp_auth.ts）。来歴の actor に使う。古い許可には無い */
+  mcpClient?: string;
 };
 
 const encoder = new TextEncoder();

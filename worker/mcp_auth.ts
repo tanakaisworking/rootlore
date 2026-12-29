@@ -13,6 +13,7 @@ import {
 import type { Context } from "hono";
 import type { Env } from "./env";
 import { consentPage, desktopReturnPage, messageFor, messages, pageCsp, pageLang, postedFromOtherSite } from "./pages";
+import { actorFromClientName } from "./provenance";
 import { randomToken, seal, unseal, type Session } from "./session";
 
 /** ノートを読む権限。MCP の口を使うのに必ず要る */
@@ -107,13 +108,16 @@ export async function finishMcpLogin(c: C, session: Session, id: string): Promis
   if (raw) await c.env.APP_KV.delete(key);
   const request = raw ? await unseal<AuthRequest>(raw, c.env.SESSION_SECRET) : null;
   if (!request) return failed(c, "mcpExpired");
+  // 登録された AI アプリの名前を、来歴の actor に使う。取れなくても許可は進める
+  const client = await c.env.OAUTH_PROVIDER.lookupClient(request.clientId).catch(() => null);
+  const mcpClient = actorFromClientName(client?.clientName);
   const { redirectTo } = await c.env.OAUTH_PROVIDER.completeAuthorization({
     request,
     userId: session.login,
     metadata: {},
     scope: request.scope,
     // MCP の口（worker/mcp.ts）が ctx.props として受け取る。ライブラリが暗号化して置く
-    props: session,
+    props: mcpClient ? { ...session, mcpClient } : session,
   });
   // 302 で返すと、同意の画面のフォームの続きとして CSP（form-action）に止められる。アプリと CLI のログインと同じ戻る画面にする
   return html(c, desktopReturnPage(lang(c), redirectTo), 200);

@@ -3,20 +3,22 @@
 // （読んだときの版を突き合わせる必要がない）。中のファイルの数に関係なく1回のコミットになる。
 // 動かしてよい場所は file_rules.ts の isEditablePath（削除と同じ）。.obsidian/ の設定は、CLI の同期が obsidianConfig を付けたときだけ。
 import { isEditablePath, parseObsidianConfig } from "./file_rules";
+import { parseProvenance, type Provenance } from "./provenance";
 import { ApiError, editTree, readJsonRequest, type BeforeEdit } from "./tree_edit";
 import type { Repo } from "./proxy";
 import type { ShareSync } from "./share_sync";
 
 export type MoveRequest =
-  | { source: string; destination: string; baseSha: string; folder?: false }
-  | { source: string; destination: string; folder: true };
+  | { source: string; destination: string; baseSha: string; folder?: false; provenance?: Provenance }
+  | { source: string; destination: string; folder: true; provenance?: Provenance };
 
 /** 移動できる場所の決まりは file_rules.ts の isEditablePath（削除と同じ） */
 export const isMovablePath = isEditablePath;
 
 export function parseMoveRequest(body: unknown): MoveRequest | null {
   if (!body || typeof body !== "object") return null;
-  const { source, destination, baseSha, folder, obsidianConfig: rawObsidian } = body as Record<string, unknown>;
+  const { source, destination, baseSha, folder, obsidianConfig: rawObsidian, provenance: rawProvenance } = body as Record<string, unknown>;
+  const provenance = parseProvenance(rawProvenance);
   const obsidianConfig = parseObsidianConfig(rawObsidian);
   if (obsidianConfig === null) return null;
   const editable = (path: string) => isEditablePath(path, { obsidianConfig });
@@ -26,10 +28,10 @@ export function parseMoveRequest(body: unknown): MoveRequest | null {
   if (folder === true) {
     // フォルダごとの移動は、隠しフォルダ（.obsidian/ を含む）には使えない
     if (!isEditablePath(source) || !isEditablePath(destination)) return null;
-    return { source, destination, folder: true };
+    return { source, destination, folder: true, ...(provenance ? { provenance } : {}) };
   }
   if (typeof baseSha !== "string" || !/^[a-f0-9]{40}$/.test(baseSha)) return null;
-  return { source, destination, baseSha };
+  return { source, destination, baseSha, ...(provenance ? { provenance } : {}) };
 }
 
 export function moveFile(token: string, repo: Repo, branch: string, move: MoveRequest, beforeEdit?: BeforeEdit): Promise<boolean> {
@@ -52,7 +54,7 @@ export function moveFile(token: string, repo: Repo, branch: string, move: MoveRe
         { path: move.destination, mode: source.mode, type: "blob", sha: source.sha },
       ],
     };
-  }, beforeEdit);
+  }, beforeEdit, move.provenance);
 }
 
 export async function handleMove(request: Request, token: string, repo: Repo, branch: string, sync?: ShareSync): Promise<Response> {
