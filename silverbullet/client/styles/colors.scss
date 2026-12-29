@@ -439,7 +439,8 @@ tbody tr:nth-of-type(even) {
 }
 
 .sb-strong {
-  font-weight: 900;
+  // 900 だと Mac の日本語フォント（ヒラギノ角ゴ W9）が極太になり、画数の多い字が潰れて読めない
+  font-weight: 700;
 }
 
 .sb-sub {
