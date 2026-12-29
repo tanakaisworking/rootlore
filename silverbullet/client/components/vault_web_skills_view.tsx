@@ -137,7 +137,7 @@ export function SkillsView({
         return (
           <section className="vw-skill-group" key={group.id}>
             <div className="vw-skill-group-head">
-              <h3 className="vw-skill-group-title">{group.title}</h3>
+              <h4 className="vw-skill-group-title">{group.title}</h4>
               <p className="vw-skill-group-note">{group.note}</p>
             </div>
             {items.map((skill) => {

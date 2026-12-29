@@ -13,6 +13,7 @@ import {
   readFontSize,
   readRepoDetails,
   registerVaultWebDialogCommands,
+  settingsScrollTargetId,
   vaultWebPageFor,
   vaultWebPageText,
   vaultWebTopBarName,
@@ -190,4 +191,13 @@ test("要望のフォームは /api/feedback に JSON で送り、結果を画�
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test("コマンドと直接のアドレスで着く欄は、ページと接続の有無で決まる", () => {
+  expect(settingsScrollTargetId("settings", true)).toBeUndefined();
+  expect(settingsScrollTargetId("account", true)).toBe("vw-settings-account");
+  // 未接続の人は、ログインの入口（接続の欄）へ着く
+  expect(settingsScrollTargetId("account", false)).toBe("vw-settings-connect");
+  expect(settingsScrollTargetId("skills", false)).toBe("vw-settings-skills");
+  expect(settingsScrollTargetId("feedback", true)).toBe("vw-settings-feedback");
 });

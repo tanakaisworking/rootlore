@@ -428,20 +428,45 @@ const settingsSectionIds: Partial<Record<VaultWebPage, string>> = {
   feedback: "vw-settings-feedback",
 };
 
-/** 設定の画面の中の、その欄の先頭までスクロールする。戻り値は予約の取り消し */
-function scrollToSettingsSection(page: VaultWebPage): (() => void) | undefined {
-  const id = settingsSectionIds[page];
+/**
+ * そのページ（コマンドや直接のアドレス）で着く欄の id。設定そのものは先頭のまま（undefined）。
+ * 未接続のアカウントは、ログインの入口（接続の欄）がアカウントの欄の上にあるので、そこへ着く
+ */
+export function settingsScrollTargetId(page: VaultWebPage, connected: boolean): string | undefined {
+  if (page === "account" && !connected) return "vw-settings-connect";
+  return settingsSectionIds[page];
+}
+
+/** 設定の画面の中の、その欄の先頭まで動かし、フォーカスも移す（キーボードと読み上げの利用者が着いた場所を知るため） */
+function goToSettingsSection(id: string): void {
+  const section = document.getElementById(id);
+  if (!section) return;
+  section.scrollIntoView({ block: "start" });
+  section.tabIndex = -1;
+  section.focus({ preventScroll: true });
+}
+
+/**
+ * ページを開いたら、その欄まで動かす。欄の中身は読み込みで高さが変わるので、少し待ってもう一度合わせる。
+ * 2回目は、利用者が自分でスクロールや入力を始めていたら行わない。戻り値は予約の取り消し
+ */
+function scrollToSettingsSection(page: VaultWebPage, connected: boolean): (() => void) | undefined {
+  const id = settingsScrollTargetId(page, connected);
   if (!id) return undefined;
-  // 未接続のときは、ログインの入り口（接続の欄）がアカウントの欄の上にあるので、そこへ着く
-  const go = () => {
-    const connect = page === "account" ? document.getElementById("vw-settings-connect") : null;
-    (connect ?? document.getElementById(id))?.scrollIntoView({ block: "start" });
+  let touched = false;
+  const touch = () => {
+    touched = true;
   };
-  const first = requestAnimationFrame(go);
-  const second = setTimeout(go, 500);
+  const events = ["wheel", "touchstart", "keydown", "mousedown"] as const;
+  for (const name of events) addEventListener(name, touch, { once: true, passive: true });
+  const first = requestAnimationFrame(() => goToSettingsSection(id));
+  const second = setTimeout(() => {
+    if (!touched) goToSettingsSection(id);
+  }, 500);
   return () => {
     cancelAnimationFrame(first);
     clearTimeout(second);
+    for (const name of events) removeEventListener(name, touch);
   };
 }
 
@@ -449,7 +474,7 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
   const [scheme, setScheme] = useState(currentColorScheme(client));
   // アカウント・スキル・要望のコマンドや直接のアドレスで開いたら、その欄までスクロールする。
   // 欄の中身は読み込みで高さが変わるので、少し待ってもう一度合わせる
-  useEffect(() => scrollToSettingsSection(focus), [focus]);
+  useEffect(() => scrollToSettingsSection(focus, !!client.bootConfig.githubRepo), [focus]);
   const [fontSize, setFontSize] = useState(readFontSize(storage()));
   const [accent, setAccent] = useState(readAccent(storage()));
   const [errorReports, setErrorReports] = useState(errorReportsEnabled() ? "on" : "off");
@@ -526,7 +551,15 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
       {/* Obsidian で編集する同期フォルダ（デスクトップ版だけ。同期は CLI の常駐が続ける） */}
       {isDesktopApp() && <ObsidianSyncSection client={client} />}
       <SettingsSection id="vw-settings-skills" icon={<Package size={16} />} title={t("スキル", "Skills")}>
-        <SkillsView client={client} onConnect={() => void openVaultWebPage(client, "account")} />
+        <SkillsView
+          client={client}
+          onConnect={() => {
+            // いまがアカウントの場所のままだと遷移は何も起きないので、欄へは直接動かす
+            void openVaultWebPage(client, "account").catch((e) => client.reportError(e, "open page"));
+            const id = settingsScrollTargetId("account", !!client.bootConfig.githubRepo);
+            if (id) goToSettingsSection(id);
+          }}
+        />
       </SettingsSection>
       <SettingsSection id="vw-settings-feedback" icon={<Send size={16} />} title={t("要望", "Feedback")}>
         <FeedbackView />

@@ -1854,6 +1854,11 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   margin-top: 20px;
   border-top: 1px solid var(--panel-border-color);
 
+  // コマンドで着いたときにフォーカスを移す（vault_web_dialogs.tsx）。枠は出さない
+  &:focus {
+    outline: none;
+  }
+
   h3 {
     margin: 0 0 10px;
     font-size: 16px;
