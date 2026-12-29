@@ -3,6 +3,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import { acceptCompletion, closeCompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from "@codemirror/commands";
 import { sync } from "@silverbulletmd/silverbullet/syscalls";
+import { notFoundError } from "@silverbulletmd/silverbullet/constants";
 import type { Client } from "./client.ts";
 import { customEnterCommand } from "./codemirror/markdown_enter.ts";
 import { diffAndPrepareChanges } from "./codemirror/cm_util.ts";
@@ -105,7 +106,7 @@ export class InlineNoteEditor {
     if (this.client.undoHistoryCompartment) view.dispatch({ effects: this.client.undoHistoryCompartment.reconfigure(history()) });
   }
 
-  /** auto: ノートを開いたときに自動で始める（入力欄に移らず、読み込み中の判定も画面側に任せる。失敗しても通知を出さない） */
+  /** auto: ノートを開いたときに自動で始める（入力欄に移らず、読み込み中の判定も画面側に任せる。失敗したときは理由を知らせる） */
   async begin(path: string, { auto = false }: { auto?: boolean } = {}): Promise<boolean> {
     const repo = this.client.bootConfig.githubRepo;
     if (!repo || this.pending || (!auto && this.client.ui.viewState?.isLoading) || !path.endsWith(".md") || path.startsWith("Library/Std/")) return false;
@@ -233,7 +234,8 @@ export class InlineNoteEditor {
       this.persist();
       this.emit();
     } catch (e) {
-      this.client.reportError(e, "refresh inline note");
+      // 外で消されたノートは想定内。ほかは報告する
+      if (!(e instanceof Error && e.message === notFoundError.message)) this.client.reportError(e, "refresh inline note");
     }
   }
   private end() {
@@ -262,6 +264,8 @@ export class InlineNoteEditor {
       const result = await saveNote(`${document.baseURI.replace(/\/*$/, "")}/api/gh`, repo, state.path, state.base, sentText);
       committed = result.status === "saved";
       if (state.text !== sentText) { this.persist(); throw new Error("Note changed while saving"); }
+      // 送った本文がそのまま確定した。あとの同期や読み直しが失敗しても「未保存」に戻らないよう、先に基準を進める
+      if (result.status === "saved" && !result.merged) state.base = { text: sentText, sha: result.sha };
       if (result.status === "conflict") {
         state.base = result.base; state.text = result.text; state.conflict = true;
         writeDraft({ repo, path: state.path }, state.draftId, { text: state.text, base: state.base, savedAt: Date.now() });
