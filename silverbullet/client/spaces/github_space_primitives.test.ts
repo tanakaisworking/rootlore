@@ -328,6 +328,9 @@ test("繋いだあとは、見本を出さない", async () => {
     if (url.endsWith("/manifest.json")) {
       return Response.json([
         { name: "Library/Std/Config.md", size: 3, created: 1, lastModified: 1, contentType: "text/markdown", perm: "ro" },
+        // 実際の同梱の一覧には、見本のファイルも入っている
+        { name: "Library/Std/Rootlore/Demo/ja/はじめに.md", size: 5, created: 1, lastModified: 1, contentType: "text/markdown", perm: "ro" },
+        { name: "Library/Std/Rootlore/Demo/en/Getting started.md", size: 5, created: 1, lastModified: 1, contentType: "text/markdown", perm: "ro" },
       ]);
     }
     if (url.includes("/git/trees/")) return Response.json({ truncated: false, tree: [] }, { headers: { ETag: '"e"' } });

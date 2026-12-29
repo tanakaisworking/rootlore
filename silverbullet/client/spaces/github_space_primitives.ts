@@ -134,6 +134,9 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
     await this.kv.batchSet([{ key: seenKey, value: this.seen }]);
     await this.schedulePrefetch(files);
     for (const meta of (await this.loadStd()).values()) {
+      // 同梱の見本（Demo/ja・Demo/en）は、繋いでいない人にだけ見せる。
+      // 繋いだ人の一覧・検索・知識マップには混ぜない
+      if (meta.name.startsWith(`${stdLibPrefix}Rootlore/Demo/`)) continue;
       files.push(meta);
     }
     return files;
