@@ -293,7 +293,7 @@ function ContributionGraph({ days, selected }: { days: ActivityDay[]; selected?:
                 key={d.date}
                 className="vw-contrib-day"
                 role="button"
-                tabIndex={d.date === tabbable ? 0 : -1}
+                tabindex={d.date === tabbable ? 0 : -1}
                 aria-pressed={d.date === selected}
                 aria-label={label}
                 data-date={d.date}
