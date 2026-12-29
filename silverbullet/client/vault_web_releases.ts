@@ -6,6 +6,20 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.28",
+    date: "2026-12-30",
+    ja: [
+      "ノートを開いて「編集履歴」を押すと、そのノートを最後に編集した人と経路、直近の編集の一覧を見られるようになりました。書き手やモデルは書き込んだ側の自己申告です。",
+      "日本語の太字が潰れて読みにくかったので、太さを標準の太字にしました。",
+      "左のサイドバー上部のアイコン行の下にあった区切り線を消しました。",
+    ],
+    en: [
+      "Open a note and press Edit history to see who last edited it, how, and a list of recent edits. The writer and model are reported by whoever wrote the change.",
+      "Bold Japanese text was too heavy to read, so it now uses the regular bold weight.",
+      "Removed the divider line below the icon row at the top of the left sidebar.",
+    ],
+  },
+  {
     version: "0.0.27",
     date: "2026-12-30",
     ja: [
