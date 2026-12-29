@@ -4,18 +4,11 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Client } from "../client.ts";
-import { encodePageURI, type Path } from "@silverbulletmd/silverbullet/lib/ref";
 import { t } from "../vault_web_i18n.ts";
 import { PageFrame } from "./vault_web_page_frame.tsx";
 import { ConnectButton } from "./vault_web_connect_card.tsx";
-import {
-  type CommitDetail,
-  dateFormat,
-  FILES_PER_COMMIT,
-  getHomeState,
-  type HomeState,
-  subscribeHome,
-} from "../vault_web_home.ts";
+import { getHomeState, type HomeState, selectDay, subscribeHome } from "../vault_web_home.ts";
+import { RecentUpdates } from "./vault_web_home_timeline.tsx";
 import { type ActivityDay, activityDays, niceMax } from "../vault_web_activity.ts";
 import { type Growth, growthFolders } from "../vault_web_growth.ts";
 import { folderColor, folderName, notesCount } from "../vault_web_folder_legend.ts";
@@ -39,7 +32,7 @@ export function HomeView({ client }: { client: Client }) {
     <PageFrame title={t("ホーム", "Home")} className="vw-home">
         <Section title={t("更新の記録", "Contributions")}>
           {days ? (
-            <ContributionGraph days={days} />
+            <ContributionGraph days={days} selected={state.day} />
           ) : (
             <ActivityStatus activity={state.activity} />
           )}
@@ -52,7 +45,7 @@ export function HomeView({ client }: { client: Client }) {
           )}
         </Section>
         <Section title={t("最近の更新", "Recent updates")}>
-          <RecentUpdates client={client} commits={state.commits} />
+          <RecentUpdates client={client} state={state} />
         </Section>
         <Section
           title={t("知識マップ", "Knowledge map")}
@@ -184,97 +177,6 @@ function Note({ children }: { children: ComponentChildren }) {
   return <p className="vw-home-note">{children}</p>;
 }
 
-// --- 最近の更新 ---
-
-/** 1件のコミットで名前を出すファイルの数。ほかは「ほか○件」 */
-const FILES_SHOWN = 3;
-
-function RecentUpdates({
-  client,
-  commits,
-}: {
-  client: Client;
-  commits: CommitDetail[] | null | undefined;
-}) {
-  if (commits === undefined) return <Note>{t("読み込み中…", "Loading…")}</Note>;
-  if (commits === null) {
-    return (
-      <Note>
-        {t(
-          "更新履歴を取得できませんでした。サイドバーの「最新の状態に更新」から再度お試しください。",
-          "Couldn't load recent updates. Try again with Refresh from GitHub in the sidebar.",
-        )}
-      </Note>
-    );
-  }
-  if (commits.length === 0) {
-    return <Note>{t("更新履歴はまだありません。", "No updates yet.")}</Note>;
-  }
-  return (
-    <ol className="vw-home-commits">
-      {commits.map((c) => (
-        <CommitItem key={c.sha} client={client} commit={c} />
-      ))}
-    </ol>
-  );
-}
-
-function CommitItem({ client, commit }: { client: Client; commit: CommitDetail }) {
-  const title =
-    commit.commit.message.split("\n")[0]!.trim() || t("（コメントなし）", "(no message)");
-  const when = commit.commit.author?.date
-    ? dateFormat.format(new Date(commit.commit.author.date))
-    : "";
-  // ノートを先に並べる
-  const all = [...(commit.files ?? [])].sort(
-    (a, b) => Number(b.filename.endsWith(".md")) - Number(a.filename.endsWith(".md")),
-  );
-  const files = all.slice(0, FILES_SHOWN);
-  const rest = all.length - files.length;
-  // 取った数が上限に届いていたら、実際にはもっと多い
-  const restLabel = all.length > FILES_PER_COMMIT
-    ? t(`ほか${rest}件以上`, `+${rest} more`)
-    : t(`ほか${rest}件`, `+${rest} more`);
-  return (
-    <li className="vw-home-commit">
-      <div className="vw-home-commit-line">
-        <span className="vw-home-commit-date">{when}</span>
-        <span className="vw-home-commit-title" title={title}>{title}</span>
-      </div>
-      {files.length > 0 && (
-        <div className="vw-home-files">
-          {files.map((f) => {
-            const isNote = f.filename.endsWith(".md");
-            const name = isNote ? f.filename.slice(0, -3) : f.filename;
-            const base = name.slice(name.lastIndexOf("/") + 1);
-            if (f.status === "removed") {
-              return <s key={f.filename} title={f.filename}>{base}</s>;
-            }
-            if (!isNote) {
-              return <span key={f.filename} title={f.filename}>{base}</span>;
-            }
-            return (
-              <a
-                key={f.filename}
-                href={encodePageURI(name)}
-                title={f.filename}
-                onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-                  e.preventDefault();
-                  void client.navigate({ path: f.filename as Path });
-                }}
-              >
-                {base}
-              </a>
-            );
-          })}
-          {rest > 0 && <span className="vw-home-file-more">{restLabel}</span>}
-        </div>
-      )}
-    </li>
-  );
-}
-
 // --- 草のグラフとグロースグラフ ---
 
 function ActivityStatus({ activity }: { activity: HomeState["activity"] }) {
@@ -333,12 +235,25 @@ const GAP = 3;
 const LEFT = 28;
 const TOP = 16;
 
-function ContributionGraph({ days }: { days: ActivityDay[] }) {
+function ContributionGraph({ days, selected }: { days: ActivityDay[]; selected?: string }) {
   const total = days.reduce((sum, d) => sum + d.count, 0);
   const columns = Math.max(...days.map((d) => d.column)) + 1;
   const width = LEFT + columns * (CELL + GAP);
   const height = TOP + 7 * (CELL + GAP);
   const weekdays = t("日月火水木金土", "SMTWTFS");
+  // Tab で止まるのは選んだ日（無ければ最後の日）だけ。ほかの日へは矢印キーで動く（365 個を Tab で通らせない）
+  const tabbable = days.some((d) => d.date === selected) ? selected : days[days.length - 1]?.date;
+  const moveFocus = (e: KeyboardEvent, index: number) => {
+    // 日は週ごとの列（日曜から土曜）の順に並ぶ。上下は前後の日、左右は 7 日ずれた日
+    const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 }[e.key];
+    if (step === undefined) return false;
+    const next = days[index + step];
+    if (!next) return true;
+    e.preventDefault();
+    const svg = (e.currentTarget as Element).closest("svg");
+    (svg?.querySelector('[data-date="' + next.date + '"]') as SVGElement | null)?.focus();
+    return true;
+  };
   return (
     <div>
       <p className="vw-home-summary">
@@ -368,26 +283,47 @@ function ContributionGraph({ days }: { days: ActivityDay[] }) {
               {t(weekdays[row]!, ["", "Mon", "", "Wed", "", "Fri", ""][row]!)}
             </text>
           ))}
-          {days.map((d) => (
-            <rect
-              key={d.date}
-              x={LEFT + d.column * (CELL + GAP)}
-              y={TOP + d.row * (CELL + GAP)}
-              width={CELL}
-              height={CELL}
-              rx={2}
-              className={`vw-contrib-cell vw-level-${d.level}`}
-            >
-              <title>
-                {t(
-                  `${dayFormat.format(new Date(d.date))}: ${updates(d.count)}`,
-                  `${updates(d.count)} on ${dayFormat.format(new Date(d.date))}`,
-                )}
-              </title>
-            </rect>
-          ))}
+          {days.map((d, index) => {
+            const label = t(
+              `${dayFormat.format(new Date(d.date))}: ${updates(d.count)}`,
+              `${updates(d.count)} on ${dayFormat.format(new Date(d.date))}`,
+            );
+            return (
+              <g
+                key={d.date}
+                className="vw-contrib-day"
+                role="button"
+                tabIndex={d.date === tabbable ? 0 : -1}
+                aria-pressed={d.date === selected}
+                aria-label={label}
+                data-date={d.date}
+                onClick={() => void selectDay(d.date)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    void selectDay(d.date);
+                  } else moveFocus(e, index);
+                }}
+              >
+                <rect
+                  x={LEFT + d.column * (CELL + GAP)}
+                  y={TOP + d.row * (CELL + GAP)}
+                  width={CELL}
+                  height={CELL}
+                  rx={2}
+                  className={`vw-contrib-cell vw-level-${d.level}`}
+                />
+                <title>{label}</title>
+              </g>
+            );
+          })}
         </svg>
       </div>
+      <p className="vw-home-note">
+        {selected
+          ? t("日を選んでいます。もう一度押すと全期間に戻ります。", "A day is selected. Press it again to show all.")
+          : t("日を押すと、その日の更新だけを下に表示します（UTC）。", "Press a day to show only its updates below (UTC).")}
+      </p>
       <div className="vw-contrib-legend" aria-hidden="true">
         {t("少ない", "Less")}
         {[0, 1, 2, 3, 4].map((level) => (
