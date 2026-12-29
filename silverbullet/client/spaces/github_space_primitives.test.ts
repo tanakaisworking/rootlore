@@ -328,9 +328,14 @@ test("繋いだあとは、見本を出さない", async () => {
     if (url.endsWith("/manifest.json")) {
       return Response.json([
         { name: "Library/Std/Config.md", size: 3, created: 1, lastModified: 1, contentType: "text/markdown", perm: "ro" },
+        // 実際の同梱の一覧には、見本のファイルも入っている
+        { name: "Library/Std/Rootlore/Demo/ja/はじめに.md", size: 5, created: 1, lastModified: 1, contentType: "text/markdown", perm: "ro" },
+        { name: "Library/Std/Rootlore/Demo/en/Getting started.md", size: 5, created: 1, lastModified: 1, contentType: "text/markdown", perm: "ro" },
       ]);
     }
     if (url.includes("/git/trees/")) return Response.json({ truncated: false, tree: [] }, { headers: { ETag: '"e"' } });
+    // 一覧から外しても、同梱の見本の本文はパスを指定すれば読める
+    if (decodeURIComponent(url).endsWith("/Library/Std/Rootlore/Demo/ja/はじめに.md")) return new Response("にほんご");
     return new Response("nope", { status: 404 });
   });
   const connected = new GitHubSpacePrimitives(
@@ -344,4 +349,7 @@ test("繋いだあとは、見本を出さない", async () => {
   const names = (await connected.fetchFileList()).map((f) => f.name);
   expect(names.some((n) => n.includes("/Rootlore/Demo/"))).toBe(false);
   expect(names).toContain("Library/Std/Config.md");
+  // 一覧から外しても、同梱の見本はパスを指定すれば読める（直接 URL を壊さない）
+  const { data } = await connected.readFile("Library/Std/Rootlore/Demo/ja/はじめに.md");
+  expect(new TextDecoder().decode(data)).toBe("にほんご");
 });

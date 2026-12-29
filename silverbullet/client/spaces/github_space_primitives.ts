@@ -20,6 +20,9 @@ import type { KvPrimitives } from "../data/kv_primitives.ts";
 import { stdLibPrefix } from "./constants.ts";
 import type { SpacePrimitives } from "./space_primitives.ts";
 
+/** 同梱の見本（Demo/ja・Demo/en）の置き場。見本の出し分けはすべてこれを使う */
+const demoRootPrefix = `${stdLibPrefix}Rootlore/Demo/`;
+
 export type GitHubRepoConfig = {
   owner: string;
   repo: string;
@@ -120,7 +123,7 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
       // 同梱の一覧には、見本のファイルが元の名前（Demo/ja/…、Demo/en/…）で入っている。
       // そのまま出すと両方の言語が出てしまうので、見本は下で言語に合わせて入れ直す
       const std = [...(await this.loadStd()).values()].filter(
-        (meta) => !meta.name.startsWith(`${stdLibPrefix}Rootlore/Demo/`),
+        (meta) => !meta.name.startsWith(demoRootPrefix),
       );
       // 見本は「はじめに」と「デモ」の2つだけを、一覧の上のほうに出す
       return [...std, ...(await this.demoFiles())];
@@ -134,6 +137,9 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
     await this.kv.batchSet([{ key: seenKey, value: this.seen }]);
     await this.schedulePrefetch(files);
     for (const meta of (await this.loadStd()).values()) {
+      // 同梱の見本（Demo/ja・Demo/en）は、繋いでいない人にだけ見せる。
+      // 繋いだ人の一覧・検索・知識マップには混ぜない
+      if (meta.name.startsWith(demoRootPrefix)) continue;
       files.push(meta);
     }
     return files;
@@ -326,7 +332,7 @@ export class GitHubSpacePrimitives implements SpacePrimitives {
 
   private demoPrefix(): string {
     const lang = this.uiLanguage === "en" ? "en" : "ja";
-    return `${stdLibPrefix}Rootlore/Demo/${lang}/`;
+    return `${demoRootPrefix}${lang}/`;
   }
 
   /**
