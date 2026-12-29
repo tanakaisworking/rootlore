@@ -6,6 +6,20 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.29",
+    date: "2026-12-30",
+    ja: [
+      "ノートを開くと、鉛筆ボタンを押さなくてもそのまま文字を打てるようになりました。保存を押すまで GitHub には確定されません。変更があるときだけ右上に「キャンセル」と「保存」が出ます。キャンセルは最後に保存した内容に戻します。",
+      "保存しないままほかのページへ移ろうとしたり、ウインドウを閉じたり、アプリを終了しようとすると、「変更が失われます」の確認が出て、保存するか編集に戻るかを選べます。",
+      "ホームが、ノートの書き手や経路がわかるタイムラインになり、草の日付を押して絞り込めるようになりました。",
+    ],
+    en: [
+      "Open a note and start typing right away, without pressing the pencil button. Nothing is committed to GitHub until you press Save. Cancel and Save appear at the top right only when there are changes, and Cancel returns to the last saved text.",
+      "If you try to leave for another page, close the window or quit the app with unsaved changes, a confirmation asks whether to save or go back to editing.",
+      "Home is now a timeline showing who or what wrote each change and how, and you can filter it by clicking a day in the activity grid.",
+    ],
+  },
+  {
     version: "0.0.28",
     date: "2026-12-30",
     ja: [
