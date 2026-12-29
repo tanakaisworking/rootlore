@@ -108,7 +108,9 @@ export function RecentUpdates({ client, state }: { client: Client; state: HomeSt
             )}
         </Note>
       ) : source.length === 0 ? (
-        <Note>{t("更新履歴はまだありません。", "No updates yet.")}</Note>
+        <Note>
+          {state.day ? t("この日の更新はありません。", "No updates on this day.") : t("更新履歴はまだありません。", "No updates yet.")}
+        </Note>
       ) : groups.length === 0 ? (
         <Note>{t("この書き手の更新はありません。", "No updates from this kind of writer.")}</Note>
       ) : (

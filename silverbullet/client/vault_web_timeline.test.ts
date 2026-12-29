@@ -50,7 +50,7 @@ test("an old Rootlore commit without a trailer still lists its paths, other comm
 
 test("a message with no trailer falls back to the author name", () => {
   const c = toTimelineCommit(raw("update"));
-  expect(c).toEqual({ sha: "s", title: "update", date: at(0), author: "kota" });
+  expect(c).toEqual({ sha: "s", title: "update", date: at(0), committed: at(1), author: "kota" });
   expect(parseTrailers("a\n\nRootlore-Via: unknown-route")).toBeUndefined();
   expect(writerKind(c)).toBe("unknown");
   expect(badgeLabel(c)).toBeUndefined();
@@ -151,3 +151,9 @@ test("preferences are stored per repository on the device and bad values fall ba
   expect(readPrefs(storage, repo).badges).toBe(true);
 });
 
+
+test("keeps the committer time and does not read an ordinary description as a path list", () => {
+  expect(toTimelineCommit(raw("Rootlore: a\n\na.md")).committed).toBe(at(1));
+  expect(toTimelineCommit(raw("Rootlore: a\n\nこの変更では設定を直しました。\n次に確認します。")).paths).toBeUndefined();
+  expect(toTimelineCommit(raw("Rootlore: a\n\nRootlore-Via: web\nRootlore-Actor: human\n\nRootlore-Via: cli")).paths).toBeUndefined();
+});

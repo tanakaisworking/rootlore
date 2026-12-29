@@ -12,6 +12,8 @@ export type TimelineCommit = {
   title: string;
   /** 作者の日時（ISO）。無ければコミッターの日時 */
   date: string;
+  /** コミッターの日時（ISO）。GitHub の since / until はこの日時で数えるので、「さらに表示」の続きの位置に使う */
+  committed?: string;
   /** GitHub の作者名。来歴の無い古いコミットでは、これが書き手になる */
   author: string;
   via?: Via;
@@ -59,13 +61,23 @@ export function parseTrailers(message: string): { via: Via; actor?: string; mode
  * Rootlore が書いたコミットの「見出し + 変更したパスの一覧（+ trailer）」の形から、パスの一覧を読む。
  * 来歴の trailer があるか、見出しが「Rootlore:」で始まるコミットだけ読む（外から push された本文は読まない）。読めなければ undefined
  */
+/** パスらしい行か（文として書かれた説明を除く。ファイル名は空白を含んでよいが、文末が句点・疑問符などで終わる行は文とみなす） */
+function looksLikePath(line: string): boolean {
+  if (/[\0-\x1f]/.test(line)) return false;
+  if (/[。！？!?]$/.test(line) || /[.:,;]$/.test(line)) return false;
+  if (/^[-*#>] /.test(line)) return false;
+  return true;
+}
+
 function parsePaths(message: string, hasTrailer: boolean): string[] | undefined {
   let paragraphs = paragraphsOf(message);
   if (hasTrailer) paragraphs = paragraphs.slice(0, -1);
   if (paragraphs.length !== 2) return undefined;
+  // 通常の説明文の段落を、パスの一覧と読み違えない（trailer らしい行を含む段落は対象外）
+  if (paragraphs[1]!.split("\n").some((l) => /^\s*Rootlore-/.test(l))) return undefined;
   if (!hasTrailer && !/^Rootlore:/.test(paragraphs[0]!)) return undefined;
   const lines = paragraphs[1]!.split("\n").map((l) => l.trim()).filter(Boolean);
-  if (lines.length === 0 || lines.some((l) => l.length > MAX_PATH_LENGTH)) return undefined;
+  if (lines.length === 0 || lines.some((l) => l.length > MAX_PATH_LENGTH || !looksLikePath(l))) return undefined;
   return lines.slice(0, MAX_PATHS);
 }
 
@@ -77,6 +89,7 @@ export function toTimelineCommit(raw: RawCommit): TimelineCommit {
     sha: raw.sha,
     title: message.split("\n")[0]!.trim(),
     date: raw.commit.author?.date ?? raw.commit.committer?.date ?? "",
+    ...(raw.commit.committer?.date ? { committed: raw.commit.committer.date } : {}),
     author: raw.commit.author?.name ?? "",
     ...(trailers ?? {}),
     ...(paths ? { paths } : {}),

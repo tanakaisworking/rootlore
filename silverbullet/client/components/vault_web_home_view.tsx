@@ -265,7 +265,7 @@ function ContributionGraph({ days, selected }: { days: ActivityDay[]; selected?:
           viewBox={`0 0 ${width} ${height}`}
           width={width}
           height={height}
-          role="img"
+          role="group"
           aria-label={t(`過去1年で ${updates(total)}更新`, `${updates(total)} in the last year`)}
         >
           {monthLabels(days).map((m) => (

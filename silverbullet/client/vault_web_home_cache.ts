@@ -75,6 +75,40 @@ export function snapshotKey(repo: HomeRepo): string {
   return "silverbullet.vw-home:" + repo.owner + "/" + repo.repo + "/" + repo.branch;
 }
 
+/** 保存する paths の上限。大量取り込みで localStorage（約 5MB）を超えて、保存が黙って失敗しないように */
+export const SNAPSHOT_MAX_PATHS = 3000;
+export const SNAPSHOT_MAX_PATH_CHARS = 150_000;
+
+/** 保存用に、タイムライン内の paths を件数・合計文字数の上限まで間引く（新しいコミットから残す。切ったコミットは paths 無し = 開くまで分からない） */
+export function trimSnapshot(snapshot: HomeSnapshot): HomeSnapshot {
+  let count = 0;
+  let chars = 0;
+  const timeline = snapshot.timeline.map((c) => {
+    if (!c.paths) return c;
+    const size = c.paths.reduce((n, p) => n + p.length, 0);
+    if (count + c.paths.length > SNAPSHOT_MAX_PATHS || chars + size > SNAPSHOT_MAX_PATH_CHARS) {
+      const { paths: _drop, ...rest } = c;
+      return rest;
+    }
+    count += c.paths.length;
+    chars += size;
+    return c;
+  });
+  return { ...snapshot, timeline };
+}
+
+function validCommit(c: unknown): boolean {
+  const x = c as TimelineCommit | null;
+  return (
+    !!x &&
+    typeof x.sha === "string" &&
+    typeof x.title === "string" &&
+    typeof x.date === "string" &&
+    typeof x.author === "string" &&
+    (x.paths === undefined || (Array.isArray(x.paths) && x.paths.every((p) => typeof p === "string")))
+  );
+}
+
 function validSnapshot(value: unknown): value is HomeSnapshot {
   const s = value as HomeSnapshot | null;
   const growth = s?.growth;
@@ -83,6 +117,7 @@ function validSnapshot(value: unknown): value is HomeSnapshot {
     s.v === 2 &&
     typeof s.head === "string" &&
     Array.isArray(s.timeline) &&
+    s.timeline.every(validCommit) &&
     (s.activity === null || Array.isArray(s.activity)) &&
     (growth === null || (Array.isArray(growth?.times) && Array.isArray(growth?.series))) &&
     Array.isArray(s.days) &&
@@ -112,7 +147,7 @@ export function writeSnapshot(
   snapshot: HomeSnapshot,
 ): void {
   try {
-    storage?.setItem(snapshotKey(repo), JSON.stringify(snapshot));
+    storage?.setItem(snapshotKey(repo), JSON.stringify(trimSnapshot(snapshot)));
   } catch {
     // 容量いっぱいなど。保存できなくても、開いている間は画面に出ている
   }

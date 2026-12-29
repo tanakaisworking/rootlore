@@ -40,9 +40,6 @@ export const dateFormat = new Intl.DateTimeFormat(t("ja-JP", "en-US"), {
 
 const recentUpdates = () => t("最近の更新", "Recent updates");
 
-/** 「（変更）」。英語では「 (modified)」 */
-const paren = (label: string) => t(`（${label}）`, ` (${label})`);
-
 /** コミットのメッセージなど、vault の外から来た文字を Markdown として解釈させない */
 export function escapeInline(text: string): string {
   return text.replace(/[\\`*[\]<>~]/g, (ch) => `\\${ch}`);
@@ -288,8 +285,11 @@ export async function selectDay(day: string | undefined): Promise<void> {
     return;
   }
   const ctx = context;
+  if (!ctx) {
+    setHomeState({ day, dayCommits: null });
+    return;
+  }
   setHomeState({ day, dayCommits: undefined });
-  if (!ctx) return;
   const range = dayRange(day)!;
   try {
     const all: TimelineCommit[] = [];
@@ -314,7 +314,7 @@ export async function loadMore(): Promise<void> {
   if (!ctx || !oldest || homeState.moreLoading || homeState.moreDone) return;
   setHomeState({ moreLoading: true });
   try {
-    const list = await fetchCommits(ctx, "&until=" + encodeURIComponent(oldest.date));
+    const list = await fetchCommits(ctx, "&until=" + encodeURIComponent(oldest.committed ?? oldest.date));
     const extra = mergeTimeline(homeState.extra ?? [], list, Infinity);
     const grew = mergeTimeline(homeState.timeline ?? [], extra, Infinity).length > shown.length;
     setHomeState({ extra, moreLoading: false, moreDone: list.length < 100 || !grew });
@@ -325,7 +325,7 @@ export async function loadMore(): Promise<void> {
   }
 }
 
-/** コミットを展開したとき、変更したファイルと行数を 1 回だけ取る（patch の本文は取らない）。閉じている間は呼ばない */
+/** コミットを展開したとき、変更したファイルと行数を 1 回だけ取る（応答に patch の本文も入るが、表示には使わず捨てる）。閉じている間は呼ばない */
 export async function loadCommitFiles(sha: string): Promise<void> {
   const ctx = context;
   if (!ctx || !/^[0-9a-f]{40}$/.test(sha)) return;

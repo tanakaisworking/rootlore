@@ -286,3 +286,25 @@ test("a failed check does not stop later checks", async () => {
   await settle();
   expect(calls).toBe(2);
 });
+
+test("trims the paths of a huge import before saving, and ignores a broken saved timeline", async () => {
+  const { SNAPSHOT_MAX_PATHS, trimSnapshot } = await import("./vault_web_home_cache.ts");
+  const c = (sha: string, n: number) => ({
+    sha,
+    title: "t",
+    date: "2026-12-30T00:00:00Z",
+    author: "a",
+    paths: Array.from({ length: n }, (_, i) => sha + "/n" + i + ".md"),
+  });
+  const snap = { v: 2, head: "h", savedAt: 1, timeline: [c("new", 10), c("big", SNAPSHOT_MAX_PATHS), c("old", 5)], activity: null, growth: null, days: [], sizes: {} } as HomeSnapshot;
+  const out = trimSnapshot(snap);
+  expect(out.timeline[0]!.paths).toHaveLength(10);
+  expect(out.timeline[1]!.paths).toBeUndefined();
+  expect(out.timeline.map((x) => x.sha)).toEqual(["new", "big", "old"]);
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+  writeSnapshot(storage, repo, snap);
+  expect(JSON.parse(store.get(snapshotKey(repo))!).timeline[1].paths).toBeUndefined();
+  store.set(snapshotKey(repo), JSON.stringify({ ...snap, timeline: [{ sha: "x", title: 1, date: "d", author: "a" }] }));
+  expect(readSnapshot(storage, repo)).toBeUndefined();
+});
