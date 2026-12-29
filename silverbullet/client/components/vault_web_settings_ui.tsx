@@ -10,16 +10,20 @@ export function SettingsSection({
   title,
   className,
   busy = false,
+  id,
   children,
 }: {
   icon?: ComponentChildren;
   title: string;
+  /** コマンドや直接のアドレスから、この欄までスクロールするための目印 */
+  id?: string;
   className?: string;
   busy?: boolean;
   children: ComponentChildren;
 }) {
   return (
     <section
+      id={id}
       className={
         className ? `vw-dialog-section ${className}` : "vw-dialog-section"
       }

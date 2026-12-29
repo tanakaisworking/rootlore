@@ -1,4 +1,4 @@
-// vault-web: スキルのページ。内蔵のカタログ（vault_web_skills.ts）を並べ、押すとリポジトリの `.claude/skills/<id>/` に追加する。
+// vault-web: スキルの欄（設定の画面の中に載せる）。内蔵のカタログ（vault_web_skills.ts）を並べ、押すとリポジトリの `.claude/skills/<id>/` に追加する。
 // 追加したスキルは、そのリポジトリで作業するエージェントがそのまま読む（Codex 用の symlink も一緒に置く）。
 // 隠しフォルダはノートの一覧に出ないので、追加済みかどうかはファイルの有無を GitHub に聞く。
 import { useEffect, useState } from "preact/hooks";
@@ -15,14 +15,13 @@ import {
   type Skill,
   type SkillGroup,
 } from "../vault_web_skills.ts";
-import { PageFrame } from "./vault_web_page_frame.tsx";
 
 export function SkillsView({
   client,
   onConnect,
 }: {
   client: Client;
-  /** 未連携のときの「連携する」。アカウントのページを開く（vault_web_dialogs.tsx が渡す） */
+  /** 未連携のときの「連携する」。設定の中のアカウントの欄へ移る（vault_web_dialogs.tsx が渡す） */
   onConnect: () => void;
 }) {
   const repo = client.bootConfig.githubRepo;
@@ -111,7 +110,7 @@ export function SkillsView({
   ];
 
   return (
-    <PageFrame title={t("スキル", "Skills")} className="vw-skills">
+    <div className="vw-skills">
       <p className="vw-skills-lead">
         {t(
           "リポジトリを整えるためのスキルを選んで、このリポジトリに追加できます。追加したスキルは .claude/skills/ に置かれ、そのリポジトリで作業するエージェントが読みます（Codex 用に .agents/skills/ へ symlink も1本置きます）。",
@@ -138,7 +137,7 @@ export function SkillsView({
         return (
           <section className="vw-skill-group" key={group.id}>
             <div className="vw-skill-group-head">
-              <h3 className="vw-skill-group-title">{group.title}</h3>
+              <h4 className="vw-skill-group-title">{group.title}</h4>
               <p className="vw-skill-group-note">{group.note}</p>
             </div>
             {items.map((skill) => {
@@ -212,6 +211,6 @@ export function SkillsView({
           </section>
         );
       })}
-    </PageFrame>
+    </div>
   );
 }

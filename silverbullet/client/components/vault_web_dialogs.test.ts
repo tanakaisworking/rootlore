@@ -13,6 +13,7 @@ import {
   readFontSize,
   readRepoDetails,
   registerVaultWebDialogCommands,
+  settingsScrollTargetId,
   vaultWebPageFor,
   vaultWebPageText,
   vaultWebTopBarName,
@@ -113,7 +114,19 @@ test("設定とアカウントのページは同梱のページの下に置き�
   expect(vaultWebPageText("settings")).toBe("# 設定\n");
   expect(vaultWebPageText("share")).toBe("# 紹介\n");
   expect(vaultWebPageFor("Library/Std/Rootlore/要望.md")).toBe("feedback");
-  expect(vaultWebPageText("feedback")).toBe("# 要望\n");
+  // アカウント・スキル・要望は設定の画面の中の欄なので、タイトル欄の名前は「設定」
+  expect(vaultWebPageText("feedback")).toBe("# 設定\n");
+  expect(vaultWebPageText("account")).toBe("# 設定\n");
+  expect(vaultWebPageText("skills")).toBe("# 設定\n");
+});
+
+test("アカウント・スキル・要望のページを開いているときは、左下の設定のボタンが選択中になる", () => {
+  for (const file of ["アカウント", "スキル", "要望"]) {
+    const client = { ui: { viewState: { current: { path: `Library/Std/Rootlore/${file}.md` } } } } as unknown as Client;
+    const html = render(h(SidebarFooterButtons, { client }));
+    expect(html).toMatch(/aria-label="設定"[^>]*aria-current="page"|aria-current="page"[^>]*aria-label="設定"/);
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+  }
 });
 
 test("上部のバーのファイル名は、ファイルでないページでは空にする", () => {
@@ -178,4 +191,13 @@ test("要望のフォームは /api/feedback に JSON で送り、結果を画�
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test("コマンドと直接のアドレスで着く欄は、ページと接続の有無で決まる", () => {
+  expect(settingsScrollTargetId("settings", true)).toBeUndefined();
+  expect(settingsScrollTargetId("account", true)).toBe("vw-settings-account");
+  // 未接続の人は、ログインの入口（接続の欄）へ着く
+  expect(settingsScrollTargetId("account", false)).toBe("vw-settings-connect");
+  expect(settingsScrollTargetId("skills", false)).toBe("vw-settings-skills");
+  expect(settingsScrollTargetId("feedback", true)).toBe("vw-settings-feedback");
 });

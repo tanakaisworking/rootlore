@@ -1,5 +1,5 @@
-// vault-web: 設定のページとアカウントのページ（ログアウトもここ）。
-// 左のサイドバーと細い帯の下のボタン、またはコマンド（Vault: Settings / Vault: Account）から開く。
+// vault-web: 設定のページ。アカウント・スキル・要望・ログアウトも、設定の欄として同じ画面に並ぶ。
+// 左のサイドバーと細い帯の下のボタン、またはコマンド（Vault: Settings / Account / Skills / Feedback）から開く（後の3つは、設定の該当の欄までスクロールする）。
 // ノートと同じようにページとして開く（アドレス、戻る・進む、タイトル欄もノートと同じ）。
 // ページの中身は content_manager.ts が仮に作り、本文の代わりにこの画面を出す（editor_ui.tsx）。
 // 元の設定画面（Configuration: Open）は CONFIG.md に書き込むので、読み取り専用の vault-web では使えない。
@@ -20,6 +20,7 @@ import {
   HardDrive,
   HelpCircle,
   Lock,
+  LogOut,
   Monitor,
   Moon,
   Package,
@@ -95,8 +96,11 @@ export function vaultWebPageFor(path: string | undefined): VaultWebPage | undefi
   );
 }
 
+/** アカウント・スキル・要望は設定の画面の中の欄なので、タイトル欄とタブ名は「設定」 */
 export function vaultWebPageTitle(page: VaultWebPage): string {
-  return pageTitles[page];
+  return page === "account" || page === "skills" || page === "feedback"
+    ? pageTitles.settings
+    : pageTitles[page];
 }
 
 /**
@@ -358,16 +362,6 @@ function ConfirmAction({
   );
 }
 
-/** title がなければ見出しを出さない（ボタンが1つだけの欄など） */
-function Section({ title, children }: { title?: string; children: ComponentChildren }) {
-  return (
-    <section className="vw-dialog-section">
-      {title && <h3>{title}</h3>}
-      {children}
-    </section>
-  );
-}
-
 function PageFrame({ page, children }: { page: VaultWebPage; children: ComponentChildren }) {
   return (
     <CommonPageFrame title={pageTitles[page]} className="vw-dialog">
@@ -428,35 +422,69 @@ export function LinkTargetSection({ desktop = isDesktopApp() }: { desktop?: bool
   );
 }
 
-function SettingsPage({ client }: { client: Client }) {
+const settingsSectionIds: Partial<Record<VaultWebPage, string>> = {
+  account: "vw-settings-account",
+  skills: "vw-settings-skills",
+  feedback: "vw-settings-feedback",
+};
+
+/**
+ * そのページ（コマンドや直接のアドレス）で着く欄の id。設定そのものは先頭のまま（undefined）。
+ * 未接続のアカウントは、ログインの入口（接続の欄）がアカウントの欄の上にあるので、そこへ着く
+ */
+export function settingsScrollTargetId(page: VaultWebPage, connected: boolean): string | undefined {
+  if (page === "account" && !connected) return "vw-settings-connect";
+  return settingsSectionIds[page];
+}
+
+/** 設定の画面の中の、その欄の先頭まで動かし、フォーカスも移す（キーボードと読み上げの利用者が着いた場所を知るため） */
+function goToSettingsSection(id: string): void {
+  const section = document.getElementById(id);
+  if (!section) return;
+  section.scrollIntoView({ block: "start" });
+  section.tabIndex = -1;
+  section.focus({ preventScroll: true });
+}
+
+/**
+ * ページを開いたら、その欄まで動かす。欄の中身は読み込みで高さが変わるので、少し待ってもう一度合わせる。
+ * 2回目は、利用者が自分でスクロールや入力を始めていたら行わない。戻り値は予約の取り消し
+ */
+function scrollToSettingsSection(page: VaultWebPage, connected: boolean): (() => void) | undefined {
+  const id = settingsScrollTargetId(page, connected);
+  if (!id) return undefined;
+  let touched = false;
+  const touch = () => {
+    touched = true;
+  };
+  const events = ["wheel", "touchstart", "keydown", "mousedown"] as const;
+  for (const name of events) addEventListener(name, touch, { once: true, passive: true });
+  const first = requestAnimationFrame(() => goToSettingsSection(id));
+  const second = setTimeout(() => {
+    if (!touched) goToSettingsSection(id);
+  }, 500);
+  return () => {
+    cancelAnimationFrame(first);
+    clearTimeout(second);
+    for (const name of events) removeEventListener(name, touch);
+  };
+}
+
+function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }) {
   const [scheme, setScheme] = useState(currentColorScheme(client));
+  // アカウント・スキル・要望のコマンドや直接のアドレスで開いたら、その欄までスクロールする。
+  // 欄の中身は読み込みで高さが変わるので、少し待ってもう一度合わせる
+  useEffect(() => scrollToSettingsSection(focus, !!client.bootConfig.githubRepo), [focus]);
   const [fontSize, setFontSize] = useState(readFontSize(storage()));
   const [accent, setAccent] = useState(readAccent(storage()));
   const [errorReports, setErrorReports] = useState(errorReportsEnabled() ? "on" : "off");
   return (
     <PageFrame page="settings">
       <p className="vw-dialog-note">
-        {t("設定はこの端末にのみ保存されます。", "Settings are saved on this device only.")}
+        {t("表示などの設定は、この端末にのみ保存されます。", "Display and other settings are saved on this device only.")}
       </p>
-      {/* 左下に常時出していたスキル・アカウント・要望の入口。ページは今までどおりで、ここから開く */}
-      <SettingsSection icon={<User size={16} />} title={t("アカウントとサポート", "Account and support")}>
-        <div className="vw-settings-links">
-          {([
-            ["account", <User size={15} />],
-            ["skills", <Package size={15} />],
-            ["feedback", <Send size={15} />],
-          ] as [VaultWebPage, ComponentChildren][]).map(([page, icon]) => (
-            <Button
-              key={page}
-              onClick={() =>
-                void openVaultWebPage(client, page).catch((e) => client.reportError(e, "open page"))
-              }
-            >
-              <IconLabel icon={icon}>{pageTitles[page]}</IconLabel>
-            </Button>
-          ))}
-        </div>
-      </SettingsSection>
+      {/* 接続の案内とアカウントは、ログインの有無で最も困る人のために先頭に置く */}
+      <AccountSections client={client} />
       <SettingsSection icon={<Globe size={16} />} title={t("言語", "Language")}>
         <Choices<LanguageSetting>
           label={t("言語", "Language")}
@@ -522,6 +550,20 @@ function SettingsPage({ client }: { client: Client }) {
       <McpSection client={client} />
       {/* Obsidian で編集する同期フォルダ（デスクトップ版だけ。同期は CLI の常駐が続ける） */}
       {isDesktopApp() && <ObsidianSyncSection client={client} />}
+      <SettingsSection id="vw-settings-skills" icon={<Package size={16} />} title={t("スキル", "Skills")}>
+        <SkillsView
+          client={client}
+          onConnect={() => {
+            // いまがアカウントの場所のままだと遷移は何も起きないので、欄へは直接動かす
+            void openVaultWebPage(client, "account").catch((e) => client.reportError(e, "open page"));
+            const id = settingsScrollTargetId("account", !!client.bootConfig.githubRepo);
+            if (id) goToSettingsSection(id);
+          }}
+        />
+      </SettingsSection>
+      <SettingsSection id="vw-settings-feedback" icon={<Send size={16} />} title={t("要望", "Feedback")}>
+        <FeedbackView />
+      </SettingsSection>
       <SettingsSection icon={<HelpCircle size={16} />} title={t("使い方", "How it works")}>
         <p className="vw-dialog-note">
           {t("Rootlore でできることを、3つの画面でもう一度見られます。", "See what Rootlore does again in three short screens.")}
@@ -587,6 +629,7 @@ function SettingsPage({ client }: { client: Client }) {
           }}
         />
       </SettingsSection>
+      <SignOutSection client={client} />
       <p className="vw-dialog-meta">
         {t("バージョン", "Version")} {version} ·{" "}
         <a
@@ -773,7 +816,7 @@ function ConnectSection() {
   };
 
   return (
-    <Section title={t("GitHubに接続", "Connect to GitHub")}>
+    <SettingsSection id="vw-settings-connect" icon={<Github size={16} />} title={t("GitHubに接続", "Connect to GitHub")}>
       <a className="vw-card vw-repo" href="/.auth/login">
         <span className="vw-repo-head">
           <Github size={18} aria-hidden="true" />
@@ -841,11 +884,12 @@ function ConnectSection() {
           {state === "error" && <p className="vw-connect-error">{message}</p>}
         </div>
       )}
-    </Section>
+    </SettingsSection>
   );
 }
 
-function AccountPage({ client }: { client: Client }) {
+/** 設定の画面の先頭に並ぶ、GitHub のアカウントと接続中のリポジトリ（と、リンクでの公開） */
+function AccountSections({ client }: { client: Client }) {
   const [login, setLogin] = useState<Login>({ status: "loading" });
   const [profile, setProfile] = useState<Profile | null>(null);
   const [repoDetails, setRepoDetails] = useState<RepoDetails | undefined>(undefined);
@@ -875,9 +919,9 @@ function AccountPage({ client }: { client: Client }) {
     repoInfo?.html_url ??
     (repo ? `https://github.com/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}` : undefined);
   return (
-    <PageFrame page="account">
+    <>
       {!repo && <ConnectSection />}
-      <Section title={t("GitHubアカウント", "GitHub account")}>
+      <SettingsSection id="vw-settings-account" icon={<User size={16} />} title={t("GitHubアカウント", "GitHub account")}>
         {login.status === "error" ? (
           <p className="vw-account-sub">
             {t("アカウント情報を取得できませんでした", "Couldn't load your account information")}
@@ -908,9 +952,9 @@ function AccountPage({ client }: { client: Client }) {
           </a>
         )}
         <SignInStatus repoDetails={repoDetails} href={globalThis.location?.href} />
-      </Section>
+      </SettingsSection>
       {repo && (
-        <Section title={t("接続中のリポジトリ", "Connected repository")}>
+        <SettingsSection icon={<Book size={16} />} title={t("接続中のリポジトリ", "Connected repository")}>
           <a
             className="vw-card vw-repo"
             href={repoUrl}
@@ -972,10 +1016,17 @@ function AccountPage({ client }: { client: Client }) {
               <a href="/.auth/repo?switch=1">{t("別のリポジトリを開く", "Open a different repository")}</a>
             </p>
           )}
-        </Section>
+        </SettingsSection>
       )}
       {shareManageAvailable(client) && <LinkShareSection client={client} />}
-      <Section>
+    </>
+  );
+}
+
+/** ログアウトは設定の最後に置き、押すと確認が出る（誤って押さないため） */
+function SignOutSection({ client }: { client: Client }) {
+  return (
+    <SettingsSection icon={<LogOut size={16} />} title={t("ログアウト", "Sign out")}>
         <ConfirmAction
           label={t("ログアウト", "Sign out")}
           question={t(
@@ -989,8 +1040,7 @@ function AccountPage({ client }: { client: Client }) {
             location.href = "/.logout";
           }}
         />
-      </Section>
-    </PageFrame>
+    </SettingsSection>
   );
 }
 
@@ -1008,18 +1058,10 @@ export function VaultWebPageView({ client, path }: { client: Client; path?: stri
     void client.ds?.set(["client", "vwLanguage"], language).catch(() => {});
   }, []);
   const page = vaultWebPageFor(path);
-  if (page === "settings") return <SettingsPage client={client} />;
-  if (page === "account") return <AccountPage client={client} />;
-  if (page === "share") return <ShareView client={client} />;
-  if (page === "skills") {
-    return (
-      <SkillsView
-        client={client}
-        onConnect={() => void openVaultWebPage(client, "account")}
-      />
-    );
+  if (page === "settings" || page === "account" || page === "skills" || page === "feedback") {
+    return <SettingsPage client={client} focus={page} />;
   }
-  if (page === "feedback") return <FeedbackView />;
+  if (page === "share") return <ShareView client={client} />;
   if (page === "updates") return <ReleaseNotesView />;
   // ホーム（vault に同じ名前のノートがなく、GitHub から作ったとき）
   if (
@@ -1044,7 +1086,9 @@ export function VaultWebPageView({ client, path }: { client: Client; path?: stri
 
 /** 左のサイドバーと細い帯の下に置くボタン */
 export function SidebarFooterButtons({ client }: { client: Client }) {
-  const current = vaultWebPageFor(client.ui.viewState.current?.path);
+  const found = vaultWebPageFor(client.ui.viewState.current?.path);
+  // アカウント・スキル・要望は設定の画面の中なので、設定のボタンを選択中にする
+  const current = found === "account" || found === "skills" || found === "feedback" ? "settings" : found;
   const button = (page: VaultWebPage, icon: ComponentChildren) => (
     <button
       type="button"
