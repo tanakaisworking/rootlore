@@ -517,6 +517,24 @@ test("std.spaceTree sources the same content as the space picker, sorted by name
   ]);
 });
 
+test("std.spaceTree always lists everything except Meta pages (no All / Notes / Files switch)", async () => {
+  index.isAvailable.mockResolvedValue(true);
+  index.queryLuaObjects.mockImplementation((tag) =>
+    Promise.resolve(
+      tag === "page"
+        ? [
+            { name: "Note", tag: "page" },
+            { name: "Library/Std/Meta", tag: "page", tags: ["meta"] },
+          ]
+        : [{ name: "Photo.png", tag: "document" }],
+    ),
+  );
+
+  const rows = await builtinRows("std.spaceTree");
+
+  expect((rows as any[]).map((r) => r.obj.name)).toEqual(["Note", "Photo.png"]);
+});
+
 test("std.spaceTree's ordering honours the space's queryCollation config, not raw codepoint order", async () => {
   index.isAvailable.mockResolvedValue(true);
   index.queryLuaObjects.mockImplementation((tag) =>
@@ -573,11 +591,8 @@ test("std.spaceTree's meta carries hasMove, file actions, and the Space keymap",
       requireMode: "rw",
     },
   ]);
-  expect(meta.segments!.map((s) => s.label)).toEqual([
-    "すべて",
-    "ノート",
-    "ファイル",
-  ]);
+  // 表示の切り替えは廃止した（常にすべて）
+  expect(meta.segments).toBeUndefined();
 });
 
 test("std.spaceTree's row state: icon per kind, and the action mask", async () => {

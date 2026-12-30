@@ -9,7 +9,7 @@ import { compareCollated } from "@silverbulletmd/silverbullet/lib/collation";
 import type { ObjectValue } from "@silverbulletmd/silverbullet/type/index";
 import type { QueryCollationConfig } from "@silverbulletmd/silverbullet/type/config";
 import { isHiddenPage, isMetaPage, spaceContents } from "./pages.ts";
-import { baseMeta, type BuiltinView, type Segment } from "./types.ts";
+import { baseMeta, type BuiltinView } from "./types.ts";
 import { t } from "../../vault_web_i18n.ts";
 import { documentIcon } from "../../vault_web_file_icon.ts";
 import { moveVaultFile, moveVaultFolder } from "../../vault_web_move.ts";
@@ -33,29 +33,6 @@ function treeIcon(obj: TreeObj): string {
   return "file-text";
 }
 
-// vault-web: 日本語にする。Meta（同梱の Library/ のページ）は vault-web では見せないので分類ごと外した
-const spaceTreeSegments: Segment<TreeObj>[] = [
-  {
-    label: t("すべて", "All"),
-    icon: "layers",
-    default: true,
-    placeholder: t("名前で絞り込み", "Filter by name"),
-    where: (obj) => !isMetaPage(obj),
-  },
-  {
-    label: t("ノート", "Notes"),
-    icon: "file-text",
-    placeholder: t("ノートの名前で絞り込み", "Filter notes by name"),
-    where: (obj) => obj.tag === "page" && !isMetaPage(obj),
-  },
-  {
-    label: t("ファイル", "Files"),
-    icon: "file",
-    placeholder: t("ファイルの名前で絞り込み", "Filter files by name"),
-    where: (obj) => obj.tag === "document",
-  },
-];
-
 /** Unlike the picker, the tree has no segment that keeps hidden pages: a page
  * hidden from navigation is hidden here too, and `tree.hide` hides it from
  * here alone. A hidden page with children still leaves its folder behind --
@@ -72,7 +49,8 @@ async function spaceTreeSource(): Promise<TreeObj[]> {
   );
   const collator = Intl.Collator(collation?.locale, collation?.options);
   return (contents as TreeObj[])
-    .filter((obj) => !isTreeHidden(obj))
+    // vault-web: 表示の切り替え（すべて・ノート・ファイル）は廃止し、常にすべて。Meta（同梱の Library/）は見せない
+    .filter((obj) => !isTreeHidden(obj) && !isMetaPage(obj))
     .sort((a, b) =>
       compareCollated(String(a.name), String(b.name), collation, collator),
     );
@@ -185,7 +163,6 @@ export const spaceTreeView: BuiltinView<TreeObj> = {
     icon: treeIcon,
     priority: (obj) => obj.pageDecoration?.tree?.priority,
   },
-  segments: spaceTreeSegments,
   actions: [
     {
       icon: "plus",
