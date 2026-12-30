@@ -6,6 +6,18 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.33",
+    date: "2026-12-30",
+    ja: [
+      "アプリで、設定の「接続中のリポジトリ」のカードなどの外部リンクを押すと、「Error: undefined」と出て開けなかったのを直しました。いつものブラウザで開きます。",
+      "GitHubで履歴を見る・GitHubで編集を押したときに、実際には開いているのに「開けませんでした」と出ていたのを直しました。",
+    ],
+    en: [
+      "Fixed external links in the app, such as the connected repository card in Settings, which showed \"Error: undefined\" and did not open. They now open in your default browser.",
+      "Fixed a false \"couldn't open\" message after choosing View history on GitHub or Edit on GitHub, when the page had opened.",
+    ],
+  },
+  {
     version: "0.0.32",
     date: "2026-12-30",
     ja: [
