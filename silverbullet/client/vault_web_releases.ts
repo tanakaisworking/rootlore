@@ -6,6 +6,18 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.31",
+    date: "2026-12-30",
+    ja: [
+      "設定画面の上に、アカウント・表示・連携・スキル・要望・ヘルプ・データのタブが並ぶようになりました。見たい項目のタブを選ぶと、その欄だけが表示されます。",
+      "左のサイドバーでフォルダを開閉すると、高さがなめらかに動き、矢印も回転するようになりました。OS の「視差効果を減らす」を選んでいるときは動きません。",
+    ],
+    en: [
+      "Settings now has tabs across the top: Account, Display, Integrations, Skills, Feedback, and Help and data. Pick a tab to see only its section.",
+      "Opening and closing a folder in the left sidebar now animates its height and turns its arrow. The motion is off when your system is set to reduce motion.",
+    ],
+  },
+  {
     version: "0.0.30",
     date: "2026-12-30",
     ja: [
