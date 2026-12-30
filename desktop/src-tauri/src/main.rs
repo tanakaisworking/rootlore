@@ -110,6 +110,38 @@ impl PageLinkDialog {
     }
 }
 
+/// ふだんのブラウザで開いてよい外部リンクか。http と https だけ（file:・javascript:・rootlore: などは開かない）
+fn opens_in_browser(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+}
+
+/// アプリの窓の中で開く場所か。手元の画面（127.0.0.1 / localhost）と、うちのサイト（HOST）だけ。
+/// それ以外の http(s) は外部リンクで、窓の中では開かずブラウザへ渡す
+fn is_app_page(url: &Url) -> bool {
+    is_local_host(url) || url.host_str() == Some(HOST)
+}
+
+/// 手元の画面を配るサーバー（local.rs）のホスト。ログインの判定（on_navigation）と窓に残す判定が同じ述語を使う。
+/// capabilities/remote.json の remote.urls（127.0.0.1:37420 と rootlore.app）と対になる
+fn is_local_host(url: &Url) -> bool {
+    matches!(url.host_str(), Some("127.0.0.1") | Some("localhost"))
+}
+
+/// 外部リンクをふだんのブラウザで開く。開けなくても窓は止めない
+fn open_in_browser(app: &tauri::AppHandle, url: &Url) {
+    if !opens_in_browser(url) {
+        // 開かないものも、あとで切り分けられるよう、スキームだけ残す（URL は書かない）
+        log(&serde_json::json!({ "stage": "open-external-skipped", "scheme": url.scheme() }).to_string());
+        return;
+    }
+    // 記録には、問い合わせの部分（?以降）を含めない
+    let shown = format!("{}://{}{}", url.scheme(), url.host_str().unwrap_or(""), url.path());
+    match app.opener().open_url(url.as_str(), None::<&str>) {
+        Ok(()) => log(&serde_json::json!({ "stage": "open-external", "url": shown }).to_string()),
+        Err(e) => log(&format!("open-external-failed {e}")),
+    }
+}
+
 /// 窓に差し込むスクリプト。Service Worker が動くかを確かめて report で知らせる（試作の確認用）
 const PROBE: &str = r#"
 (() => {
@@ -620,7 +652,10 @@ fn main() {
         }
     }));
     builder
-        .plugin(tauri_plugin_opener::init())
+        // opener の画面側の差し込み（target="_blank" のクリックを奪って画面から open_url を呼ぶ）は切る。
+        // 画面には open_url の権限を渡していないので、奪われたクリックは「opener.open_url not allowed」で落ち、
+        // 画面に「Error: undefined」が出て何も開かなかった。外部リンクは下の on_new_window / on_navigation（Rust 側）で開く
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -711,12 +746,17 @@ fn main() {
                     guard::run("navigation", || {
                         // 手元の画面から「GitHub でログイン」を押したとき（/.auth/login）と、
                         // 公開中のサイトのログイン画面に移ろうとしたときだけ、ブラウザでのログインに置き換える
-                        let local_login = matches!(url.host_str(), Some("127.0.0.1") | Some("localhost"))
-                            && url.path() == "/.auth/login";
+                        let local_login = is_local_host(url) && url.path() == "/.auth/login";
                         let remote_login = url.host_str() == Some(HOST)
                             && (url.path() == "/.auth" || url.path() == "/.auth/login");
                         if local_login || remote_login {
                             start_browser_login(&nav);
+                            return false;
+                        }
+                        // target の無い外部リンク（https://github.com/…）を窓の中で開くと、アプリの画面から出たまま戻れない。
+                        // 外部の http(s) は、窓は動かさずにブラウザで開く
+                        if opens_in_browser(url) && !is_app_page(url) {
+                            open_in_browser(&nav, url);
                             return false;
                         }
                         true
@@ -724,14 +764,11 @@ fn main() {
                     .unwrap_or(true)
                 })
                 // 新しい窓で開くリンク（target="_blank" や window.open。要望の GitHub の Issue など）は、
-                // アプリの中では受け皿がなく何も起きないので、ふだんのブラウザで開く。http と https だけ
+                // アプリの中では受け皿がなく何も起きないので、ふだんのブラウザで開く。http と https だけ。
+                // 手元の画面の URL（⌘クリックで window.open される同じ画面など）も、ここではブラウザに渡る（従来どおり）
                 .on_new_window(move |url, _features| {
                     guard::run("new-window", || {
-                        if matches!(url.scheme(), "http" | "https") {
-                            if let Err(e) = new_window.opener().open_url(url.as_str(), None::<&str>) {
-                                log(&format!("open-external-failed {e}"));
-                            }
-                        }
+                        open_in_browser(&new_window, &url);
                     });
                     tauri::webview::NewWindowResponse::Deny
                 });
@@ -785,6 +822,36 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_http_and_https_links_open_in_the_browser() {
+        for (url, expected) in [
+            ("https://github.com/tanakaisworking/rootlore/issues/new", true),
+            ("http://example.com/a?b=c", true),
+            ("file:///etc/passwd", false),
+            ("javascript:alert(1)", false),
+            ("rootlore://open?repo=a/b", false),
+            ("mailto:a@example.com", false),
+            ("data:text/html,x", false),
+            ("about:blank", false),
+        ] {
+            assert_eq!(opens_in_browser(&Url::parse(url).unwrap()), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn only_our_own_pages_stay_in_the_window() {
+        for (url, expected) in [
+            ("http://127.0.0.1:37420/v/", true),
+            ("http://localhost:37420/v/x", true),
+            ("https://rootlore.app/.auth", true),
+            ("https://github.com/x", false),
+            ("https://rootlore.app.evil.example/", false),
+            ("https://evil.example/rootlore.app", false),
+        ] {
+            assert_eq!(is_app_page(&Url::parse(url).unwrap()), expected, "{url}");
+        }
+    }
 
     #[test]
     fn only_a_valid_matching_callback_consumes_the_pending_login() {

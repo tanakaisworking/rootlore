@@ -1,6 +1,15 @@
 import { expect, test, vi } from "vitest";
 import type { Client } from "./client.ts";
-import { canEditNote, editUrlFor, editWindowFeatures, historyUrlFor, startEditingOpenNote } from "./vault_web_edit.ts";
+import {
+  canEditNote,
+  editOnGitHubCommand,
+  editUrlFor,
+  editWindowFeatures,
+  historyUrlFor,
+  noteHistoryCommand,
+  registerVaultWebEditCommand,
+  startEditingOpenNote,
+} from "./vault_web_edit.ts";
 import { inlineEditor } from "./vault_web_inline_edit.ts";
 
 const repo = { owner: "me", repo: "notes", branch: "main" };
@@ -70,4 +79,39 @@ test("a note opens ready to type; Home, folders and bundled pages stay read-only
   await startEditingOpenNote({ bootConfig: {} } as unknown as Client, "日記/a.md");
   expect(begin).not.toHaveBeenCalled();
   begin.mockRestore();
+});
+
+// デスクトップ版は新しい窓を作らず、アプリ本体がふだんのブラウザで開く。window.open の返り値は null になるが、失敗ではない
+test.each([noteHistoryCommand, editOnGitHubCommand])("%s: デスクトップ版では、開けなかったという通知を出さない", async (name) => {
+  const flash = vi.fn();
+  const client = {
+    bootConfig: { githubRepo: repo },
+    currentPath: () => "日記/a.md",
+    currentPageMeta: () => ({ lastModified: time }),
+    ui: { flashNotification: flash },
+  } as unknown as Client;
+  const commands = new Map<string, { run: () => unknown }>();
+  vi.stubGlobal("addEventListener", vi.fn());
+  vi.stubGlobal("document", { addEventListener: vi.fn(), visibilityState: "visible" });
+  vi.stubGlobal("screen", { availWidth: 1440, availHeight: 900 });
+  vi.stubGlobal("screenX", 0);
+  vi.stubGlobal("screenY", 0);
+  vi.stubGlobal("outerWidth", 1200);
+  vi.stubGlobal("outerHeight", 800);
+  registerVaultWebEditCommand(client, { registerCommand: (c: any) => commands.set(c.name, c) } as any);
+  const open = vi.fn(() => null);
+  vi.stubGlobal("open", open);
+  try {
+    // デスクトップ版でない（ふつうのブラウザ）で null なら、ポップアップが止められたという通知を出す
+    await commands.get(name)!.run();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(flash).toHaveBeenCalledTimes(1);
+    flash.mockClear();
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: () => {} });
+    await commands.get(name)!.run();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(flash).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

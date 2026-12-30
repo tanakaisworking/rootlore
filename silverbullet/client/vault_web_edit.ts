@@ -7,6 +7,7 @@ import type { Client } from "./client.ts";
 import type { CommandHook } from "./plugos/hooks/command.ts";
 import { t } from "./vault_web_i18n.ts";
 import { openNoteEditor } from "./components/vault_web_note_editor.tsx";
+import { isDesktopApp } from "./components/vault_web_feedback_view.tsx";
 import { inlineEditor } from "./vault_web_inline_edit.ts";
 import { listDrafts } from "./vault_web_save.ts";
 import { shortcutKeys } from "./vault_web_shortcuts.ts";
@@ -160,6 +161,8 @@ export function registerVaultWebEditCommand(client: Client, hook: CommandHook) {
       }
       // "noopener" を付けると開けたかどうかが分からないので、開いたあとで切り離す
       const opened = globalThis.open(url, "_blank");
+      // デスクトップ版は、新しい窓を作らずにアプリ本体がふだんのブラウザで開くので、返り値は常に null になる
+      if (!opened && isDesktopApp()) return;
       if (!opened) {
         client.ui.flashNotification(
           t(
@@ -206,6 +209,8 @@ export function registerVaultWebEditCommand(client: Client, hook: CommandHook) {
           availHeight: globalThis.screen.availHeight,
         }),
       );
+      // デスクトップ版はブラウザで開く（返り値は null）。窓の取り込み直しの見張りはできないので、開いた時点で終える
+      if (!opened && isDesktopApp()) return;
       if (!opened) {
         client.ui.flashNotification(
           t(
