@@ -272,7 +272,10 @@ export async function refreshHome(
     const res = await deps.api(deps.base + "/commits?sha=" + encodeURIComponent(deps.branch) + "&per_page=1");
     if (!res.ok) throw new Error("commits: " + res.status);
     head = ((await res.json()) as { sha: string }[])[0]?.sha ?? "";
-    if (head && prev.head === head) return prev;
+    // 統計タブが使う「全フォルダの値」（growth.folders）が無い古い保存は、先頭が同じでも作り直す。
+    // ファイルの一覧は保存済みの sizes から組み直せるので、通信は増えない（前回の結果は先に画面へ出している）
+    const growthIsCurrent = !prev.growth || prev.growth.folders !== undefined;
+    if (head && prev.head === head && growthIsCurrent) return prev;
   }
 
   // 前回の続きから読む。head は取り切れなかったとき空になるので、保存した日付の最新のコミットを目印にする

@@ -33,7 +33,12 @@ export type Growth = {
   series: GrowthSeries[];
   totalBytes: number;
   totalNotes: number;
+  /** すべてのフォルダごとの値（「その他」にまとめる前。多すぎるときの小さいフォルダは folder: null の 1 つにまとめる）。統計タブが、除くフォルダを変えて組み直すのに使う。古い保存には無い */
+  folders?: GrowthSeries[];
 };
+
+/** 組み直し用に残すフォルダの数の上限（保存が大きくなりすぎないように） */
+const MAX_ALL_FOLDERS = 60;
 
 /** 色を分けて出しているフォルダ（「その他」を除く）。folderColor に渡す順 */
 export const growthFolders = (growth: Growth): string[] =>
@@ -102,9 +107,29 @@ export function buildGrowth(snapshots: Snapshot[], top?: number): Growth {
       notes: [...last].reduce((sum, [name, f]) => (names.has(name) ? sum : sum + f.notes), 0),
     });
   }
+  const everyFolder = new Set<string>();
+  for (const s of snapshots) for (const name of s.folders.keys()) everyFolder.add(name);
+  const everySeries: GrowthSeries[] = [...everyFolder]
+    .map((folder) => ({
+      folder,
+      values: snapshots.map((s) => s.folders.get(folder)?.bytes ?? 0),
+      notes: last.get(folder)?.notes ?? 0,
+    }))
+    .sort((a, b) => b.values[b.values.length - 1]! - a.values[a.values.length - 1]!);
+  const folders = everySeries.slice(0, MAX_ALL_FOLDERS);
+  // 上限を超えた小さいフォルダは、合計が少なくならないよう 1 つの「その他」（folder: null）にまとめて残す。このまとまりは除けない
+  const tail = everySeries.slice(MAX_ALL_FOLDERS);
+  if (tail.length > 0) {
+    folders.push({
+      folder: null,
+      values: snapshots.map((_, k) => tail.reduce((sum, s) => sum + s.values[k]!, 0)),
+      notes: tail.reduce((sum, s) => sum + s.notes, 0),
+    });
+  }
   return {
     times: snapshots.map((s) => s.time),
     series,
+    folders,
     totalBytes: [...last.values()].reduce((sum, f) => sum + f.bytes, 0),
     totalNotes: [...last.values()].reduce((sum, f) => sum + f.notes, 0),
   };

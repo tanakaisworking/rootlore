@@ -1079,7 +1079,7 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
     stroke-width: 2;
   }
 
-  &[aria-pressed="true"] .vw-contrib-cell {
+  &[data-selected="true"] .vw-contrib-cell {
     stroke: var(--root-color);
     stroke-width: 1.5;
   }
@@ -1115,6 +1115,135 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   &.vw-level-3 {
     fill-opacity: 0.75;
   }
+}
+
+// 統計タブ（人 / AI / 不明の内訳、順位、成長の記録の切り替え）。色はテーマの変数だけで作る
+.vw-stats-human {
+  background: var(--ui-accent-color);
+  fill: var(--ui-accent-color);
+}
+
+.vw-stats-ai {
+  background: color-mix(in srgb, var(--ui-accent-color) 40%, var(--root-background-color));
+  fill: color-mix(in srgb, var(--ui-accent-color) 40%, var(--root-background-color));
+}
+
+.vw-stats-unknown {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--ui-surface-border-color) 0 4px,
+    var(--subtle-background-color) 4px 8px
+  );
+  fill: var(--ui-surface-border-color);
+}
+
+.vw-stats-bar {
+  display: flex;
+  height: 14px;
+  overflow: hidden;
+  border: 1px solid var(--ui-surface-border-color);
+  border-radius: 7px;
+
+  > span {
+    display: block;
+    height: 100%;
+  }
+}
+
+.vw-stats-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 8px 0 12px;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+}
+
+.vw-stats-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--ui-surface-border-color);
+  border-radius: 3px;
+}
+
+.vw-stats-weeks {
+  display: block;
+}
+
+.vw-stats-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px 24px;
+  margin-top: 12px;
+}
+
+.vw-stats-ranking {
+  min-width: 0;
+
+  h3 {
+    margin: 0 0 6px;
+    font-size: 14px;
+    font-weight: 700;
+  }
+
+  ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+    padding: 4px 0;
+    font-size: 13px;
+  }
+}
+
+.vw-stats-rank-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.vw-stats-rank-bar {
+  display: block;
+  flex-basis: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--subtle-background-color);
+
+  > span {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--ui-accent-color);
+  }
+}
+
+.vw-stats-week-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.vw-stats-toggle {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.vw-stats-toggle-names {
+  color: var(--subtle-color);
 }
 
 .vw-contrib-legend {

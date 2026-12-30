@@ -59,6 +59,7 @@ import { shortcutKeys, vaultShortcuts } from "../vault_web_shortcuts.ts";
 import { keyboardHint } from "../../plug-api/lib/shortcut.ts";
 import { version } from "../../version.json";
 import { HomeView } from "./vault_web_home_view.tsx";
+import { StatsView } from "./vault_web_stats_view.tsx";
 import { ShareView } from "./vault_web_share_view.tsx";
 import { SkillsView } from "./vault_web_skills_view.tsx";
 import { FeedbackView, isDesktopApp } from "./vault_web_feedback_view.tsx";
@@ -105,6 +106,7 @@ const pageTitles: Record<VaultWebPage, string> = {
   skills: t("スキル", "Skills"),
   feedback: t("要望", "Feedback"),
   updates: t("アップデート履歴", "Update History"),
+  stats: t("統計", "Stats"),
 };
 
 /** その場所が設定やアカウントのページなら、どちらか */
@@ -179,6 +181,10 @@ export function registerVaultWebDialogCommands(
   hook.registerCommand({
     name: "Vault: Update History",
     run: () => openVaultWebPage(client, "updates"),
+  });
+  hook.registerCommand({
+    name: "Vault: Stats",
+    run: () => openVaultWebPage(client, "stats"),
   });
 }
 
@@ -1164,6 +1170,7 @@ export function VaultWebPageView({ client, path }: { client: Client; path?: stri
   }
   if (page === "share") return <ShareView client={client} />;
   if (page === "updates") return <ReleaseNotesView />;
+  if (page === "stats") return <StatsView client={client} />;
   // ホーム（vault に同じ名前のノートがなく、GitHub から作ったとき）
   if (
     path &&
