@@ -17,7 +17,7 @@ const editor = (page: Page) => page.locator("#sb-editor .cm-content");
 const loading = (page: Page) => page.locator(".vw-boot-inline");
 const syncing = (page: Page) => page.getByText("Syncing with GitHub…");
 const bootFailed = (page: Page) => page.getByText("Couldn't load Rootlore.");
-const missing = (page: Page) => editor(page).getByText("Page not found");
+const missing = (page: Page) => editor(page).getByText("This note doesn't exist");
 const unconfirmed = (page: Page) => page.getByRole("heading", { name: "Couldn't load this note" });
 
 /** 前に使ったことのあるブラウザにする（端末にノートの写しと一覧があり、Service Worker は止まっている） */
@@ -69,8 +69,18 @@ test("a note that isn't on GitHub is called missing only after the answer", asyn
   await expect(missing(page)).toHaveCount(0);
   await expect(missing(page)).toBeVisible({ timeout: 20_000 });
   expect(server.treeRequests).toBeGreaterThan(before);
-  await expect(editor(page)).toContainText("isn't in your GitHub repository");
+  await expect(editor(page)).toContainText("isn't in your repository");
   await expect(editor(page).getByText("Go to home")).toBeVisible();
+});
+
+// GitHub の一覧に無いノートは、同期中を出し、あとから届けば操作なしで開く
+test("a note that appears on GitHub while it is being checked opens without ever saying it doesn't exist", async ({ context, page, server }) => {
+  await visitedBefore(context, server);
+  server.delay = 3000;
+  await page.goto(server.url + "late");
+  await page.waitForTimeout(500);
+  server.files["late.md"] = "# Late note";
+  await neverUntil(page, editor(page).getByText("Late note"));
 });
 
 // Service Worker の準備が間に合わず、Worker の 404（確かめた印が無い）が返る場合
