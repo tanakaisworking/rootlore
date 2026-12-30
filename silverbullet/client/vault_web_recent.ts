@@ -265,6 +265,8 @@ function api(loader: Loader) {
       loader.limit += RECENT_PAGE;
       return load(loader, false);
     },
+    /** 読み込んだコミット（新しい順、ファイルの一覧つき）。ファイル名の横の時刻が、前回から変わったファイルを知るのに使う */
+    commits: (): RecentCommit[] => loader.commits,
     /** この画面で保存・作成した */
     record: (path: string, time = Date.now()) => {
       if (!isListedPath(path)) return;

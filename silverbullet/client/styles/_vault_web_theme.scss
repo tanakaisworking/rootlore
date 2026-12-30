@@ -4577,3 +4577,30 @@ a.vw-ob-action {
     border-radius: 12px 12px 0 0;
   }
 }
+
+
+// 左のサイドバーのファイル名の右端に出す、最終変更の相対時刻（components/vault_web_file_time.tsx）。
+// 名前を潰さない（時刻は縮まず、名前が省略記号で縮む）。24時間以内は、テーマカラーの控えめな文字色
+#sb-main .sb-nav-root-lhs .vw-file-time {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding-left: 4px;
+  color: var(--subtle-color);
+  font-size: 11px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+#sb-main .sb-nav-root-lhs .vw-file-time.vw-file-time-fresh {
+  color: var(--ui-accent-text-color);
+  opacity: 1;
+}
+
+// 選んだ行は、背景に合う文字色のまま
+#sb-main .sb-nav-root-lhs .sb-nav-selected .vw-file-time,
+#sb-main .sb-nav-root-lhs .sb-nav-row[aria-current="page"] .vw-file-time {
+  color: inherit;
+  opacity: 0.75;
+}

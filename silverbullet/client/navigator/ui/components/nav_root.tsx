@@ -49,6 +49,7 @@ import { ListView } from "./list_view.tsx";
 import { fileDragData } from "../file_drag_export.ts";
 import { t } from "../../../vault_web_i18n.ts";
 import { AnchoredMenu } from "../../../components/anchored_menu.tsx";
+import { renderFileTime, useFileTimes } from "../../../components/vault_web_file_time.tsx";
 import { type TreeMenuTarget, treeMenuItems } from "../../../vault_web_tree_menu.ts";
 
 /**
@@ -264,6 +265,9 @@ export function NavRoot({
     ? undefined
     : (segments?.[segmentIndex]?.helpText ?? view?.meta.helpText);
   const spaceTree = view?.name === "std.spaceTree";
+  // vault-web: ファイル名の横の最終変更の時刻は、左のサイドバーのファイル一覧（接続済み）だけ。公開共有などの画面には出ない
+  const showFileTimes = slot === "lhs" && spaceTree && !!client.bootConfig.githubRepo && client.bootConfig.connected !== false;
+  useFileTimes(client, showFileTimes);
   const desktopFileDrag = (
     globalThis as typeof globalThis & {
       silverbulletDesktop?: { startSpaceFileDrag(item: unknown): void };
@@ -394,6 +398,7 @@ export function NavRoot({
               ? (payload) => desktopFileDrag(JSON.parse(payload))
               : undefined
           }
+          trailing={showFileTimes ? renderFileTime : undefined}
           actions={view.meta.actions}
           actionIcons={view.actionIcons}
           rowState={view.rowState}
