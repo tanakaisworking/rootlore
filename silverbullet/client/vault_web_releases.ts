@@ -6,6 +6,22 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.32",
+    date: "2026-12-30",
+    ja: [
+      "「このノートは存在しません」の画面に「再読み込み」ボタンを置きました。開いたままでも、ノートが GitHub にできたら自動で開きます。",
+      "「同期しています」「読み込めませんでした」「ログインが必要です」などの案内を、画面中央の枠にまとめて、ノート本文と見分けやすくしました。",
+      "左のサイドバーの「ファイル一覧」の表示切り替え（すべて・ノート・ファイル）をなくし、見出しの行全体を押して開閉できるようにしました。「最新」は「タイムライン」に名前を変えました。",
+      "設定の表示タブにあった「この端末にのみ保存されます」の一文を消しました。",
+    ],
+    en: [
+      "The \"This note doesn't exist\" screen now has a Reload button, and opens the note automatically once it appears on GitHub, even if you leave the screen open.",
+      "Status messages such as \"Syncing\", \"Couldn't load the note\" and \"Sign-in required\" now sit in a card in the middle of the screen, so they are easy to tell apart from note text.",
+      "Removed the view switch (All, Notes, Files) from the sidebar file list, and the whole heading row now opens and closes it. \"Recent\" is renamed \"Timeline\".",
+      "Removed the \"saved on this device only\" line from the Display tab in Settings.",
+    ],
+  },
+  {
     version: "0.0.31",
     date: "2026-12-30",
     ja: [
