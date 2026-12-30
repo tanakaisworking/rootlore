@@ -3,6 +3,7 @@
 // 「GitHubに接続」がここだけを使い、設定画面の一式（アクセント色の適用など）を引き込まない。
 import type { Path } from "@silverbulletmd/silverbullet/lib/ref";
 import type { Client } from "../client.ts";
+import { requestSettingsTab, settingsTabFor } from "./vault_web_settings_tabs.ts";
 
 export type VaultWebPage = "settings" | "account" | "share" | "skills" | "feedback" | "updates";
 
@@ -23,5 +24,9 @@ export function openVaultWebPage(
   client: Client,
   page: VaultWebPage,
 ): Promise<void> {
-  return client.navigate({ path: pagePaths[page] });
+  // アカウント・スキル・要望は設定の画面のタブ。すでにその場所を開いていて、別のタブに居るときも、そのタブへ切り替える
+  const tab = settingsTabFor(page);
+  return client.navigate({ path: pagePaths[page] }).then(() => {
+    if (tab) requestSettingsTab(tab);
+  });
 }

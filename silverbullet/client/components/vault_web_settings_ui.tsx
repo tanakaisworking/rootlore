@@ -162,6 +162,17 @@ export function Switch({
 
 export type TabItem<T extends string> = { id: T; label: string; icon?: ComponentChildren };
 
+/** 矢印・Home・End で移った先のタブ。端でつながる。対象外のキーや、いまのタブが並びに無いときは undefined */
+export function nextTabId<T extends string>(ids: T[], current: T, key: string): T | undefined {
+  const i = ids.indexOf(current);
+  if (i < 0) return undefined;
+  if (key === "ArrowRight") return ids[(i + 1) % ids.length];
+  if (key === "ArrowLeft") return ids[(i - 1 + ids.length) % ids.length];
+  if (key === "Home") return ids[0];
+  if (key === "End") return ids[ids.length - 1];
+  return undefined;
+}
+
 /**
  * 画面の上に横に並ぶタブ（設定の画面）。選んだタブの中身だけを出すのは呼ぶ側（SettingsTabPanel）。
  * 左右の矢印・Home・End で移れる（移った先を選び、フォーカスも移す）。幅が足りないときは横にスクロールする
@@ -181,13 +192,7 @@ export function SettingsTabs<T extends string>({
 }) {
   const list = useRef<HTMLDivElement>(null);
   const move = (event: KeyboardEvent) => {
-    const i = tabs.findIndex((tab) => tab.id === value);
-    const next =
-      event.key === "ArrowRight" ? tabs[(i + 1) % tabs.length]?.id
-      : event.key === "ArrowLeft" ? tabs[(i - 1 + tabs.length) % tabs.length]?.id
-      : event.key === "Home" ? tabs[0]?.id
-      : event.key === "End" ? tabs[tabs.length - 1]?.id
-      : undefined;
+    const next = nextTabId(tabs.map((tab) => tab.id), value, event.key);
     if (next === undefined) return;
     event.preventDefault();
     onChange(next);
@@ -219,14 +224,23 @@ export function SettingsTabs<T extends string>({
   );
 }
 
-/** 選んだタブの中身（選ばれていないタブの中身は描かない） */
+/**
+ * タブの中身。タブの aria-controls が指す先がいつもあるよう、枠はすべてのタブぶん描く。
+ * 中身は一度開いたタブだけ描き（開くまで読み込みを始めない）、開いたあとは隠すだけで残す
+ * （入力途中の内容や読み込み済みの表示が、タブを行き来しても消えない）
+ */
 export function SettingsTabPanel({
   idPrefix,
   id,
+  active,
+  opened,
   children,
 }: {
   idPrefix: string;
   id: string;
+  active: boolean;
+  /** 一度でも開いたタブか */
+  opened: boolean;
   children: ComponentChildren;
 }) {
   return (
@@ -235,8 +249,9 @@ export function SettingsTabPanel({
       role="tabpanel"
       id={`${idPrefix}-panel-${id}`}
       aria-labelledby={`${idPrefix}-tab-${id}`}
+      hidden={!active}
     >
-      {children}
+      {(active || opened) && children}
     </div>
   );
 }

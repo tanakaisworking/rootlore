@@ -17,6 +17,13 @@ export function settingsTabFor(page: VaultWebPage): SettingsTab | undefined {
   return undefined;
 }
 
+/** 設定を開き直したときに前のタブへ戻すための覚え（言語を変えると画面を読み込み直すので、そのあとも同じタブに居られる） */
+export const settingsTabStorageKey = "vw-settings-tab";
+
+export function parseSettingsTab(value: string | null | undefined): SettingsTab | undefined {
+  return settingsTabs.find((tab) => tab === value);
+}
+
 export const settingsTabEvent = "vw-settings-tab";
 
 /** 設定の画面が開いていれば、そのタブへ切り替えさせる（まだ開いていなければ何も起きない。呼ぶ側が開いたあとにもう一度呼ぶ） */

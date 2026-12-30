@@ -47,8 +47,11 @@ import {
 import {
   defaultSettingsTab,
   type SettingsTab,
+  parseSettingsTab,
   settingsTabEvent,
   settingsTabFor,
+  settingsTabStorageKey,
+  settingsTabs,
 } from "./vault_web_settings_tabs.ts";
 import type { Client } from "../client.ts";
 import type { CommandHook } from "../plugos/hooks/command.ts";
@@ -485,10 +488,35 @@ function scrollToSettingsSection(page: VaultWebPage, connected: boolean): (() =>
   };
 }
 
+function readSessionValue(key: string): string | null {
+  try {
+    return globalThis.sessionStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionValue(key: string, value: string): void {
+  try {
+    globalThis.sessionStorage?.setItem(key, value);
+  } catch {
+    // 保存できなくても、タブは切り替わる
+  }
+}
+
 function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }) {
   const [scheme, setScheme] = useState(currentColorScheme(client));
   // 開いたときのタブ。アカウント・スキル・要望のコマンドと直接のアドレスは、そのタブに着く
-  const [tab, setTab] = useState<SettingsTab>(settingsTabFor(focus) ?? defaultSettingsTab);
+  // 前に開いていたタブ（言語を変えると画面を読み込み直すので、覚えておく）は、タブを決めないページ（設定）で使う
+  const [tab, setTab] = useState<SettingsTab>(
+    settingsTabFor(focus) ?? parseSettingsTab(readSessionValue(settingsTabStorageKey)) ?? defaultSettingsTab,
+  );
+  // 一度開いたタブ。中身は開いたときに初めて描き、開いたあとは隠すだけで残す
+  const [opened, setOpened] = useState<SettingsTab[]>([tab]);
+  useEffect(() => {
+    setOpened((prev) => (prev.includes(tab) ? prev : [...prev, tab]));
+    writeSessionValue(settingsTabStorageKey, tab);
+  }, [tab]);
   // 同じ設定の画面のまま、別のコマンドで開き直されたとき、そのタブへ切り替える
   useEffect(() => {
     const target = settingsTabFor(focus);
@@ -504,14 +532,21 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
   // 欄の中身は読み込みで高さが変わるので、少し待ってもう一度合わせる
   // タブを切り替えるたびには動かさない（キーでタブを移っている最中に、フォーカスを奪わないため）
   useEffect(() => scrollToSettingsSection(focus, !!client.bootConfig.githubRepo), [focus]);
-  const tabItems: TabItem<SettingsTab>[] = [
-    { id: "account", label: t("アカウント", "Account"), icon: <User size={15} /> },
-    { id: "display", label: t("表示", "Display"), icon: <Sun size={15} /> },
-    { id: "integrations", label: t("連携", "Integrations"), icon: <Cpu size={15} /> },
-    { id: "skills", label: t("スキル", "Skills"), icon: <Package size={15} /> },
-    { id: "feedback", label: t("要望", "Feedback"), icon: <Send size={15} /> },
-    { id: "help", label: t("ヘルプ・データ", "Help and data"), icon: <HelpCircle size={15} /> },
-  ];
+  const tabMeta: Record<SettingsTab, { label: string; icon: ComponentChildren }> = {
+    account: { label: t("アカウント", "Account"), icon: <User size={15} /> },
+    display: { label: t("表示", "Display"), icon: <Sun size={15} /> },
+    integrations: { label: t("連携", "Integrations"), icon: <Cpu size={15} /> },
+    skills: { label: t("スキル", "Skills"), icon: <Package size={15} /> },
+    feedback: { label: t("要望", "Feedback"), icon: <Send size={15} /> },
+    help: { label: t("ヘルプ・データ", "Help and data"), icon: <HelpCircle size={15} /> },
+  };
+  // 並びは settingsTabs（vault_web_settings_tabs.ts）が決める
+  const tabItems: TabItem<SettingsTab>[] = settingsTabs.map((id) => ({ id, ...tabMeta[id] }));
+  const panel = (id: SettingsTab, children: ComponentChildren) => (
+    <SettingsTabPanel idPrefix="vw-settings" id={id} active={tab === id} opened={opened.includes(id)}>
+      {children}
+    </SettingsTabPanel>
+  );
   const [fontSize, setFontSize] = useState(readFontSize(storage()));
   const [accent, setAccent] = useState(readAccent(storage()));
   const [errorReports, setErrorReports] = useState(errorReportsEnabled() ? "on" : "off");
@@ -524,15 +559,15 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
         value={tab}
         onChange={setTab}
       />
-      {tab === "account" && (
-        <SettingsTabPanel idPrefix="vw-settings" id="account">
+      {panel("account", (
+        <>
         {/* 接続の案内とアカウントは、ログインの有無で最も困る人のために、いちばん左のタブの先頭に置く */}
         <AccountSections client={client} />
         <SignOutSection client={client} />
-        </SettingsTabPanel>
-      )}
-      {tab === "display" && (
-        <SettingsTabPanel idPrefix="vw-settings" id="display">
+        </>
+      ))}
+      {panel("display", (
+        <>
         <p className="vw-dialog-note">
           {t("表示などの設定は、この端末にのみ保存されます。", "Display and other settings are saved on this device only.")}
         </p>
@@ -596,19 +631,19 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
             }}
           />
         </SettingsSection>
-        </SettingsTabPanel>
-      )}
-      {tab === "integrations" && (
-        <SettingsTabPanel idPrefix="vw-settings" id="integrations">
+        </>
+      ))}
+      {panel("integrations", (
+        <>
         {(isDesktopApp() || hasDesktopApp(globalThis.navigator)) && <LinkTargetSection />}
         {/* AI アプリからノートを読む（MCP）。URL・足し方・内蔵サーバーとの使い分けはここだけに書く */}
         <McpSection client={client} />
         {/* Obsidian で編集する同期フォルダ（デスクトップ版だけ。同期は CLI の常駐が続ける） */}
         {isDesktopApp() && <ObsidianSyncSection client={client} />}
-        </SettingsTabPanel>
-      )}
-      {tab === "skills" && (
-        <SettingsTabPanel idPrefix="vw-settings" id="skills">
+        </>
+      ))}
+      {panel("skills", (
+        <>
         <SettingsSection id="vw-settings-skills" icon={<Package size={16} />} title={t("スキル", "Skills")}>
           <SkillsView
             client={client}
@@ -620,17 +655,17 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
             }}
           />
         </SettingsSection>
-        </SettingsTabPanel>
-      )}
-      {tab === "feedback" && (
-        <SettingsTabPanel idPrefix="vw-settings" id="feedback">
+        </>
+      ))}
+      {panel("feedback", (
+        <>
         <SettingsSection id="vw-settings-feedback" icon={<Send size={16} />} title={t("要望", "Feedback")}>
           <FeedbackView />
         </SettingsSection>
-        </SettingsTabPanel>
-      )}
-      {tab === "help" && (
-        <SettingsTabPanel idPrefix="vw-settings" id="help">
+        </>
+      ))}
+      {panel("help", (
+        <>
         <SettingsSection icon={<HelpCircle size={16} />} title={t("使い方", "How it works")}>
           <p className="vw-dialog-note">
             {t("Rootlore でできることを、3つの画面でもう一度見られます。", "See what Rootlore does again in three short screens.")}
@@ -697,8 +732,8 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
           />
         </SettingsSection>
         {/* 端末のデータを消す操作は、設定のいちばん奥のタブの最後に置く */}
-        </SettingsTabPanel>
-      )}
+        </>
+      ))}
       <p className="vw-dialog-meta">
         {t("バージョン", "Version")} {version} ·{" "}
         <a
