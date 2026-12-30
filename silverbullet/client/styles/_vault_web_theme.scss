@@ -4318,6 +4318,121 @@ a.vw-ob-action {
   font-size: 12px;
 }
 
+// 編集履歴の行（押すと差分が開く）・時間をたどる操作・この版に戻す
+.vw-prov-entry-button {
+  display: block;
+  width: 100%;
+  padding: 2px 4px;
+  margin: 0 -4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover { background: var(--subtle-background-color); }
+
+  &:focus-visible {
+    outline: 2px solid var(--ui-accent-color);
+    outline-offset: 1px;
+  }
+
+  .vw-prov-meta { pointer-events: none; }
+}
+
+.vw-prov-entry[data-selected="true"] > .vw-prov-entry-button {
+  background: color-mix(in srgb, var(--ui-accent-color) 12%, transparent);
+}
+
+.vw-prov-diff {
+  margin-top: 6px;
+}
+
+.vw-prov-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 0;
+
+  .vw-home-link-button { display: inline-flex; align-items: center; gap: 2px; }
+  .vw-home-link-button:disabled { opacity: 0.4; cursor: default; }
+}
+
+.vw-prov-count {
+  color: var(--subtle-color);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vw-prov-restore {
+  margin: 0 0 10px;
+}
+
+// 差分（components/vault_web_diff.tsx）。追加は緑、削除は赤の薄い背景。文字色は本文のまま、明暗どちらのテーマでも読める
+.vw-diff {
+  --vw-diff-add: #2da44e;
+  --vw-diff-del: var(--danger-color);
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--panel-border-color);
+  border-radius: 6px;
+  font-family: $vw-mono;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.vw-diff-hunk + .vw-diff-hunk { border-top: 1px dashed var(--panel-border-color); }
+
+.vw-diff-hunk-head {
+  padding: 2px 8px;
+  background: var(--subtle-background-color);
+  color: var(--subtle-color);
+  font-size: 11px;
+}
+
+.vw-diff-line {
+  display: flex;
+  gap: 6px;
+  padding: 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+
+  &[data-kind="add"] {
+    background: color-mix(in srgb, var(--vw-diff-add) 18%, transparent);
+    box-shadow: inset 3px 0 0 var(--vw-diff-add);
+  }
+
+  &[data-kind="del"] {
+    background: color-mix(in srgb, var(--vw-diff-del) 16%, transparent);
+    box-shadow: inset 3px 0 0 var(--vw-diff-del);
+  }
+}
+
+.vw-diff-mark {
+  flex: none;
+  width: 1ch;
+  color: var(--subtle-color);
+  user-select: none;
+}
+
+.vw-diff-text { min-width: 0; }
+
+.vw-diff-more { margin: 6px 8px; }
+
+.vw-diff-note {
+  margin: 4px 0;
+  color: var(--subtle-color);
+  font-size: 12px;
+}
+
+.vw-timeline-files li > .vw-timeline-diff {
+  flex: 1 1 100%;
+  margin: 4px 0 6px;
+}
+
 @media (max-width: 640px) {
   .vw-prov-panel {
     top: auto;

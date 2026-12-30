@@ -5,8 +5,10 @@ import { useMemo, useState } from "preact/hooks";
 import type { Client } from "../client.ts";
 import { encodePageURI, type Path } from "@silverbulletmd/silverbullet/lib/ref";
 import { t } from "../vault_web_i18n.ts";
+import { CommitDiff } from "./vault_web_diff.tsx";
 import {
   type CommitFiles,
+  type CommitFile,
   dateFormat,
   getRepo,
   type HomeState,
@@ -355,34 +357,48 @@ function FileList({ client, files }: { client: Client; files: CommitFiles | unde
   if (files.length === 0) return <Note>{t("変更したファイルはありません。", "No changed files.")}</Note>;
   return (
     <ul className="vw-timeline-files">
-      {files.map((f) => {
-        const note = isMarkdown(f.filename) && f.status !== "removed";
-        const label = statusLabel[f.status] ?? f.status;
-        return (
-          <li key={f.filename}>
-            {note
-              ? (
-                <a
-                  href={encodePageURI(f.filename.slice(0, -3))}
-                  onClick={(e) => {
-                    if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-                    e.preventDefault();
-                    void client.navigate({ path: f.filename as Path });
-                  }}
-                >
-                  {f.filename}
-                </a>
-              )
-              : <span>{f.status === "removed" ? <s>{f.filename}</s> : f.filename}</span>}
-            <span className="vw-timeline-stat">
-              {label}
-              {t("・", " · ")}
-              <span className="vw-timeline-add">+{f.additions}</span> <span className="vw-timeline-del">−{f.deletions}</span>
-            </span>
-          </li>
-        );
-      })}
+      {files.map((f) => <FileRow key={f.filename} client={client} file={f} />)}
     </ul>
+  );
+}
+
+/** 1 つのファイル。「差分を見る」は、展開したときに取り済みの patch をそのまま出す（追加の通信はしない） */
+function FileRow({ client, file: f }: { client: Client; file: CommitFile }) {
+  const [showDiff, setShowDiff] = useState(false);
+  const note = isMarkdown(f.filename) && f.status !== "removed";
+  const label = statusLabel[f.status] ?? f.status;
+  return (
+    <li>
+      {note
+        ? (
+          <a
+            href={encodePageURI(f.filename.slice(0, -3))}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+              e.preventDefault();
+              void client.navigate({ path: f.filename as Path });
+            }}
+          >
+            {f.filename}
+          </a>
+        )
+        : <span>{f.status === "removed" ? <s>{f.filename}</s> : f.filename}</span>}
+      <span className="vw-timeline-stat">
+        {label}
+        {t("・", " · ")}
+        <span className="vw-timeline-add">+{f.additions}</span> <span className="vw-timeline-del">−{f.deletions}</span>
+        {" "}
+        <button
+          type="button"
+          className="vw-home-link-button vw-timeline-toggle"
+          aria-expanded={showDiff}
+          onClick={() => setShowDiff(!showDiff)}
+        >
+          {showDiff ? t("差分を隠す", "Hide diff") : t("差分を見る", "Show diff")}
+        </button>
+      </span>
+      {showDiff && <div className="vw-timeline-diff"><CommitDiff file={f} /></div>}
+    </li>
   );
 }
 

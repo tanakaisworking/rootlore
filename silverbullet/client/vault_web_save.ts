@@ -37,7 +37,7 @@ export function decodeNote(data: Uint8Array): string | undefined {
   }
 }
 
-function base64(text: string): string {
+export function base64(text: string): string {
   const bytes = encoder.encode(text);
   let binary = "";
   // 大きいノートでも引数の数の上限を超えないよう、少しずつ文字にする
@@ -109,7 +109,7 @@ export async function saveNote(
   throw new SaveError("busy");
 }
 
-async function readBlob(apiBase: string, { owner, repo }: Repo, sha: string, fetchApi: Fetch): Promise<string> {
+export async function readBlob(apiBase: string, { owner, repo }: Repo, sha: string, fetchApi: Fetch): Promise<string> {
   const res = await fetchApi(
     apiBase,
     `/repos/${owner}/${repo}/git/blobs/${sha}`,

@@ -3,6 +3,8 @@
 // /api/gh/graphql から1回取る（query は Worker が組み立てる。worker/proxy.ts の historyGraphQL）。
 // 経路・書き手・モデルは、書き込んだ側が申告した値（コミットの Rootlore-Via・Actor・Model。worker/provenance.ts）で、確かめたものではない。
 // trailer の無い古いコミットは、author の名前と日時だけ。history(path:) は名前の変更を追わないので、移したノートの履歴は移したあとから。
+// 履歴の行を押したときだけ、そのコミットの差分を /commits/{sha}（immutable）から1回取り、同じコミットはキャッシュから出す（vault_web_commit_files.ts）。
+// 「この版に戻す」は vault_web_restore.ts。
 
 import type { Client } from "./client.ts";
 import type { CommandHook } from "./plugos/hooks/command.ts";
@@ -10,6 +12,8 @@ import { type HistoryEntry, parseHistory } from "../../worker/history.ts";
 import { githubApiFetch } from "./vault_web_fetch.ts";
 import { historyUrlFor } from "./vault_web_edit.ts";
 import { language, t } from "./vault_web_i18n.ts";
+import type { CommitFile } from "./vault_web_diff.ts";
+import { CommitFetchError, fetchCommitFile } from "./vault_web_commit_files.ts";
 
 export const editHistoryCommand = "Vault: Edit history";
 /** パネルに出す件数（Worker の上限は 20） */
@@ -18,13 +22,23 @@ export const PANEL_ENTRIES = 10;
 export type PanelState =
   | { status: "closed" }
   | { status: "loading"; path: string }
-  | { status: "ready"; path: string; entries: HistoryEntry[] }
+  | { status: "ready"; path: string; entries: HistoryEntry[]; /** 差分を開いている版のコミット SHA */ selected?: string }
   | { status: "error"; path: string; reason: "login" | "limit" | "failed" };
+
+/** 1 つのコミットでの、このノートの変更。file が無いのは、そのコミットの変更一覧にこのパスが見つからなかったとき */
+export type DiffState =
+  | { status: "loading" }
+  | { status: "ready"; file: CommitFile | undefined }
+  | { status: "error"; reason: "login" | "limit" | "failed" };
 
 type FetchApi = typeof githubApiFetch;
 
 export class ProvenancePanel {
   state: PanelState = { status: "closed" };
+  /** 「この版に戻す」の実行中。編集欄の更新でパネルが閉じないようにする */
+  restoring = false;
+  /** コミットごとの差分。コミットは変わらないので、閉じても残し、同じものは取り直さない */
+  private diffs = new Map<string, DiffState>();
   private listeners = new Set<() => void>();
   /** 古い応答が新しい表示を上書きしないための番号 */
   private ticket = 0;
@@ -32,7 +46,7 @@ export class ProvenancePanel {
   constructor(
     private readonly client: Pick<Client, "bootConfig">,
     private readonly fetchApi: FetchApi = githubApiFetch,
-    private readonly apiBase: () => string = () => document.baseURI.replace(/\/*$/, "") + "/api/gh",
+    readonly apiBase: () => string = () => document.baseURI.replace(/\/*$/, "") + "/api/gh",
   ) {}
 
   subscribe(listener: () => void): () => void {
@@ -48,6 +62,58 @@ export class ProvenancePanel {
   close(): void {
     this.ticket++;
     if (this.state.status !== "closed") this.set({ status: "closed" });
+  }
+
+  private diffKey(path: string, sha: string) {
+    return path + "\n" + sha;
+  }
+
+  /** 選んだ版の差分の取得状態。選んでいなければ undefined */
+  diffOf(path: string, sha: string): DiffState | undefined {
+    return this.diffs.get(this.diffKey(path, sha));
+  }
+
+  /** 履歴の行を押す。開いていた行をもう一度押したら閉じる。開いた行の差分は、まだ無ければここで1回だけ取る */
+  select(sha: string | undefined): void {
+    const state = this.state;
+    if (state.status !== "ready") return;
+    const next = sha === state.selected ? undefined : sha;
+    this.set({ ...state, selected: next });
+    if (next) void this.loadDiff(state.path, next);
+  }
+
+  /** 時間軸をたどる。delta が +1 なら古い版へ、-1 なら新しい版へ。何も選んでいなければ最新の版から始める */
+  step(delta: 1 | -1): void {
+    const state = this.state;
+    if (state.status !== "ready" || state.entries.length === 0) return;
+    const shown = state.entries.slice(0, PANEL_ENTRIES);
+    const index = shown.findIndex((e) => e.commit === state.selected);
+    const target = index < 0 ? 0 : Math.min(shown.length - 1, Math.max(0, index + delta));
+    const entry = shown[target]!;
+    if (entry.commit === state.selected) return;
+    this.set({ ...state, selected: entry.commit });
+    void this.loadDiff(state.path, entry.commit);
+  }
+
+  async loadDiff(path: string, sha: string): Promise<void> {
+    const key = this.diffKey(path, sha);
+    const have = this.diffs.get(key);
+    // 読み込み中・取れたものは取り直さない（取れなかったものだけ、押し直しで再試行）
+    if (have && have.status !== "error") return;
+    const repo = (this.client.bootConfig as { githubRepo?: { owner: string; repo: string } | null }).githubRepo;
+    if (!repo) return;
+    this.diffs.set(key, { status: "loading" });
+    this.set(this.state);
+    let next: DiffState;
+    try {
+      const file = await fetchCommitFile(this.fetchApi, this.apiBase(), "/repos/" + repo.owner + "/" + repo.repo, sha, path);
+      next = { status: "ready", file };
+    } catch (e) {
+      const status = e instanceof CommitFetchError ? e.status : 0;
+      next = { status: "error", reason: status === 401 ? "login" : status === 403 || status === 429 ? "limit" : "failed" };
+    }
+    this.diffs.set(key, next);
+    this.set(this.state);
   }
 
   /** 開いて、履歴を取る。もう一度押したら閉じる */
