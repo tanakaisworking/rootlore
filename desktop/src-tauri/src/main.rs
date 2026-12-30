@@ -690,6 +690,7 @@ fn main() {
         .manage(menu::MenuState::default())
         .manage(menu::Unsaved::default())
         .manage(update::Pending::default())
+        .manage(update::Prompt::default())
         .manage(obsidian_sync::SyncUi::default())
         .invoke_handler(tauri::generate_handler![
             report,
@@ -697,6 +698,7 @@ fn main() {
             menu::set_menu_state,
             menu::finish_quit,
             menu::quit_ack,
+            menu::quit_cancel,
             error_report::set_error_reports,
             obsidian_sync::sync_overview,
             obsidian_sync::sync_pick_folder,

@@ -39,6 +39,8 @@ test("Reload and quit ask first when there are unsaved changes, and quit only af
   expect(confirm).toHaveBeenCalledOnce(); expect(reload).not.toHaveBeenCalled();
   globalThis.rootloreQuitRequested!(); await new Promise((r) => setTimeout(r, 0));
   expect(confirm).toHaveBeenCalledTimes(2); expect(invoke).not.toHaveBeenCalledWith("finish_quit");
+  // 「戻る」で終了をやめたら、本体に伝える（更新後の開き直しの取りやめ）
+  expect(invoke).toHaveBeenCalledWith("quit_cancel");
   editor.state.text = "x";
   globalThis.rootloreQuitRequested!(); await new Promise((r) => setTimeout(r, 0));
   expect(invoke).toHaveBeenCalledWith("finish_quit");

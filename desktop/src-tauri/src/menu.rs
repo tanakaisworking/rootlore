@@ -45,6 +45,12 @@ pub fn quit_ack(app: AppHandle) {
     }
 }
 
+/// 画面の確認で「戻る」（編集を続ける）が選ばれた。更新のための終了だったときは、入れ替えたあとの開き直しをやめる
+#[tauri::command]
+pub fn quit_cancel(app: AppHandle) {
+    crate::update::cancel_relaunch(&app);
+}
+
 /// 画面での確認が済んだ（保存できた）ので、終了する
 #[tauri::command]
 pub fn finish_quit(app: AppHandle) {

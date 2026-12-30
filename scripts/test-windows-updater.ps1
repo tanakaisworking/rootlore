@@ -65,6 +65,8 @@ if ((Get-FileHash $installedApp).Hash -eq $expectedHash) { throw 'The test requi
 $server = Start-Process python -ArgumentList '-m', 'http.server', $feedPort, '--bind', '127.0.0.1' -WorkingDirectory $feed -PassThru
 try {
     $existingLogLines = if (Test-Path $LogPath) { @(Get-Content $LogPath).Count } else { 0 }
+    # The popup would stay open and block closing the window; the quit-time install is what this test checks.
+    $env:ROOTLORE_UPDATE_PROMPT = 'off'
     $app = Start-Process $installedApp -PassThru
     $deadline = (Get-Date).AddSeconds(70)
     do {
