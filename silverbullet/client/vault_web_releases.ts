@@ -6,6 +6,16 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.30",
+    date: "2026-12-30",
+    ja: [
+      "AI やコマンドで作ったばかりのノートを開いたとき、「ページが見つかりません」が先に出てから本文に切り替わっていたのを直しました。同期が終わるまで「GitHubと同期しています…」を出し、同期のあとも無いときだけ「このノートは存在しません」と表示します。",
+    ],
+    en: [
+      "Fixed a note that was just created by an AI or a command first showing \"Page not found\" before switching to its text. Rootlore now shows \"Syncing with GitHub…\" until syncing finishes, and says \"This note doesn't exist\" only if it is still missing afterward.",
+    ],
+  },
+  {
     version: "0.0.29",
     date: "2026-12-30",
     ja: [
