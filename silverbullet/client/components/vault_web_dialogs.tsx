@@ -1185,7 +1185,7 @@ export function VaultWebPageView({ client, path }: { client: Client; path?: stri
       return <UnconfirmedView offline={globalThis.navigator?.onLine === false} />;
     }
     if (client.contentManager?.notFoundShown === path.replace(/\.md$/, "")) {
-      return <NotFoundView client={client} />;
+      return <NotFoundView client={client} name={path.replace(/\.md$/, "")} />;
     }
   }
   return null;

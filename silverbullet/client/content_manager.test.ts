@@ -1611,6 +1611,46 @@ describe("ContentManager read-only missing pages", () => {
       expect(s.text()).toBe("# New");
     });
 
+    test("resumes checking when the connection comes back", async () => {
+      const s = setup();
+      await showNotFound(s);
+      const online: Array<() => void> = [];
+      vi.stubGlobal("addEventListener", (name: string, fn: () => void) => name === "online" && online.push(fn));
+      vi.stubGlobal("removeEventListener", () => {});
+      const reopened = s.cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await reopened;
+      vi.stubGlobal("navigator", { onLine: false });
+      const reads = s.readPage.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(s.readPage.mock.calls.length).toBe(reads);
+      s.readPage.mockResolvedValue({ text: "# New", meta: pageMeta("") });
+      vi.stubGlobal("navigator", { onLine: true });
+      online.forEach((fn) => fn());
+      await vi.advanceTimersByTimeAsync(100);
+      expect(s.text()).toBe("# New");
+    });
+
+    test("stops checking and removes its listeners when another page opens", async () => {
+      const s = setup();
+      const removed: string[] = [];
+      vi.stubGlobal("document", {
+        visibilityState: "visible",
+        addEventListener: () => {},
+        removeEventListener: (name: string) => removed.push(name),
+      });
+      await showNotFound(s);
+      s.readPage.mockResolvedValue({ text: "# Other", meta: pageMeta("") });
+      const opened = s.cm.loadPage({ path: "Other.md" }, false);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await opened;
+      expect(removed).toContain("visibilitychange");
+      const reads = s.readPage.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(s.readPage.mock.calls.length).toBe(reads);
+      expect(s.text()).toBe("# Other");
+    });
+
     test("Reload shows the checking state, ignores repeated presses, and returns to doesn't-exist when still missing", async () => {
       const s = setup();
       await showNotFound(s);

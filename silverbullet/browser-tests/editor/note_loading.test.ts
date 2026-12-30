@@ -99,9 +99,9 @@ test("Reload on the doesn't-exist screen shows a checking state, then returns or
   server.delay = 1500;
   await page.getByRole("button", { name: "Reload" }).click();
   await expect(page.locator(".vw-page .vw-boot-spinner")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Reload" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reload" })).toHaveAttribute("aria-disabled", "true");
   await expect(missing(page)).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reload" })).toHaveAttribute("aria-disabled", "false");
   server.delay = 0;
   server.files["reload-me.md"] = "# Reloaded note";
   await page.getByRole("button", { name: "Reload" }).click();

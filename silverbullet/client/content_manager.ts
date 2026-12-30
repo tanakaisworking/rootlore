@@ -7,7 +7,6 @@ import { notFoundError } from "@silverbulletmd/silverbullet/constants";
 import { throttle } from "@silverbulletmd/silverbullet/lib/async";
 import {
   encodePageURI,
-  encodeRef,
   getNameFromPath,
   getOffsetFromHeader,
   getOffsetFromLineColumn,
@@ -505,7 +504,7 @@ export class ContentManager {
   notFoundShown?: string;
   /** vault-web: 「存在しません」の画面で「再読み込み」を押して、確かめ直している最中のページ名 */
   retryingMissing?: string;
-  private missingWatch?: { timer?: ReturnType<typeof setTimeout>; onVisible: () => void };
+  private missingWatch?: { timer?: ReturnType<typeof setTimeout>; onVisible: () => void; warned?: boolean };
 
   /** vault-web: そのページを確かめ直している途中なら、その状態 */
   private syncingPage(path: string) {
@@ -544,6 +543,7 @@ export class ContentManager {
     if (!watch) return;
     clearTimeout(watch.timer);
     globalThis.document?.removeEventListener?.("visibilitychange", watch.onVisible);
+    globalThis.removeEventListener?.("online", watch.onVisible);
     this.missingWatch = undefined;
   }
 
@@ -558,7 +558,8 @@ export class ContentManager {
     const name = getNameFromPath(path);
     const doc = globalThis.document;
     let delay = missingWatchFirstMs;
-    const active = () => this.notFoundShown === name && this.client.currentPath() === path;
+    // 下書きを編集しているあいだは「存在しません」の画面を出していない（本文の編集画面を出している）ので、確かめない
+    const active = () => this.notFoundShown === name && this.client.currentPath() === path && !isInlineEditing(this.client, path);
     const canCheck = () => doc?.visibilityState !== "hidden" && globalThis.navigator?.onLine !== false;
     const watch: NonNullable<ContentManager["missingWatch"]> = { onVisible: () => {} };
     const schedule = () => {
@@ -576,19 +577,24 @@ export class ContentManager {
           // できていた。開き直せば本文が出る
           if (active()) void this.reloadEditor();
           return;
-        } catch {
-          // まだ無い、または確かめられなかった。次の機会に確かめる
+        } catch (e) {
+          // まだ無い、または確かめられなかった。次の機会に確かめる。確かめられない理由は、続けて残さないよう最初の1回だけ書く
+          if (!(e instanceof ConfirmedMissingError) && !watch.warned) {
+            watch.warned = true;
+            console.warn("[vault-web] could not check for the missing note", e);
+          }
         }
       }
       if (active()) schedule();
     };
+    // 見えるようになったときと、通信が戻ったときに、すぐ確かめる。隠れた・通信が無いあいだは止める
     watch.onVisible = () => {
       if (!active()) return this.stopWatchingForMissingNote();
       clearTimeout(watch.timer);
-      // 隠れたら止める。見えるようになったら、すぐ確かめる
-      if (doc?.visibilityState !== "hidden") watch.timer = setTimeout(check, 0);
+      watch.timer = canCheck() ? setTimeout(check, 0) : undefined;
     };
     doc?.addEventListener?.("visibilitychange", watch.onVisible);
+    globalThis.addEventListener?.("online", watch.onVisible);
     this.missingWatch = watch;
     schedule();
   }

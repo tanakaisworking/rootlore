@@ -13,8 +13,8 @@ export function notFoundTitle(): string {
  * GitHub で確かめても無かったノートの画面。ノートができれば自動で開く（content_manager.ts の watchForMissingNote）。
  * 「再読み込み」で、すぐに確かめ直せる。確かめている間は読み込み中の印を出し、押せなくする
  */
-export function NotFoundView({ client }: { client: Client }) {
-  const retrying = !!client.contentManager?.retryingMissing;
+export function NotFoundView({ client, name }: { client: Client; name: string }) {
+  const retrying = client.contentManager?.retryingMissing === name;
   return (
     <PageFrame title={notFoundTitle()} className="vw-home">
       <section className="vw-home-welcome" aria-busy={retrying}>
@@ -30,13 +30,18 @@ export function NotFoundView({ client }: { client: Client }) {
             "If the note is added later, it opens here by itself. To check right now, select Reload.",
           )}
         </p>
-        {retrying
-          ? <LoadingMark>{t("GitHubで確かめています…", "Checking GitHub…")}</LoadingMark>
-          : (
-            <button type="button" className="vw-home-connect" onClick={() => void client.contentManager?.retryMissingNote()}>
-              {t("再読み込み", "Reload")}
-            </button>
-          )}
+        {/* 確かめ中も、ボタンは残す（キーボードの位置を失わない）。押しても何も起きず、読み上げには状態の文を使う */}
+        <button
+          type="button"
+          className="vw-home-connect"
+          aria-disabled={retrying}
+          onClick={() => {
+            if (!retrying) void client.contentManager?.retryMissingNote();
+          }}
+        >
+          {t("再読み込み", "Reload")}
+        </button>
+        {retrying && <LoadingMark>{t("GitHubで確かめています…", "Checking GitHub…")}</LoadingMark>}
         <p>
           {t("サイドバーの「ノートを検索」から探すこともできます。", "You can also look for it with \"Search notes\" in the sidebar.")}
           {" "}

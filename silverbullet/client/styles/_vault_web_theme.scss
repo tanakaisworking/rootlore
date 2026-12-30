@@ -1394,6 +1394,13 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   &:hover {
     filter: brightness(0.94);
   }
+
+  // 確かめ中（押しても何も起きない）
+  &[aria-disabled="true"] {
+    opacity: 0.55;
+    cursor: progress;
+    filter: none;
+  }
 }
 
 .vw-home-welcome .vw-home-note {
