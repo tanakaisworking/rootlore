@@ -12,6 +12,7 @@ import {
   Check,
   Clock,
   Command,
+  Cpu,
   Droplet,
   ExternalLink,
   GitBranch,
@@ -34,7 +35,24 @@ import {
   User,
 } from "preact-feather";
 import { Button } from "@silverbulletmd/silverbullet/ui";
-import { Choices, IconLabel, SettingsSection, Switch } from "./vault_web_settings_ui.tsx";
+import {
+  Choices,
+  IconLabel,
+  SettingsSection,
+  SettingsTabPanel,
+  SettingsTabs,
+  Switch,
+  type TabItem,
+} from "./vault_web_settings_ui.tsx";
+import {
+  defaultSettingsTab,
+  type SettingsTab,
+  parseSettingsTab,
+  settingsTabEvent,
+  settingsTabFor,
+  settingsTabStorageKey,
+  settingsTabs,
+} from "./vault_web_settings_tabs.ts";
 import type { Client } from "../client.ts";
 import type { CommandHook } from "../plugos/hooks/command.ts";
 import { shortcutKeys, vaultShortcuts } from "../vault_web_shortcuts.ts";
@@ -470,166 +488,252 @@ function scrollToSettingsSection(page: VaultWebPage, connected: boolean): (() =>
   };
 }
 
+function readSessionValue(key: string): string | null {
+  try {
+    return globalThis.sessionStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionValue(key: string, value: string): void {
+  try {
+    globalThis.sessionStorage?.setItem(key, value);
+  } catch {
+    // 保存できなくても、タブは切り替わる
+  }
+}
+
 function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }) {
   const [scheme, setScheme] = useState(currentColorScheme(client));
-  // アカウント・スキル・要望のコマンドや直接のアドレスで開いたら、その欄までスクロールする。
+  // 開いたときのタブ。アカウント・スキル・要望のコマンドと直接のアドレスは、そのタブに着く
+  // 前に開いていたタブ（言語を変えると画面を読み込み直すので、覚えておく）は、タブを決めないページ（設定）で使う
+  const [tab, setTab] = useState<SettingsTab>(
+    settingsTabFor(focus) ?? parseSettingsTab(readSessionValue(settingsTabStorageKey)) ?? defaultSettingsTab,
+  );
+  // 一度開いたタブ。中身は開いたときに初めて描き、開いたあとは隠すだけで残す
+  const [opened, setOpened] = useState<SettingsTab[]>([tab]);
+  useEffect(() => {
+    setOpened((prev) => (prev.includes(tab) ? prev : [...prev, tab]));
+    writeSessionValue(settingsTabStorageKey, tab);
+  }, [tab]);
+  // 同じ設定の画面のまま、別のコマンドで開き直されたとき、そのタブへ切り替える
+  useEffect(() => {
+    const target = settingsTabFor(focus);
+    if (target) setTab(target);
+  }, [focus]);
+  // ほかの画面（Obsidian の案内など）が、特定のタブを開かせる
+  useEffect(() => {
+    const onTab = (event: Event) => setTab((event as CustomEvent<SettingsTab>).detail);
+    addEventListener(settingsTabEvent, onTab);
+    return () => removeEventListener(settingsTabEvent, onTab);
+  }, []);
+  // 着いたタブの中の、その欄の先頭までスクロールしてフォーカスを移す。
   // 欄の中身は読み込みで高さが変わるので、少し待ってもう一度合わせる
+  // タブを切り替えるたびには動かさない（キーでタブを移っている最中に、フォーカスを奪わないため）
   useEffect(() => scrollToSettingsSection(focus, !!client.bootConfig.githubRepo), [focus]);
+  const tabMeta: Record<SettingsTab, { label: string; icon: ComponentChildren }> = {
+    account: { label: t("アカウント", "Account"), icon: <User size={15} /> },
+    display: { label: t("表示", "Display"), icon: <Sun size={15} /> },
+    integrations: { label: t("連携", "Integrations"), icon: <Cpu size={15} /> },
+    skills: { label: t("スキル", "Skills"), icon: <Package size={15} /> },
+    feedback: { label: t("要望", "Feedback"), icon: <Send size={15} /> },
+    help: { label: t("ヘルプ・データ", "Help and data"), icon: <HelpCircle size={15} /> },
+  };
+  // 並びは settingsTabs（vault_web_settings_tabs.ts）が決める
+  const tabItems: TabItem<SettingsTab>[] = settingsTabs.map((id) => ({ id, ...tabMeta[id] }));
+  const panel = (id: SettingsTab, children: ComponentChildren) => (
+    <SettingsTabPanel idPrefix="vw-settings" id={id} active={tab === id} opened={opened.includes(id)}>
+      {children}
+    </SettingsTabPanel>
+  );
   const [fontSize, setFontSize] = useState(readFontSize(storage()));
   const [accent, setAccent] = useState(readAccent(storage()));
   const [errorReports, setErrorReports] = useState(errorReportsEnabled() ? "on" : "off");
   return (
     <PageFrame page="settings">
-      <p className="vw-dialog-note">
-        {t("表示などの設定は、この端末にのみ保存されます。", "Display and other settings are saved on this device only.")}
-      </p>
-      {/* 接続の案内とアカウントは、ログインの有無で最も困る人のために先頭に置く */}
-      <AccountSections client={client} />
-      <SettingsSection icon={<Globe size={16} />} title={t("言語", "Language")}>
-        <Choices<LanguageSetting>
-          label={t("言語", "Language")}
-          value={languageSetting}
-          options={[
-            ["auto", t("システム言語", "System language"), <Monitor size={15} />],
-            // 選ぶ人がその言語を読めるとは限らないので、言語の名前はその言語で書く
-            ["en", "English", <span className="vw-lang-glyph">A</span>],
-            ["ja", "日本語", <span className="vw-lang-glyph">あ</span>],
-          ]}
-          onChange={(value) => {
-            if (value === languageSetting) return;
-            saveLanguageSetting(value);
-            location.reload();
-          }}
-        />
-      </SettingsSection>
-      <SettingsSection icon={<Sun size={16} />} title={t("テーマ", "Theme")}>
-        <Choices
-          label={t("テーマ", "Theme")}
-          tiles
-          value={scheme}
-          options={[
-            ["auto", t("システム", "System"), <Monitor size={20} />],
-            ["light", t("ライト", "Light"), <Sun size={20} />],
-            ["dark", t("ダーク", "Dark"), <Moon size={20} />],
-          ]}
-          onChange={(value) => {
-            setScheme(value);
-            void setColorScheme(client, value).catch((e) =>
-              client.reportError(e, "save color scheme"),
-            );
-          }}
-        />
-      </SettingsSection>
-      <SettingsSection icon={<Droplet size={16} />} title={t("テーマカラー", "Accent color")}>
-        <AccentChoices
-          value={accent}
-          onChange={(color) => {
-            setAccent(color);
-            saveAccent(color);
-          }}
-        />
-      </SettingsSection>
-      <SettingsSection icon={<Type size={16} />} title={t("文字サイズ", "Text size")}>
-        <Choices
-          label={t("文字サイズ", "Text size")}
-          value={fontSize}
-          options={[
-            ["small", t("小", "Small"), <span className="vw-size-glyph" data-size="small">A</span>],
-            ["normal", t("標準", "Default"), <span className="vw-size-glyph" data-size="normal">A</span>],
-            ["large", t("大", "Large"), <span className="vw-size-glyph" data-size="large">A</span>],
-          ]}
-          onChange={(value) => {
-            setFontSize(value);
-            saveFontSize(value);
-            client.editorView?.requestMeasure();
-          }}
-        />
-      </SettingsSection>
-      {(isDesktopApp() || hasDesktopApp(globalThis.navigator)) && <LinkTargetSection />}
-      {/* AI アプリからノートを読む（MCP）。URL・足し方・内蔵サーバーとの使い分けはここだけに書く */}
-      <McpSection client={client} />
-      {/* Obsidian で編集する同期フォルダ（デスクトップ版だけ。同期は CLI の常駐が続ける） */}
-      {isDesktopApp() && <ObsidianSyncSection client={client} />}
-      <SettingsSection id="vw-settings-skills" icon={<Package size={16} />} title={t("スキル", "Skills")}>
-        <SkillsView
-          client={client}
-          onConnect={() => {
-            // いまがアカウントの場所のままだと遷移は何も起きないので、欄へは直接動かす
-            void openVaultWebPage(client, "account").catch((e) => client.reportError(e, "open page"));
-            const id = settingsScrollTargetId("account", !!client.bootConfig.githubRepo);
-            if (id) goToSettingsSection(id);
-          }}
-        />
-      </SettingsSection>
-      <SettingsSection id="vw-settings-feedback" icon={<Send size={16} />} title={t("要望", "Feedback")}>
-        <FeedbackView />
-      </SettingsSection>
-      <SettingsSection icon={<HelpCircle size={16} />} title={t("使い方", "How it works")}>
+      <SettingsTabs
+        label={t("設定の項目", "Settings sections")}
+        idPrefix="vw-settings"
+        tabs={tabItems}
+        value={tab}
+        onChange={setTab}
+      />
+      {panel("account", (
+        <>
+        {/* 接続の案内とアカウントは、ログインの有無で最も困る人のために、いちばん左のタブの先頭に置く */}
+        <AccountSections client={client} />
+        <SignOutSection client={client} />
+        </>
+      ))}
+      {panel("display", (
+        <>
         <p className="vw-dialog-note">
-          {t("Rootlore でできることを、3つの画面でもう一度見られます。", "See what Rootlore does again in three short screens.")}
+          {t("表示などの設定は、この端末にのみ保存されます。", "Display and other settings are saved on this device only.")}
         </p>
-        <Button onClick={() => openOnboarding()}>
-          <IconLabel icon={<HelpCircle size={15} />}>{t("使い方を見る", "See how it works")}</IconLabel>
-        </Button>
-      </SettingsSection>
-      <SettingsSection icon={<AlertCircle size={16} />} title={t("エラーの報告", "Error reports")}>
-        <div className="vw-switch-row">
-          <Switch
-            label={t("エラーの報告", "Error reports")}
-            checked={errorReports === "on"}
-            onLabel={t("送る", "Send")}
-            offLabel={t("送らない", "Don't send")}
-            onChange={(on) => {
-              const value = on ? "on" : "off";
-              setErrorReports(value);
-              saveErrorReportsSetting(value === "on");
+        <SettingsSection icon={<Globe size={16} />} title={t("言語", "Language")}>
+          <Choices<LanguageSetting>
+            label={t("言語", "Language")}
+            value={languageSetting}
+            options={[
+              ["auto", t("システム言語", "System language"), <Monitor size={15} />],
+              // 選ぶ人がその言語を読めるとは限らないので、言語の名前はその言語で書く
+              ["en", "English", <span className="vw-lang-glyph">A</span>],
+              ["ja", "日本語", <span className="vw-lang-glyph">あ</span>],
+            ]}
+            onChange={(value) => {
+              if (value === languageSetting) return;
+              saveLanguageSetting(value);
+              location.reload();
             }}
           />
-        </div>
-        <p className="vw-dialog-note">
-          {t(
-            "アプリで起きたエラーを開発元に送り、不具合の修正に使います。ノートの本文やファイル名は送りません。",
-            "Sends errors that happen in the app to the developers so they can fix problems. Note contents and file names are never sent.",
-          )}
-        </p>
-      </SettingsSection>
-      <SettingsSection icon={<Command size={16} />} title={t("キーボードショートカット", "Keyboard shortcuts")}>
-        <dl className="vw-shortcuts">
-          {vaultShortcuts.map((shortcut) => (
-            <div key={shortcut.command}>
-              <dt>{t(shortcut.ja, shortcut.en)}</dt>
-              <dd><kbd>{keyboardHint(shortcut)}</kbd></dd>
-            </div>
-          ))}
-        </dl>
-        <p className="vw-dialog-note">
-          {t("移動の取り消し履歴は、再読み込みするとリセットされます。", "File move history resets when you reload.")}
-        </p>
-      </SettingsSection>
-      <SettingsSection icon={<HardDrive size={16} />} title={t("保存データ", "Stored data")}>
-        <p>
-          {t(
-            "ノートが正しく表示されないときは、この端末に保存したデータを削除して、GitHub から読み込み直します。GitHub のノートは消えず、表示設定は初期状態に戻ります。",
-            "If your notes don't display correctly, clear the data stored on this device and download them again from GitHub. Your notes on GitHub aren't deleted; display settings return to their defaults.",
-          )}
-        </p>
-        <ConfirmAction
-          label={t("データを削除", "Delete data")}
-          icon={<Trash2 size={15} />}
-          tone="danger"
-          question={t(
-            "この端末に保存されたデータを削除して、ページを再読み込みします。GitHub のノートには影響しません。",
-            "This deletes the data stored on this device and reloads the page. Your notes on GitHub are not affected.",
-          )}
-          confirmLabel={t("削除する", "Delete")}
-          busyLabel={t("削除中…", "Deleting…")}
-          onConfirm={async () => {
-            await wipeThisDevice(client);
-            location.reload();
-          }}
-        />
-      </SettingsSection>
-      <SignOutSection client={client} />
+        </SettingsSection>
+        <SettingsSection icon={<Sun size={16} />} title={t("テーマ", "Theme")}>
+          <Choices
+            label={t("テーマ", "Theme")}
+            tiles
+            value={scheme}
+            options={[
+              ["auto", t("システム", "System"), <Monitor size={20} />],
+              ["light", t("ライト", "Light"), <Sun size={20} />],
+              ["dark", t("ダーク", "Dark"), <Moon size={20} />],
+            ]}
+            onChange={(value) => {
+              setScheme(value);
+              void setColorScheme(client, value).catch((e) =>
+                client.reportError(e, "save color scheme"),
+              );
+            }}
+          />
+        </SettingsSection>
+        <SettingsSection icon={<Droplet size={16} />} title={t("テーマカラー", "Accent color")}>
+          <AccentChoices
+            value={accent}
+            onChange={(color) => {
+              setAccent(color);
+              saveAccent(color);
+            }}
+          />
+        </SettingsSection>
+        <SettingsSection icon={<Type size={16} />} title={t("文字サイズ", "Text size")}>
+          <Choices
+            label={t("文字サイズ", "Text size")}
+            value={fontSize}
+            options={[
+              ["small", t("小", "Small"), <span className="vw-size-glyph" data-size="small">A</span>],
+              ["normal", t("標準", "Default"), <span className="vw-size-glyph" data-size="normal">A</span>],
+              ["large", t("大", "Large"), <span className="vw-size-glyph" data-size="large">A</span>],
+            ]}
+            onChange={(value) => {
+              setFontSize(value);
+              saveFontSize(value);
+              client.editorView?.requestMeasure();
+            }}
+          />
+        </SettingsSection>
+        </>
+      ))}
+      {panel("integrations", (
+        <>
+        {(isDesktopApp() || hasDesktopApp(globalThis.navigator)) && <LinkTargetSection />}
+        {/* AI アプリからノートを読む（MCP）。URL・足し方・内蔵サーバーとの使い分けはここだけに書く */}
+        <McpSection client={client} />
+        {/* Obsidian で編集する同期フォルダ（デスクトップ版だけ。同期は CLI の常駐が続ける） */}
+        {isDesktopApp() && <ObsidianSyncSection client={client} />}
+        </>
+      ))}
+      {panel("skills", (
+        <>
+        <SettingsSection id="vw-settings-skills" icon={<Package size={16} />} title={t("スキル", "Skills")}>
+          <SkillsView
+            client={client}
+            onConnect={() => {
+              // いまがアカウントの場所のままだと遷移は何も起きないので、欄へは直接動かす
+              void openVaultWebPage(client, "account").catch((e) => client.reportError(e, "open page"));
+              const id = settingsScrollTargetId("account", !!client.bootConfig.githubRepo);
+              if (id) goToSettingsSection(id);
+            }}
+          />
+        </SettingsSection>
+        </>
+      ))}
+      {panel("feedback", (
+        <>
+        <SettingsSection id="vw-settings-feedback" icon={<Send size={16} />} title={t("要望", "Feedback")}>
+          <FeedbackView />
+        </SettingsSection>
+        </>
+      ))}
+      {panel("help", (
+        <>
+        <SettingsSection icon={<HelpCircle size={16} />} title={t("使い方", "How it works")}>
+          <p className="vw-dialog-note">
+            {t("Rootlore でできることを、3つの画面でもう一度見られます。", "See what Rootlore does again in three short screens.")}
+          </p>
+          <Button onClick={() => openOnboarding()}>
+            <IconLabel icon={<HelpCircle size={15} />}>{t("使い方を見る", "See how it works")}</IconLabel>
+          </Button>
+        </SettingsSection>
+        <SettingsSection icon={<AlertCircle size={16} />} title={t("エラーの報告", "Error reports")}>
+          <div className="vw-switch-row">
+            <Switch
+              label={t("エラーの報告", "Error reports")}
+              checked={errorReports === "on"}
+              onLabel={t("送る", "Send")}
+              offLabel={t("送らない", "Don't send")}
+              onChange={(on) => {
+                const value = on ? "on" : "off";
+                setErrorReports(value);
+                saveErrorReportsSetting(value === "on");
+              }}
+            />
+          </div>
+          <p className="vw-dialog-note">
+            {t(
+              "アプリで起きたエラーを開発元に送り、不具合の修正に使います。ノートの本文やファイル名は送りません。",
+              "Sends errors that happen in the app to the developers so they can fix problems. Note contents and file names are never sent.",
+            )}
+          </p>
+        </SettingsSection>
+        <SettingsSection icon={<Command size={16} />} title={t("キーボードショートカット", "Keyboard shortcuts")}>
+          <dl className="vw-shortcuts">
+            {vaultShortcuts.map((shortcut) => (
+              <div key={shortcut.command}>
+                <dt>{t(shortcut.ja, shortcut.en)}</dt>
+                <dd><kbd>{keyboardHint(shortcut)}</kbd></dd>
+              </div>
+            ))}
+          </dl>
+          <p className="vw-dialog-note">
+            {t("移動の取り消し履歴は、再読み込みするとリセットされます。", "File move history resets when you reload.")}
+          </p>
+        </SettingsSection>
+        <SettingsSection icon={<HardDrive size={16} />} title={t("保存データ", "Stored data")}>
+          <p>
+            {t(
+              "ノートが正しく表示されないときは、この端末に保存したデータを削除して、GitHub から読み込み直します。GitHub のノートは消えず、表示設定は初期状態に戻ります。",
+              "If your notes don't display correctly, clear the data stored on this device and download them again from GitHub. Your notes on GitHub aren't deleted; display settings return to their defaults.",
+            )}
+          </p>
+          <ConfirmAction
+            label={t("データを削除", "Delete data")}
+            icon={<Trash2 size={15} />}
+            tone="danger"
+            question={t(
+              "この端末に保存されたデータを削除して、ページを再読み込みします。GitHub のノートには影響しません。",
+              "This deletes the data stored on this device and reloads the page. Your notes on GitHub are not affected.",
+            )}
+            confirmLabel={t("削除する", "Delete")}
+            busyLabel={t("削除中…", "Deleting…")}
+            onConfirm={async () => {
+              await wipeThisDevice(client);
+              location.reload();
+            }}
+          />
+        </SettingsSection>
+        {/* 端末のデータを消す操作は、設定のいちばん奥のタブの最後に置く */}
+        </>
+      ))}
       <p className="vw-dialog-meta">
         {t("バージョン", "Version")} {version} ·{" "}
         <a

@@ -1,6 +1,7 @@
 // vault-web: 案内の続き「Obsidian のセットアップ」。フォルダを決める → 同期を始める → Obsidian で開く → 終わり。
 // 出し分けと文言は vault_web_obsidian_setup.ts、同期を始める処理は設定の「Obsidian との連携」と共通（vault_web_obsidian_sync_hook.ts）。
 // 閉じても、始めた同期は続く（この部品は画面を閉じても残り、開き直すと途中の様子が出る）。
+import { requestSettingsTab } from "./vault_web_settings_tabs.ts";
 import { Button } from "@silverbulletmd/silverbullet/ui";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -354,6 +355,8 @@ export function ObsidianSetup({ client }: { client: Client }) {
 
 /** 設定のページが描かれたら、「Obsidian との連携」まで送る（ページは移ったあとに描かれるので、少し待つ） */
 function showSyncSection(tries = 20): void {
+  // 「Obsidian との連携」は設定の「連携」タブにある。まだ別のタブが出ていても、そのタブへ切り替えさせる
+  requestSettingsTab("integrations");
   const section = document.querySelector(".vw-sync");
   if (section) section.scrollIntoView({ block: "start" });
   else if (tries > 0) setTimeout(() => showSyncSection(tries - 1), 100);
