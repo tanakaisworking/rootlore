@@ -95,12 +95,18 @@ export function weekStart(time: number): string {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day)).toISOString().slice(0, 10);
 }
 
-/** 週（UTC、月曜はじまり）ごとの書き手の数。最初から最後までの間の、コミットの無い週も 0 で埋める。日時が読めないコミットは数えない */
-export function weeklyTrend(commits: TimelineCommit[]): WeekBucket[] {
+/** 推移に出す週の数の上限。これより古い週は数えない（古い日付のコミットがあっても、長い空白を埋めない） */
+export const MAX_TREND_WEEKS = 26;
+
+/**
+ * 週（UTC、月曜はじまり）ごとの書き手の数。最初から最後までの間の、コミットの無い週も 0 で埋める。
+ * 日時が読めないコミットと、今より先の日付のコミットは数えない。出すのは最新の MAX_TREND_WEEKS 週まで
+ */
+export function weeklyTrend(commits: TimelineCommit[], now: number = Date.now()): WeekBucket[] {
   const buckets = new Map<string, WeekBucket>();
   for (const c of commits) {
     const time = Date.parse(c.date);
-    if (!Number.isFinite(time)) continue;
+    if (!Number.isFinite(time) || time > now + DAY_MS) continue;
     const start = weekStart(time);
     const b = buckets.get(start) ?? { start, human: 0, ai: 0, unknown: 0 };
     b[writerKind(c)]++;
@@ -109,8 +115,8 @@ export function weeklyTrend(commits: TimelineCommit[]): WeekBucket[] {
   const starts = [...buckets.keys()].sort();
   if (starts.length === 0) return [];
   const out: WeekBucket[] = [];
-  let cursor = Date.parse(starts[0]! + "T00:00:00Z");
   const last = Date.parse(starts[starts.length - 1]! + "T00:00:00Z");
+  let cursor = Math.max(Date.parse(starts[0]! + "T00:00:00Z"), last - (MAX_TREND_WEEKS - 1) * 7 * DAY_MS);
   while (cursor <= last) {
     const key = new Date(cursor).toISOString().slice(0, 10);
     out.push(buckets.get(key) ?? { start: key, human: 0, ai: 0, unknown: 0 });
@@ -152,10 +158,12 @@ export function growthWithout(growth: Growth, folds: readonly string[], top?: nu
 
 function buildGrowthFromSeries(times: number[], all: GrowthSeries[], top?: number): Growth {
   const lastIndex = times.length - 1;
-  const named = namedFolders(all.map((s) => [s.folder!, s.values[lastIndex] ?? 0] as [string, number]), top);
+  // folder が null のものは、上限を超えた小さいフォルダのまとまり。名前が無いので、いつも「その他」に入る
+  const real = all.filter((s) => s.folder !== null);
+  const named = namedFolders(real.map((s) => [s.folder!, s.values[lastIndex] ?? 0] as [string, number]), top);
   const names = new Set(named);
-  const series: GrowthSeries[] = named.map((folder) => all.find((s) => s.folder === folder)!);
-  const rest = all.filter((s) => !names.has(s.folder!));
+  const series: GrowthSeries[] = named.map((folder) => real.find((s) => s.folder === folder)!);
+  const rest = all.filter((s) => s.folder === null || !names.has(s.folder));
   const other = times.map((_, k) => rest.reduce((sum, s) => sum + (s.values[k] ?? 0), 0));
   if (other.some((v) => v > 0)) {
     series.push({ folder: null, values: other, notes: rest.reduce((sum, s) => sum + s.notes, 0) });
@@ -167,6 +175,17 @@ function buildGrowthFromSeries(times: number[], all: GrowthSeries[], top?: numbe
     totalBytes: all.reduce((sum, s) => sum + (s.values[lastIndex] ?? 0), 0),
     totalNotes: all.reduce((sum, s) => sum + s.notes, 0),
   };
+}
+
+/** 日時の文字を整える。読めない日時（壊れた値）は、例外にせず空文字にする */
+export function formatDateSafe(iso: string, format: { format(date: Date): string }): string {
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return "";
+  try {
+    return format.format(new Date(time));
+  } catch {
+    return "";
+  }
 }
 
 // --- ホットスポット（よく更新されているノート） ---
@@ -228,7 +247,7 @@ export type Composition = {
 
 /** ノートの数をフォルダごとに数える。全フォルダの値が残っていないとき（古い保存）は、今出ているフォルダだけで数える */
 export function composition(growth: Growth, folds: readonly string[], limit = 8): Composition {
-  const source = growth.folders ?? growth.series.filter((s) => s.folder !== null);
+  const source = (growth.folders ?? growth.series).filter((s) => s.folder !== null);
   const totalNotes = growth.totalNotes;
   const all: FolderShare[] = source
     .map((s) => ({

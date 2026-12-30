@@ -25,6 +25,7 @@ import {
   composition,
   defaultStatsPrefs,
   filterByPeriod,
+  formatDateSafe,
   growthWithout,
   hotspots,
   PERIODS,
@@ -149,9 +150,10 @@ function ContributionGraph(
             </text>
           ))}
           {days.map((d, index) => {
+            // 押すとホームが開く（絞り込みの切り替えではない）ので、aria-pressed は付けず、行き先を名前で伝える
             const label = t(
-              `${dayFormat.format(new Date(d.date))}: ${updates(d.count)}`,
-              `${updates(d.count)} on ${dayFormat.format(new Date(d.date))}`,
+              `${dayFormat.format(new Date(d.date))}: ${updates(d.count)}。押すとその日のタイムラインを開きます`,
+              `${updates(d.count)} on ${dayFormat.format(new Date(d.date))}. Opens that day's timeline`,
             );
             return (
               <g
@@ -159,7 +161,7 @@ function ContributionGraph(
                 className="vw-contrib-day"
                 role="button"
                 tabindex={d.date === tabbable ? 0 : -1}
-                aria-pressed={d.date === selected}
+                data-selected={d.date === selected ? "true" : undefined}
                 aria-label={label}
                 data-date={d.date}
                 onClick={() => onPick(d.date)}
@@ -609,6 +611,14 @@ function RatioBar({ summary }: { summary: Provenance }) {
 
 const W_HEIGHT = 64;
 
+/** 週ごとの値を読み上げ・文字で使える形にする（例: 2026-12-28 の週: 人 3 / AI 5 / 不明 1） */
+function weekLabel(w: WeekBucket): string {
+  return t(
+    w.start + " の週: 人 " + w.human + " / AI " + w.ai + " / 不明 " + w.unknown,
+    "Week of " + w.start + ": people " + w.human + " / AI " + w.ai + " / unknown " + w.unknown,
+  );
+}
+
 function WeeklyChart({ weeks }: { weeks: WeekBucket[] }) {
   if (weeks.length < 2) return null;
   const shown = weeks.slice(-26);
@@ -619,14 +629,14 @@ function WeeklyChart({ weeks }: { weeks: WeekBucket[] }) {
   const summary = t("週ごとの更新の数（人・AI・不明）", "Updates per week (people, AI, unknown)");
   return (
     <div className="vw-home-graph-scroll">
-      <svg className="vw-stats-weeks" viewBox={"0 0 " + width + " " + W_HEIGHT} width={width} height={W_HEIGHT} role="img" aria-label={summary}>
+      <svg className="vw-stats-weeks" viewBox={"0 0 " + width + " " + W_HEIGHT} width={width} height={W_HEIGHT} role="group" aria-label={summary}>
         {shown.map((w, i) => {
           let y = W_HEIGHT;
           const x = i * (barW + gap);
           const segs: [string, number][] = [["vw-stats-human", w.human], ["vw-stats-ai", w.ai], ["vw-stats-unknown", w.unknown]];
           return (
-            <g key={w.start}>
-              <title>{w.start + ": " + (w.human + w.ai + w.unknown)}</title>
+            <g key={w.start} role="img" aria-label={weekLabel(w)}>
+              <title>{weekLabel(w)}</title>
               {segs.map(([cls, n]) => {
                 if (n === 0) return null;
                 const h = (n / peak) * (W_HEIGHT - 2);
@@ -638,6 +648,14 @@ function WeeklyChart({ weeks }: { weeks: WeekBucket[] }) {
         })}
       </svg>
       <p className="vw-home-note">{summary + t("（直近26週まで）", " (last 26 weeks)")}</p>
+      <details className="vw-timeline-settings">
+        <summary>{t("週ごとの数を文字で見る", "Weekly numbers as text")}</summary>
+        <ul className="vw-stats-week-list">
+          {shown.map((w) => (
+            <li key={w.start}>{weekLabel(w)}</li>
+          ))}
+        </ul>
+      </details>
     </div>
   );
 }
@@ -696,7 +714,7 @@ function Health(
           <ol>
             {spots.items.map((h) => {
               const name = h.path.replace(/\.md$/i, "");
-              const last = dateFormat.format(new Date(h.last));
+              const last = formatDateSafe(h.last, dateFormat);
               return (
                 <li key={h.path}>
                   <a
@@ -710,7 +728,10 @@ function Health(
                     {name}
                   </a>
                   <span className="vw-growth-size">
-                    {t(h.count + "回・最終 " + last, h.count + (h.count === 1 ? " update" : " updates") + " · last " + last)}
+                    {t(
+                      h.count + "回" + (last ? "・最終 " + last : ""),
+                      h.count + (h.count === 1 ? " update" : " updates") + (last ? " · last " + last : ""),
+                    )}
                   </span>
                 </li>
               );

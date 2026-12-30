@@ -3,6 +3,7 @@ import { buildGrowth } from "./vault_web_growth.ts";
 import {
   composition,
   filterByPeriod,
+  formatDateSafe,
   growthWithout,
   hotspots,
   isFoldedTopFolder,
@@ -215,3 +216,68 @@ describe("統計の設定", () => {
     expect(() => writeStatsPrefs({ setItem: () => { throw new Error("full"); } }, repo, { excludeFolded: true })).not.toThrow();
   });
 });
+
+describe("多すぎるフォルダ", () => {
+  const many = (n: number) =>
+    buildGrowth(
+      [{ time: 1, folders: sizes([["tmp", 100000, 500], ...Array.from({ length: n }, (_, i): [string, number, number] => ["f" + i, 100 + i, 2])]) }],
+      3,
+    );
+  test("上限を超えても、全体の合計が過少にならない（除外 ON でも tmp 以外の合計が合う）", () => {
+    const g = many(70);
+    expect(g.folders!.filter((s) => s.folder !== null)).toHaveLength(60);
+    expect(g.folders!.some((s) => s.folder === null)).toBe(true);
+    const without = growthWithout(g, ["tmp"], 3);
+    expect(without.totalNotes).toBe(140);
+    expect(without.totalBytes).toBe(g.totalBytes - 100000);
+    expect(without.series.reduce((sum, s) => sum + s.notes, 0)).toBe(140);
+  });
+  test("上限以内なら、まとまりは作らない", () => {
+    expect(many(10).folders!.some((s) => s.folder === null)).toBe(false);
+  });
+  test("構成の一覧にまとまりは出さない", () => {
+    const c = composition(many(70), ["tmp"], 100);
+    expect(c.folders.every((f) => f.folder !== null)).toBe(true);
+    expect(c.totalNotes).toBe(640);
+  });
+});
+
+describe("weeklyTrend の上限", () => {
+  test("古い日付のコミットがあっても、最新の 26 週までしか埋めない", () => {
+    const weeks = weeklyTrend(
+      [
+        commit({ sha: "1", date: "1999-01-04T00:00:00Z", via: "web", actor: "human" }),
+        commit({ sha: "2", date: "2026-12-30T00:00:00Z", via: "web", actor: "human" }),
+      ],
+      NOW,
+    );
+    expect(weeks).toHaveLength(26);
+    expect(weeks[25]).toMatchObject({ start: "2026-12-28", human: 1 });
+  });
+  test("今より先の日付は数えない", () => {
+    const weeks = weeklyTrend(
+      [
+        commit({ sha: "1", date: "2999-01-04T00:00:00Z" }),
+        commit({ sha: "2", date: "2026-12-30T00:00:00Z" }),
+      ],
+      NOW,
+    );
+    expect(weeks).toEqual([{ start: "2026-12-28", human: 0, ai: 0, unknown: 1 }]);
+  });
+});
+
+describe("formatDateSafe", () => {
+  const fmt = new Intl.DateTimeFormat("en-US", { timeZone: "UTC" });
+  test("正しい日時は整える。壊れた日時は空文字で、例外にしない", () => {
+    expect(formatDateSafe("2026-12-30T00:00:00Z", fmt)).toBe("12/30/2026");
+    expect(formatDateSafe("", fmt)).toBe("");
+    expect(formatDateSafe("not a date", fmt)).toBe("");
+    expect(formatDateSafe("+275760-09-13T00:00:01Z", fmt)).toBe("");
+    expect(formatDateSafe("2026-12-30T00:00:00Z", { format: () => { throw new RangeError("x"); } })).toBe("");
+  });
+  test("ホットスポットの最終更新が空でも、一覧は作れる", () => {
+    const h = hotspots([commit({ sha: "1", date: "bad", paths: ["a.md"] })], [], false);
+    expect(h.items).toEqual([{ path: "a.md", count: 1, last: "bad" }]);
+  });
+});
+

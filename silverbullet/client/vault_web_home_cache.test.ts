@@ -308,3 +308,21 @@ test("trims the paths of a huge import before saving, and ignores a broken saved
   store.set(snapshotKey(repo), JSON.stringify({ ...snap, timeline: [{ sha: "x", title: 1, date: "d", author: "a" }] }));
   expect(readSnapshot(storage, repo)).toBeUndefined();
 });
+
+test("a saved result without every folder's values is rebuilt even when the head has not changed, without new file-list requests", async () => {
+  const first = await run(fakeGithub(history).api).promise;
+  const { folders: _dropped, ...oldGrowth } = first.growth!;
+  const old = { ...first, growth: oldGrowth } as HomeSnapshot;
+  const github = fakeGithub(history);
+  const again = await run(github.api, old).promise;
+  expect(again).not.toBe(old);
+  expect(again.growth?.folders?.length).toBeGreaterThan(0);
+  expect(again.head).toBe("c4");
+  // ファイルの一覧は保存済みの sizes から組み直す
+  expect(github.calls.filter((c) => c.includes("/git/trees/"))).toEqual([]);
+  // 組み直したあとは、先頭が同じなら 1 回の確認だけ
+  const third = fakeGithub(history);
+  expect(await run(third.api, again).promise).toBe(again);
+  expect(third.calls).toEqual(["/commits?sha=main&per_page=1"]);
+});
+

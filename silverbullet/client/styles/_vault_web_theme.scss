@@ -1079,7 +1079,7 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
     stroke-width: 2;
   }
 
-  &[aria-pressed="true"] .vw-contrib-cell {
+  &[data-selected="true"] .vw-contrib-cell {
     stroke: var(--root-color);
     stroke-width: 1.5;
   }
@@ -1229,6 +1229,12 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
     border-radius: 2px;
     background: var(--ui-accent-color);
   }
+}
+
+.vw-stats-week-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
 }
 
 .vw-stats-toggle {

@@ -289,12 +289,12 @@ async function fetchCommits(ctx: Context, query: string): Promise<TimelineCommit
   return ((await res.json()) as RawCommit[]).map(toTimelineCommit);
 }
 
-/** ヒートマップの日を選ぶ（UTC の YYYY-MM-DD）。同じ日をもう一度選ぶか undefined で全期間に戻す */
 /** 統計タブから、ホームのタイムラインをその日で絞る（すでにその日なら、そのまま） */
 export async function showDay(day: string): Promise<void> {
   if (homeState.day !== day) await selectDay(day);
 }
 
+/** ヒートマップの日を選ぶ（UTC の YYYY-MM-DD）。同じ日をもう一度選ぶか undefined で全期間に戻す */
 export async function selectDay(day: string | undefined): Promise<void> {
   if (!day || day === homeState.day || !dayRange(day)) {
     setHomeState({ day: undefined, dayCommits: undefined });
