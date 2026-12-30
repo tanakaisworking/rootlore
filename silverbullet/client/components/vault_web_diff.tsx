@@ -26,7 +26,7 @@ export function CommitDiff({ file }: { file: Pick<CommitFile, "status" | "additi
   const { hunks, hidden } = showAll ? { hunks: view.hunks, hidden: 0 } : foldHunks(view.hunks, MAX_DIFF_LINES);
   const total = hunks.reduce((n, h) => n + h.lines.length, 0) + hidden;
   return (
-    <div className="vw-diff" role="group" aria-label={t("変更内容", "Changes")}>
+    <div className="vw-diff" role="group" aria-label={t("変更内容", "Changes")} tabIndex={0}>
       {hunks.map((hunk, h) => (
         <div className="vw-diff-hunk" key={h}>
           {hunk.newStart !== undefined && (

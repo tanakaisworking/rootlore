@@ -14,6 +14,7 @@ import { historyUrlFor } from "./vault_web_edit.ts";
 import { language, t } from "./vault_web_i18n.ts";
 import type { CommitFile } from "./vault_web_diff.ts";
 import { CommitFetchError, fetchCommitFile } from "./vault_web_commit_files.ts";
+import { reportException } from "./vault_web_error_reports.ts";
 
 export const editHistoryCommand = "Vault: Edit history";
 /** パネルに出す件数（Worker の上限は 20） */
@@ -110,7 +111,10 @@ export class ProvenancePanel {
       next = { status: "ready", file };
     } catch (e) {
       const status = e instanceof CommitFetchError ? e.status : 0;
-      next = { status: "error", reason: status === 401 ? "login" : status === 403 || status === 429 ? "limit" : "failed" };
+      const reason = status === 401 ? "login" : status === 403 || status === 429 ? "limit" : "failed";
+      // 想定内（ログイン切れ・利用上限）以外はエラー収集へ送る
+      if (reason === "failed") reportException(e);
+      next = { status: "error", reason };
     }
     this.diffs.set(key, next);
     this.set(this.state);

@@ -4309,6 +4309,7 @@ a.vw-ob-action {
 }
 
 .vw-prov-headline {
+  display: block;
   margin-bottom: 0 !important;
   overflow-wrap: anywhere;
 }
@@ -4373,7 +4374,7 @@ a.vw-ob-action {
 
 // 差分（components/vault_web_diff.tsx）。追加は緑、削除は赤の薄い背景。文字色は本文のまま、明暗どちらのテーマでも読める
 .vw-diff {
-  --vw-diff-add: #2da44e;
+  --vw-diff-add: var(--success-color);
   --vw-diff-del: var(--danger-color);
   max-height: 360px;
   overflow: auto;
@@ -4385,6 +4386,9 @@ a.vw-ob-action {
 }
 
 .vw-diff-hunk + .vw-diff-hunk { border-top: 1px dashed var(--panel-border-color); }
+
+// 確認ダイアログの文は改行を保つ（「この版に戻す」の未保存の警告が前の文に埋もれないように）
+.sb-prompt > label { white-space: pre-line; }
 
 .vw-diff-hunk-head {
   padding: 2px 8px;

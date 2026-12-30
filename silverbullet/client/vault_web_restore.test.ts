@@ -108,7 +108,9 @@ describe("確認ダイアログの文", () => {
     expect(plain).toContain("Taro");
     expect(plain).toMatch(/履歴は消えません|No history is deleted/);
     expect(plain).not.toMatch(/保存していない変更|unsaved/i);
-    expect(unsaved.startsWith(plain)).toBe(true);
+    expect(unsaved.endsWith(plain)).toBe(true);
+    // 警告は先頭に置く（本文に埋もれない）
+    expect(unsaved).toMatch(/^⚠/);
     expect(unsaved).toMatch(/保存していない変更があります|unsaved changes/i);
   });
 

@@ -24,12 +24,12 @@ function Meta({ entry }: { entry: HistoryEntry }) {
   const who = whoLabel(entry);
   const parts = [who, entry.via ? viaLabel(entry.via) : undefined, entry.model].filter((part): part is string => !!part);
   return (
-    <p className="vw-prov-meta">
+    <span className="vw-prov-meta">
       <time dateTime={entry.date}>{whenLabel(entry.date)}</time>
       {parts.map((part, index) => (
         <span key={index}>{part}</span>
       ))}
-    </p>
+    </span>
   );
 }
 
@@ -93,7 +93,8 @@ export function ProvenancePanelView({ client }: { client: Client }) {
       // 時間軸をたどる。↓ は古い版、↑ は新しい版。パネルの中にフォーカスがあるときだけ（編集欄のカーソル移動は奪わない）
       if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const target = event.target as HTMLElement | null;
-      if (!target || !root.current?.contains(target) || target.closest("input, textarea, select, [contenteditable]")) return;
+      // 差分の領域の中では奪わない（上下キーでその領域をスクロールできるように）
+      if (!target || !root.current?.contains(target) || target.closest("input, textarea, select, [contenteditable], .vw-prov-diff")) return;
       event.preventDefault();
       panel.step(event.key === "ArrowDown" ? 1 : -1);
     };
@@ -137,7 +138,8 @@ export function ProvenancePanelView({ client }: { client: Client }) {
           },
           afterRestore: async () => {
             await refreshAfterRestore(client, path);
-            await panel.open(path);
+            // 戻している間に別のノートへ移っていたら、そのノートのパネルとして開き直さない
+            if (client.currentPath() === path) await panel.open(path);
           },
           notify: (message, kind) => client.ui.flashNotification(message, kind),
         },
@@ -157,7 +159,6 @@ export function ProvenancePanelView({ client }: { client: Client }) {
           type="button"
           className="vw-prov-entry-button"
           aria-expanded={isSelected}
-          title={isSelected ? t("変更内容を閉じる", "Hide the changes") : t("変更内容を見る", "Show the changes")}
           onClick={() => panel.select(entry.commit)}
         >
           <Meta entry={entry} />

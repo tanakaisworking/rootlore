@@ -83,6 +83,9 @@ describe("差分の出し方", () => {
   it("名前の変更だけ・内容の変更なしは、それぞれの案内にする", () => {
     expect(diffView({ status: "renamed", additions: 0, deletions: 0 })).toEqual({ kind: "rename-only" });
     expect(diffView({ status: "modified", additions: 0, deletions: 0, patch: "" })).toEqual({ kind: "no-content-change" });
+    // バイナリの追加・削除は変更行が 0 でも「変更なし」と言わない
+    expect(diffView({ status: "added", additions: 0, deletions: 0 })).toEqual({ kind: "unavailable" });
+    expect(diffView({ status: "removed", additions: 0, deletions: 0 })).toEqual({ kind: "unavailable" });
   });
 
   it("名前の変更と内容の変更が一緒なら、patch から差分を出す", () => {

@@ -8,6 +8,7 @@ import { githubApiFetch } from "./vault_web_fetch.ts";
 import { base64, type Base, readBlob, SaveError } from "./vault_web_save.ts";
 import { fetchCommitFile } from "./vault_web_commit_files.ts";
 import { recordRecentChange } from "./vault_web_recent.ts";
+import { reportException } from "./vault_web_error_reports.ts";
 import { t } from "./vault_web_i18n.ts";
 
 type Fetch = typeof githubApiFetch;
@@ -29,7 +30,7 @@ export type RestoreFailure =
   | "failed";
 
 export class RestoreError extends Error {
-  constructor(readonly code: RestoreFailure) {
+  constructor(readonly code: RestoreFailure, readonly detail?: unknown) {
     super("restore: " + code);
   }
 }
@@ -56,7 +57,7 @@ export type RestoreDeps = {
 export async function restoreVersion({ apiBase, repo, path, sha, readCurrent, fetchApi = githubApiFetch }: RestoreDeps): Promise<string> {
   const file = await fetchCommitFile(fetchApi, apiBase, "/repos/" + repo.owner + "/" + repo.repo, sha, path).catch((e) => {
     if ((e as { status?: number }).status === 401) throw new RestoreError("login");
-    throw new RestoreError("failed");
+    throw new RestoreError("failed", e);
   });
   if (!file || file.status === "removed" || !file.sha) throw new RestoreError("missing");
   const current = await readCurrent();
@@ -67,7 +68,7 @@ export async function restoreVersion({ apiBase, repo, path, sha, readCurrent, fe
   } catch (e) {
     if (e instanceof SaveError && e.message === "login") throw new RestoreError("login");
     if (e instanceof SaveError && e.message === "not-utf8") throw new RestoreError("not-utf8");
-    throw new RestoreError("failed");
+    throw new RestoreError("failed", e);
   }
   const res = await fetchApi(
     apiBase,
@@ -82,10 +83,10 @@ export async function restoreVersion({ apiBase, repo, path, sha, readCurrent, fe
   if (res.status === 401) throw new RestoreError("login");
   if (res.status === 412) throw new RestoreError("other-repo");
   if (res.status === 409) throw new RestoreError("changed");
-  if (!res.ok) throw new RestoreError("failed");
+  if (!res.ok) throw new RestoreError("failed", new Error("restore commit: " + res.status));
   const body = (await res.json().catch(() => ({}))) as { files?: { path: string; sha: string }[] };
   const saved = body.files?.find((f) => f.path === path)?.sha;
-  if (!saved) throw new RestoreError("failed");
+  if (!saved) throw new RestoreError("failed", new Error("restore commit: no sha"));
   recordRecentChange(path);
   return saved;
 }
@@ -97,11 +98,12 @@ export function confirmText({ when, who, unsaved }: { when: string; who?: string
     when + by + "の版に戻しますか？\n履歴は消えません。戻した内容は、新しい保存として履歴に残ります。",
     "Restore the version from " + when + by + "?\nNo history is deleted. The restored content is saved as a new entry in the history.",
   );
+  // 警告は先頭に置く（本文に埋もれないように）。改行は .sb-prompt > label の white-space: pre-line で保たれる
   return unsaved
-    ? base + "\n\n" + t(
-      "保存していない変更があります。戻すと、その変更は失われます。",
-      "You have unsaved changes. Restoring will discard them.",
-    )
+    ? t(
+      "⚠ 保存していない変更があります。戻すと、その変更は失われます。",
+      "⚠ You have unsaved changes. Restoring will discard them.",
+    ) + "\n\n" + base
     : base;
 }
 
@@ -162,13 +164,16 @@ export async function restoreFromHistory(
       ...(host.fetchApi ? { fetchApi: host.fetchApi } : {}),
     });
   } catch (e) {
+    // 想定内の理由（ログイン切れ・先に更新された、など）は送らず、想定外の失敗だけエラー収集へ送る
+    if (!(e instanceof RestoreError) || e.code === "failed") reportException(e instanceof RestoreError ? (e.detail ?? e) : e);
     host.notify(failureText(e instanceof RestoreError ? e.code : "failed"), "error");
     return false;
   }
   try {
     await host.afterRestore();
     host.notify(t("この版に戻しました。", "Restored this version."));
-  } catch {
+  } catch (e) {
+    reportException(e);
     host.notify(
       t("戻しましたが、表示の更新を完了できませんでした。再読み込みしてください。", "Restored, but couldn't refresh the view. Reload the page."),
       "error",

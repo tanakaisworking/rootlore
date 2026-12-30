@@ -108,7 +108,8 @@ export function diffView(file: Pick<CommitFile, "status" | "additions" | "deleti
     const hunks = parsePatch(file.patch);
     if (hunks.length > 0) return { kind: "hunks", hunks };
   }
-  if (file.additions === 0 && file.deletions === 0) {
+  // 変更行が 0 でも、追加・削除・バイナリなど patch が無い理由が分からないものは「出せない」に倒す（「変更なし」と誤って伝えない）
+  if (file.additions === 0 && file.deletions === 0 && (file.status === "renamed" || file.status === "modified" || file.status === "changed")) {
     return { kind: file.status === "renamed" ? "rename-only" : "no-content-change" };
   }
   return { kind: "unavailable" };
