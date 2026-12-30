@@ -49,6 +49,7 @@ import { canSkipHomeCheck } from "./vault_web_home.ts";
 import { reportUnconfirmedNote } from "./vault_web_error_reports.ts";
 import { RETRY_DELAYS_MS } from "./vault_web_boot.ts";
 import { signInToOpenTitle } from "./components/vault_web_sign_in_view.tsx";
+import { notFoundTitle } from "./components/vault_web_unconfirmed_view.tsx";
 import { isDesktopApp } from "./components/vault_web_feedback_view.tsx";
 import { syncNative } from "./vault_web_obsidian_sync.ts";
 import { openArrivalInApp } from "./vault_web_open_in_app.ts";
@@ -117,6 +118,11 @@ const syncWaitMs = 10_000;
 const localSyncWaitMs = 30_000;
 /** vault-web: 上の待ちを延ばしているあいだ、確かめ直す間隔 */
 const syncPollMs = 3_000;
+/** vault-web: 「存在しません」を出したまま、ノートができたかを確かめる間隔。最初は短く、だんだん延ばして上限に止める */
+const missingWatchFirstMs = 10_000;
+const missingWatchMaxMs = 30_000;
+/** vault-web: 「再読み込み」を押したあと、確かめ中の表示を最低限出し続ける時間 */
+const retryShownMs = 600;
 /** vault-web: Service Worker の全体の同期が終わった知らせ（client.ts が service-worker: を付けて流す） */
 const spaceSyncCompleteEvent = "service-worker:space-sync-complete";
 
@@ -495,10 +501,96 @@ export class ContentManager {
   unconfirmedShown?: string;
   /** vault-web: 確かめられず、「GitHubと同期しています…」を出したまま確かめ直しているページ。画面は同じファイルが描く */
   syncing?: { location: LocationState; startedAt: number; cause: Error; synced?: boolean; waiting?: boolean };
+  /** vault-web: GitHub で確かめて「存在しません」を出しているページ名。画面は components/vault_web_unconfirmed_view.tsx の NotFoundView が描く */
+  notFoundShown?: string;
+  /** vault-web: 「存在しません」の画面で「再読み込み」を押して、確かめ直している最中のページ名 */
+  retryingMissing?: string;
+  private missingWatch?: { timer?: ReturnType<typeof setTimeout>; onVisible: () => void };
 
   /** vault-web: そのページを確かめ直している途中なら、その状態 */
   private syncingPage(path: string) {
     return this.syncing?.location.path === path ? this.syncing : undefined;
+  }
+
+  /** vault-web: 本文の場所の画面を描き直す */
+  private repaintPageView() {
+    const meta = this.client.currentPageMeta();
+    if (meta) this.client.ui.viewDispatch({ type: "update-current-page-meta", meta });
+  }
+
+  /**
+   * vault-web: 「存在しません」の画面の「再読み込み」。押すと確かめ中の表示にして、GitHub の最新の一覧で確かめ直す。
+   * 見つかれば本文を出し、無ければ「存在しません」に戻る。確かめられなければ、確かめ直しの画面（通信の失敗）になる。連打は無視する
+   */
+  async retryMissingNote() {
+    const path = this.client.currentPath();
+    const name = getNameFromPath(path);
+    if (this.retryingMissing || this.notFoundShown !== name) return;
+    this.retryingMissing = name;
+    this.repaintPageView();
+    // 一瞬で終わっても、確かめたことが見えるように最低限の時間は出す
+    const shownLongEnough = new Promise((resolve) => setTimeout(resolve, retryShownMs));
+    try {
+      await this.loadPage({ path }, false).catch((e) => console.warn("[vault-web] retry missing note", e));
+      await shownLongEnough;
+    } finally {
+      this.retryingMissing = undefined;
+      this.repaintPageView();
+    }
+  }
+
+  private stopWatchingForMissingNote() {
+    const watch = this.missingWatch;
+    if (!watch) return;
+    clearTimeout(watch.timer);
+    globalThis.document?.removeEventListener?.("visibilitychange", watch.onVisible);
+    this.missingWatch = undefined;
+  }
+
+  /**
+   * vault-web: 「存在しません」を出したまま、ノートが GitHub にできたら操作なしで開く。同期の知らせは、画面を開いたときと
+   * 更新ボタンのときにしか来ないので、この画面を出しているあいだだけ、画面が見えているときに GitHub の一覧を確かめる
+   * （ETag 付きの問い合わせで、変わっていなければ 304）。間隔は 10 秒から 30 秒まで延ばす。画面が隠れているあいだと、
+   * 端末が通信できないあいだは止まり、見えるようになったらすぐに確かめる
+   */
+  private watchForMissingNote(path: Path) {
+    this.stopWatchingForMissingNote();
+    const name = getNameFromPath(path);
+    const doc = globalThis.document;
+    let delay = missingWatchFirstMs;
+    const active = () => this.notFoundShown === name && this.client.currentPath() === path;
+    const canCheck = () => doc?.visibilityState !== "hidden" && globalThis.navigator?.onLine !== false;
+    const watch: NonNullable<ContentManager["missingWatch"]> = { onVisible: () => {} };
+    const schedule = () => {
+      clearTimeout(watch.timer);
+      watch.timer = canCheck() ? setTimeout(check, delay) : undefined;
+      delay = Math.min(Math.round(delay * 1.5), missingWatchMaxMs);
+    };
+    const check = async () => {
+      watch.timer = undefined;
+      if (!active()) return this.stopWatchingForMissingNote();
+      if (!canCheck()) return;
+      if (!this.retryingMissing) {
+        try {
+          await this.client.space.readPage(name);
+          // できていた。開き直せば本文が出る
+          if (active()) void this.reloadEditor();
+          return;
+        } catch {
+          // まだ無い、または確かめられなかった。次の機会に確かめる
+        }
+      }
+      if (active()) schedule();
+    };
+    watch.onVisible = () => {
+      if (!active()) return this.stopWatchingForMissingNote();
+      clearTimeout(watch.timer);
+      // 隠れたら止める。見えるようになったら、すぐ確かめる
+      if (doc?.visibilityState !== "hidden") watch.timer = setTimeout(check, 0);
+    };
+    doc?.addEventListener?.("visibilitychange", watch.onVisible);
+    this.missingWatch = watch;
+    schedule();
   }
 
   /**
@@ -629,6 +721,8 @@ export class ContentManager {
   async loadDocumentEditor(locationState: LocationState) {
     const path = locationState.path;
     if (isMarkdownPath(path)) throw Error("This is a markdown path");
+    this.stopWatchingForMissingNote();
+    this.notFoundShown = undefined;
     // vault-web: 「見つかりません」のページから離れた（loadPage と同じ）
     this.missingPageShown = undefined;
 
@@ -744,13 +838,14 @@ export class ContentManager {
 
     const { previousPath, loadingDifferentPath } =
       await this.leaveCurrentPage(path);
+    this.stopWatchingForMissingNote();
     const pageName = getNameFromPath(path);
     // vault-web: 開き直し（reloadEditor）の答えを待つあいだに別のページへ移っていたら、そのページを上書きしない
     const movedOn = () => !loadingDifferentPath && this.client.currentPath() !== path;
     // vault-web: 本文の代わりに出す画面。答えが決まってから入れ替える。同じページを開き直しているあいだは、出ている画面を残す
     const shown: Pick<
       ContentManager,
-      "missingPageShown" | "vaultWebHomeShown" | "vaultWebFolderShown" | "signInShown" | "unconfirmedShown" | "syncing"
+      "missingPageShown" | "vaultWebHomeShown" | "vaultWebFolderShown" | "signInShown" | "unconfirmedShown" | "syncing" | "notFoundShown"
     > = {};
 
     // vault-web: 「存在しません」と言う前に同期を待っている最中のページ（確かめ直しの失敗で待っているものは含めない）
@@ -908,12 +1003,11 @@ export class ContentManager {
       } else if (results.length === 0 && this.client.bootConfig.readOnly) {
         // vault-web: 同期のあとも無かった。日本語にする。起動直後はホームなどの virtual page がまだ定義されていないので、
         // スクリプトを読み終えたら開き直す（client.ts の maybeDispatchWidgetsReady）
-        doc.text = t(
-          `# このノートは存在しません\n\nGitHubで確かめましたが、このノートはリポジトリにありません。名前の変更や削除で無くなった可能性があります。\n\nサイドバーの「ノートを検索」から探してください。あとから追加されたときは、「最新の状態に更新」を押すと表示されます。\n\n[[${encodeRef(this.client.getIndexRef())}|ホームに戻る]]`,
-          `# This note doesn't exist\n\nWe checked GitHub and this note isn't in your repository. It may have been renamed or deleted.\n\nUse "Search notes" in the sidebar to look for it. If it's added later, select "Refresh from GitHub".\n\n[[${encodeRef(this.client.getIndexRef())}|Go to home]]`,
-        );
+        // 本文は見出しだけ。説明と「再読み込み」は components/vault_web_unconfirmed_view.tsx の NotFoundView が出す
+        doc.text = `# ${notFoundTitle()}\n`;
         doc.meta.perm = "ro";
         shown.missingPageShown = pageName;
+        shown.notFoundShown = pageName;
         this.waitSettled.add(pageName);
         this.recheckMissingPage(pageName);
       } else if (results.length > 1) {
@@ -930,6 +1024,9 @@ export class ContentManager {
     this.signInShown = shown.signInShown;
     this.unconfirmedShown = shown.unconfirmedShown;
     this.syncing = shown.syncing;
+    this.notFoundShown = shown.notFoundShown;
+    // 「存在しません」を出しているあいだだけ、ノートができたかを軽く確かめ続ける
+    if (shown.notFoundShown) this.watchForMissingNote(path);
     if (shown.syncing) {
       if (shown.syncing.cause instanceof ConfirmedMissingError) {
         // すでに動いていれば waitForSync が何もしない（待つ処理が止まった状態へ戻ったときは、また動かす）

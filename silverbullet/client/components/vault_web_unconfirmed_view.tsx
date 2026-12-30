@@ -1,8 +1,53 @@
 // vault-web: ノートがあるかどうかを確かめられなかった画面（通信の失敗、ログイン切れ、権限が無い、GitHub の制限）。
 // 「見つかりません」と出すと消えたように見えるので、確かめられなかったことと再読み込みを出す。
 // 出すかどうかは content_manager.ts が決めて unconfirmedShown に残す
+import type { Client } from "../client.ts";
 import { t } from "../vault_web_i18n.ts";
 import { LoadingMark, PageFrame } from "./vault_web_page_frame.tsx";
+
+export function notFoundTitle(): string {
+  return t("このノートは存在しません", "This note doesn't exist");
+}
+
+/**
+ * GitHub で確かめても無かったノートの画面。ノートができれば自動で開く（content_manager.ts の watchForMissingNote）。
+ * 「再読み込み」で、すぐに確かめ直せる。確かめている間は読み込み中の印を出し、押せなくする
+ */
+export function NotFoundView({ client }: { client: Client }) {
+  const retrying = !!client.contentManager?.retryingMissing;
+  return (
+    <PageFrame title={notFoundTitle()} className="vw-home">
+      <section className="vw-home-welcome" aria-busy={retrying}>
+        <p>
+          {t(
+            "GitHubで確かめましたが、このノートはリポジトリにありません。名前の変更や削除で無くなった可能性があります。",
+            "We checked GitHub and this note isn't in your repository. It may have been renamed or deleted.",
+          )}
+        </p>
+        <p>
+          {t(
+            "あとからノートができたときは、この画面のまま自動で開きます。すぐに確かめたいときは「再読み込み」を押してください。",
+            "If the note is added later, it opens here by itself. To check right now, select Reload.",
+          )}
+        </p>
+        {retrying
+          ? <LoadingMark>{t("GitHubで確かめています…", "Checking GitHub…")}</LoadingMark>
+          : (
+            <button type="button" className="vw-home-connect" onClick={() => void client.contentManager?.retryMissingNote()}>
+              {t("再読み込み", "Reload")}
+            </button>
+          )}
+        <p>
+          {t("サイドバーの「ノートを検索」から探すこともできます。", "You can also look for it with \"Search notes\" in the sidebar.")}
+          {" "}
+          <a href="#home" onClick={(e) => { e.preventDefault(); void client.navigate(client.getIndexRef()); }}>
+            {t("ホームに戻る", "Go to home")}
+          </a>
+        </p>
+      </section>
+    </PageFrame>
+  );
+}
 
 /** 確かめ直しているあいだの画面。本文（空）は隠す */
 export function SyncingView() {

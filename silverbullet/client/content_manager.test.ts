@@ -1188,9 +1188,8 @@ describe("ContentManager read-only missing pages", () => {
     await cm.loadPage({ path: "Missing.md" }, false);
     expect(cm.syncing).toBeUndefined();
     expect(client.editorView.state.sliceDoc()).toContain("# このノートは存在しません");
-    expect(client.editorView.state.sliceDoc()).toContain(
-      "[[Welcome Notes|ホームに戻る]]",
-    );
+    // 説明と「再読み込み」は本文ではなく NotFoundView が出す
+    expect(cm.notFoundShown).toBe("Missing");
     expect(client.editorView.state.readOnly).toBe(true);
     client.viewState.unsavedChanges = true;
     await cm.save(true);
@@ -1558,6 +1557,96 @@ describe("ContentManager read-only missing pages", () => {
       readPage.mockRejectedValueOnce(offlineError);
       await vi.advanceTimersByTimeAsync(10_010);
       expect(cm.syncing?.startedAt).toBe(began);
+    });
+
+    async function showNotFound(setupResult: ReturnType<typeof setup>) {
+      Object.assign(setupResult.cm, { reloadEditor: () => setupResult.cm.loadPage({ path: "New.md" }, false) });
+      await setupResult.cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(10_010);
+      expect(setupResult.cm.notFoundShown).toBe("New");
+    }
+
+    test("opens the note by itself when it appears while the doesn't-exist screen is open", async () => {
+      const s = setup();
+      await showNotFound(s);
+      s.readPage.mockResolvedValue({ text: "# New", meta: pageMeta("") });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(s.text()).toBe("# New");
+      expect(s.cm.notFoundShown).toBeUndefined();
+      // 見つかったあとは確かめない
+      const calls = s.readPage.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(s.readPage.mock.calls.length).toBe(calls);
+    });
+
+    test("checks slowly while the doesn't-exist screen stays, and pauses while the page is hidden", async () => {
+      const s = setup();
+      await showNotFound(s);
+      const before = s.readPage.mock.calls.length;
+      // 10 秒 → 15 秒 → 22.5 秒 → 30 秒 …
+      await vi.advanceTimersByTimeAsync(10_000 + 15_000 + 22_500);
+      expect(s.readPage.mock.calls.length - before).toBe(3);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(s.readPage.mock.calls.length - before).toBeLessThanOrEqual(5);
+      expect(s.cm.notFoundShown).toBe("New");
+
+      // 画面が隠れているあいだは確かめない。見えるようになったらすぐ確かめる
+      const listeners: Array<() => void> = [];
+      const fakeDocument = {
+        visibilityState: "hidden",
+        addEventListener: (_: string, fn: () => void) => listeners.push(fn),
+        removeEventListener: () => {},
+      };
+      vi.stubGlobal("document", fakeDocument);
+      const reopened = s.cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await reopened;
+      const hiddenAt = s.readPage.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(s.readPage.mock.calls.length).toBe(hiddenAt);
+      s.readPage.mockResolvedValue({ text: "# New", meta: pageMeta("") });
+      fakeDocument.visibilityState = "visible";
+      listeners.forEach((fn) => fn());
+      await vi.advanceTimersByTimeAsync(100);
+      expect(s.text()).toBe("# New");
+    });
+
+    test("Reload shows the checking state, ignores repeated presses, and returns to doesn't-exist when still missing", async () => {
+      const s = setup();
+      await showNotFound(s);
+      const before = s.readPage.mock.calls.length;
+      const first = s.cm.retryMissingNote();
+      expect(s.cm.retryingMissing).toBe("New");
+      void s.cm.retryMissingNote();
+      void s.cm.retryMissingNote();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await first;
+      expect(s.readPage.mock.calls.length - before).toBe(1);
+      expect(s.cm.retryingMissing).toBeUndefined();
+      expect(s.cm.notFoundShown).toBe("New");
+      expect(s.text()).toContain("# このノートは存在しません");
+    });
+
+    test("Reload opens the note when it exists now", async () => {
+      const s = setup();
+      await showNotFound(s);
+      s.readPage.mockResolvedValue({ text: "# New", meta: pageMeta("") });
+      const retry = s.cm.retryMissingNote();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await retry;
+      expect(s.text()).toBe("# New");
+      expect(s.cm.notFoundShown).toBeUndefined();
+    });
+
+    test("Reload says it couldn't be checked, not that the note doesn't exist, when GitHub can't be reached", async () => {
+      const s = setup();
+      await showNotFound(s);
+      s.readPage.mockRejectedValue(offlineError);
+      const retry = s.cm.retryMissingNote();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await retry;
+      expect(s.cm.notFoundShown).toBeUndefined();
+      expect(s.cm.syncing ?? s.cm.unconfirmedShown).toBeDefined();
     });
 
     test("moving on to another page ends the wait and leaves that page alone", async () => {

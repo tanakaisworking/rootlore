@@ -17,7 +17,7 @@ const editor = (page: Page) => page.locator("#sb-editor .cm-content");
 const loading = (page: Page) => page.locator(".vw-boot-inline");
 const syncing = (page: Page) => page.getByText("Syncing with GitHub…");
 const bootFailed = (page: Page) => page.getByText("Couldn't load Rootlore.");
-const missing = (page: Page) => editor(page).getByText("This note doesn't exist");
+const missing = (page: Page) => page.getByRole("heading", { name: "This note doesn't exist" });
 const unconfirmed = (page: Page) => page.getByRole("heading", { name: "Couldn't load this note" });
 
 /** 前に使ったことのあるブラウザにする（端末にノートの写しと一覧があり、Service Worker は止まっている） */
@@ -69,8 +69,43 @@ test("a note that isn't on GitHub is called missing only after the answer", asyn
   await expect(missing(page)).toHaveCount(0);
   await expect(missing(page)).toBeVisible({ timeout: 20_000 });
   expect(server.treeRequests).toBeGreaterThan(before);
-  await expect(editor(page)).toContainText("isn't in your repository");
-  await expect(editor(page).getByText("Go to home")).toBeVisible();
+  await expect(page.locator(".vw-page")).toContainText("isn't in your repository");
+  await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
+  await expect(page.getByText("Go to home")).toBeVisible();
+});
+
+// 「存在しません」を出したまま、外でノートができたら、操作なしで開く（確かめるのは画面が見えているときだけ）
+test("the doesn't-exist screen opens the note by itself once it is created elsewhere", async ({ context, page, server }) => {
+  test.setTimeout(120_000);
+  await visitedBefore(context, server);
+  await page.goto(server.url + "created-later");
+  await expect(missing(page)).toBeVisible({ timeout: 30_000 });
+  // 開いた直後の同期の知らせが落ち着いてから作る（知らせ頼みでなく、確かめ続けて開くことを確かめる）
+  await page.waitForTimeout(5_000);
+  const requestsBefore = server.treeRequests;
+  server.files["created-later.md"] = "# Created later";
+  await expect(editor(page)).toContainText("Created later", { timeout: 60_000 });
+  await expect(missing(page)).toHaveCount(0);
+  // 確かめる回数は少ない（10 秒間隔から延ばす）
+  expect(server.treeRequests - requestsBefore).toBeLessThanOrEqual(4);
+});
+
+// 「再読み込み」: 押すと確かめ中の表示になり、押せなくなる。無ければ「存在しません」に戻り、できていれば開く
+test("Reload on the doesn't-exist screen shows a checking state, then returns or opens the note", async ({ context, page, server }) => {
+  test.setTimeout(120_000);
+  await visitedBefore(context, server);
+  await page.goto(server.url + "reload-me");
+  await expect(missing(page)).toBeVisible({ timeout: 30_000 });
+  server.delay = 1500;
+  await page.getByRole("button", { name: "Reload" }).click();
+  await expect(page.locator(".vw-page .vw-boot-spinner")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reload" })).toHaveCount(0);
+  await expect(missing(page)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
+  server.delay = 0;
+  server.files["reload-me.md"] = "# Reloaded note";
+  await page.getByRole("button", { name: "Reload" }).click();
+  await expect(editor(page)).toContainText("Reloaded note", { timeout: 20_000 });
 });
 
 // GitHub の一覧に無いノートは、同期中を出し、あとから届けば操作なしで開く

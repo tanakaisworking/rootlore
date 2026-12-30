@@ -75,7 +75,7 @@ import { hasDesktopApp, readLinkTarget, saveLinkTarget } from "../vault_web_open
 import { clearAllDrafts } from "../vault_web_save.ts";
 import { errorReportsEnabled, saveErrorReportsSetting } from "../vault_web_error_reports.ts";
 import { isInlineEditing } from "../vault_web_inline_edit.ts";
-import { SyncingView, UnconfirmedView } from "./vault_web_unconfirmed_view.tsx";
+import { NotFoundView, SyncingView, UnconfirmedView } from "./vault_web_unconfirmed_view.tsx";
 import { showSignInToOpen, SignInToOpenView } from "./vault_web_sign_in_view.tsx";
 import {
   accentPresets,
@@ -1183,6 +1183,9 @@ export function VaultWebPageView({ client, path }: { client: Client; path?: stri
     if (client.contentManager?.syncing?.location.path === path) return <SyncingView />;
     if (client.contentManager?.unconfirmedShown === path.replace(/\.md$/, "")) {
       return <UnconfirmedView offline={globalThis.navigator?.onLine === false} />;
+    }
+    if (client.contentManager?.notFoundShown === path.replace(/\.md$/, "")) {
+      return <NotFoundView client={client} />;
     }
   }
   return null;
