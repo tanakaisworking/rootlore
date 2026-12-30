@@ -287,12 +287,13 @@ export function NavRoot({
   // A drawer has no draggable edge, so it needs no room reserved beside its
   // scrollbar either -- the class that reserves it goes with the handle.
   const showResizer = isDock && !mobile;
-  // vault-web: 左のサイドバーのノート一覧は「ファイル一覧」と「最新」の2つのセクションにする
-  // （components/vault_web_sidebar_sections.tsx）。GitHub に繋いでいるときだけ（最新はコミットから作る）
+  // vault-web: 左のサイドバーのノート一覧は「ファイル一覧」と「タイムライン」の2つのセクションにする
+  // （components/vault_web_sidebar_sections.tsx）。GitHub に繋いでいるときだけ（タイムラインはコミットから作る）
   const sectioned =
     slot === "lhs" && spaceTree && !!client.bootConfig.githubRepo && client.bootConfig.connected !== false;
 
-  const segmentRow = segments && (
+  // vault-web: 左のサイドバーの一覧には表示の切り替えが無い（常にすべて）ので、すべて展開のボタンだけが残る
+  const segmentRow = (segments || spaceTree) && (
     <div
       className={
         spaceTree
@@ -300,6 +301,7 @@ export function NavRoot({
           : "sb-nav-segment-row"
       }
     >
+      {segments && (
       <SegmentedControl
         items={segments.map((s, i) => ({
           label: s.label,
@@ -311,6 +313,7 @@ export function NavRoot({
         onPick={cmd.pickSegment}
         ariaLabel={t("表示の切り替え", "Segments")}
       />
+      )}
       {spaceTree && (
         <div className="sb-nav-tree-actions">
           <button

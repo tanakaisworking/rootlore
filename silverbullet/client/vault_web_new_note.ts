@@ -47,7 +47,7 @@ export async function createEmptyNote(apiBase: string, path: string, fetchApi = 
   if (!res.ok) throw new NewNoteError(`HTTP ${res.status}`);
   const body = await res.json() as { files?: { path: string; sha: string }[] };
   if (!body.files?.some((file) => file.path === path && /^[a-f0-9]{40}$/.test(file.sha))) throw new NewNoteError("no-file");
-  // サイドバーの「最新」の先頭へ（同期を待たない）
+  // サイドバーの「タイムライン」の先頭へ（同期を待たない）
   recordRecentChange(path);
 }
 

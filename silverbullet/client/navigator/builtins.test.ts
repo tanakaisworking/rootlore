@@ -573,11 +573,8 @@ test("std.spaceTree's meta carries hasMove, file actions, and the Space keymap",
       requireMode: "rw",
     },
   ]);
-  expect(meta.segments!.map((s) => s.label)).toEqual([
-    "すべて",
-    "ノート",
-    "ファイル",
-  ]);
+  // 表示の切り替えは廃止した（常にすべて）
+  expect(meta.segments).toBeUndefined();
 });
 
 test("std.spaceTree's row state: icon per kind, and the action mask", async () => {

@@ -344,10 +344,20 @@ html[data-theme="dark"] {
   gap: 8px;
   min-width: 0;
   padding: 4px 10px 4px 6px;
+  // 見出しのボタンの当たり判定を、この行いっぱいに広げる土台
+  position: relative;
 
+  // 右側の入れ物は押せる範囲に含めず、中のボタンだけを開閉の当たり判定の上に出す
   .sb-nav-segment-row {
     flex: 1 1 auto;
     min-width: 0;
+    pointer-events: none;
+
+    button {
+      position: relative;
+      z-index: 1;
+      pointer-events: auto;
+    }
   }
 }
 
@@ -367,9 +377,33 @@ html[data-theme="dark"] {
   letter-spacing: 0.02em;
   cursor: pointer;
 
+  // 行の左右の余白まで含めた全体が押せる
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 5px;
+  }
+
+  > * {
+    position: relative;
+  }
+
   &:hover {
-    background: var(--ui-surface-hover-background-color);
     color: var(--root-color);
+
+    &::before {
+      background: var(--ui-surface-hover-background-color);
+    }
+  }
+
+  &:focus-visible {
+    outline: none;
+
+    &::before {
+      outline: 2px solid var(--ui-accent-color);
+      outline-offset: -2px;
+    }
   }
 }
 

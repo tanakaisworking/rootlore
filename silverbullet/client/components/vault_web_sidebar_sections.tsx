@@ -1,6 +1,6 @@
-// vault-web: 左のサイドバーを「ファイル一覧」と「最新」の2つのセクションに分ける。
+// vault-web: 左のサイドバーを「ファイル一覧」と「タイムライン」の2つのセクションに分ける。
 // 上下に積み、境目をドラッグ（またはフォーカスして矢印キー）で高さを変える。各セクションは折りたためる。
-// 高さと折りたたみは vault_web_sidebar_layout.ts、最新の中身は vault_web_recent.ts
+// 高さと折りたたみは vault_web_sidebar_layout.ts、タイムラインの中身は vault_web_recent.ts
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ChevronDown, ChevronRight } from "preact-feather";
@@ -33,7 +33,7 @@ function storage(): Storage | undefined {
   }
 }
 
-/** 最新を開き直したとき、これより前に読んでいれば読み直す */
+/** タイムラインを開き直したとき、これより前に読んでいれば読み直す */
 const REFRESH_AFTER_MS = 60_000;
 const syncCompleteEvent = "service-worker:space-sync-complete";
 
@@ -46,11 +46,11 @@ export function SidebarSections({
 }: {
   client: Client;
   currentName?: string;
-  /** 「ファイル一覧」の見出しの右に置くもの（表示の切り替えと、すべて展開） */
+  /** 「ファイル一覧」の見出しの右に置くもの（すべて展開） */
   filesToolbar?: ComponentChildren;
   /** ファイル一覧の本体（.sb-nav-body） */
   files: ComponentChildren;
-  /** 最新からノートを開いた（スマホではサイドバーを閉じる） */
+  /** タイムラインからノートを開いた（スマホではサイドバーを閉じる） */
   onOpened?: () => void;
 }) {
   const [layout, setLayout] = useState<SectionLayout>(() => readLayout(storage()));
@@ -137,7 +137,7 @@ export function SidebarSections({
       >
         <SectionHeader
           id="vw-section-recent"
-          title={t("最新", "Recent")}
+          title={t("タイムライン", "Timeline")}
           collapsed={layout.recentCollapsed}
           onToggle={() => update({ recentCollapsed: !layout.recentCollapsed })}
         />
@@ -164,6 +164,8 @@ function SectionHeader({
   onToggle: () => void;
   children?: ComponentChildren;
 }) {
+  // 見出しの行全体を押せる。ボタンの当たり判定は行いっぱいに広げ（_vault_web_theme.scss の ::before）、
+  // 右に置いたボタン（すべて展開）はその上に重ねるので、押しても開閉は起きない
   return (
     <div className="vw-section-header">
       <button
