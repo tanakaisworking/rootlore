@@ -1442,6 +1442,99 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   font-size: 12px;
 }
 
+// ノートの本文の代わりに出す状態の画面（存在しない・同期中・読み込めなかった・ログイン案内）。
+// 画面の中央に枠（カード）を置き、ノートのタイトル欄や本文と見分けがつくようにする。components/vault_web_page_frame.tsx の StatusCard
+.vw-status {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px 12vh;
+}
+
+.vw-status-card {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 440px;
+  padding: 28px 24px 24px;
+  border: 1px solid var(--ui-surface-border-color);
+  border-radius: 12px;
+  background: var(--subtle-background-color);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.06);
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.vw-status-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  background: rgba(var(--vw-accent-rgb, 127, 109, 242), 0.12);
+  color: var(--ui-accent-text-color);
+
+  .vw-boot-spinner {
+    width: 22px;
+    height: 22px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: vw-boot-inline-spin 0.8s linear infinite;
+  }
+}
+
+.vw-status-title {
+  margin: 0 0 10px;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+.vw-status-body {
+  p {
+    margin: 0 0 14px;
+    color: var(--subtle-color);
+  }
+
+  .vw-status-lead {
+    margin: 0 0 8px;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+
+  .vw-status-note {
+    margin: 16px 0 0;
+    font-size: 13px;
+  }
+
+  a:not(.vw-home-connect) {
+    color: var(--ui-accent-text-color);
+    text-decoration: none;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+
+  // 確かめ中の印（LoadingMark）は、画面全体ではなく枠の中に収める
+  .vw-boot-inline {
+    position: static;
+    padding: 12px 0 0;
+    pointer-events: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vw-status-icon .vw-boot-spinner {
+    animation: none;
+  }
+}
+
 // 繋ぐ前の見本。実際のグラフと同じ形にして、何が出る場所かを伝える
 .vw-home-preview {
   display: grid;

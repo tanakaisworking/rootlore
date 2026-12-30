@@ -46,3 +46,35 @@ export function PageFrame({
     </main>
   );
 }
+
+/**
+ * ノートの本文の代わりに出す、状態の案内（存在しません・同期中・読み込めませんでした・ログイン案内）の共通の見せ方。
+ * 画面の中央に枠（カード）を置き、アイコン・短い見出し・説明・ボタンをまとめる。ノートのタイトル欄や本文と見分けがつくようにする。
+ * 色と枠は他のページ（.vw-home-welcome）と同じ決まり（ui-surface-border-color、subtle-background-color、アクセント色）を使う
+ */
+export function StatusCard({
+  icon,
+  title,
+  alert = false,
+  busy = false,
+  children,
+}: {
+  /** 見出しの上の印。飾りなので読み上げない */
+  icon: ComponentChildren;
+  title: string;
+  /** 確かめられなかったなど、すぐ読み上げたい案内 */
+  alert?: boolean;
+  /** 確かめている最中 */
+  busy?: boolean;
+  children?: ComponentChildren;
+}) {
+  return (
+    <main className="vw-page vw-status" aria-busy={busy || undefined}>
+      <section className="vw-status-card" role={alert ? "alert" : undefined} aria-label={title}>
+        <div className="vw-status-icon" aria-hidden="true">{icon}</div>
+        <h1 className="vw-status-title">{title}</h1>
+        {children && <div className="vw-status-body">{children}</div>}
+      </section>
+    </main>
+  );
+}
