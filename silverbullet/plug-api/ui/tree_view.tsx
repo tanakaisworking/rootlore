@@ -12,6 +12,12 @@ import { HoverTracker, resolveHover, useHovered } from "./hover.ts";
 import { Icon } from "./icon.tsx";
 import { RowActions } from "./row_actions.tsx";
 import { revealInClosest } from "./scroll.ts";
+import {
+  consumeUserToggle,
+  heightFrames,
+  prefersReducedMotion,
+  TOGGLE_ANIMATION_MS,
+} from "./tree_animation.ts";
 import { allFolderPaths, findNode, type TreeNode } from "./tree_model.ts";
 import type { ActionMeta, Decoration, RowStates } from "./tree_types.ts";
 
@@ -709,6 +715,51 @@ function TreeItemRow(props: TreeItemProps) {
   const decorations = node.row?.decorations ?? [];
   const state = rowState?.byPath?.get(node.path);
 
+  // Open/close animation, only for a toggle the user just made.
+  const groupRef = useRef<HTMLUListElement>(null);
+  const mode = useRef<"open" | "close" | undefined>(undefined);
+  const previous = useRef(isExpanded);
+  const [, redraw] = useState(0);
+  if (previous.current !== isExpanded) {
+    previous.current = isExpanded;
+    mode.current =
+      consumeUserToggle(node.path) && !prefersReducedMotion()
+        ? isExpanded
+          ? "open"
+          : "close"
+        : undefined;
+  }
+  const showGroup = isExpanded || mode.current === "close";
+  useLayoutEffect(() => {
+    const group = groupRef.current;
+    const current = mode.current;
+    if (!current) return;
+    if (!group || typeof group.animate !== "function") {
+      mode.current = undefined;
+      if (current === "close") redraw((n) => n + 1);
+      return;
+    }
+    const animation = group.animate(
+      heightFrames(current, group.scrollHeight),
+      { duration: TOGGLE_ANIMATION_MS, easing: "ease-out" },
+    );
+    group.style.overflow = "hidden";
+    animation.onfinish = () => {
+      group.style.overflow = "";
+      // The arrow's transition class goes with the animation.
+      if (mode.current === current) {
+        mode.current = undefined;
+        redraw((n) => n + 1);
+      }
+    };
+    // Synchronous: a cancel event arrives later and would clear the
+    // overflow of the animation that replaced this one.
+    return () => {
+      animation.cancel();
+      group.style.overflow = "";
+    };
+  }, [isExpanded]);
+
   return (
     <li
       role="treeitem"
@@ -752,13 +803,17 @@ function TreeItemRow(props: TreeItemProps) {
       >
         {node.isFolder ? (
           <span
-            class="sb-nav-chevron"
+            class={
+              "sb-nav-chevron" +
+              (isExpanded ? " sb-nav-chevron-open" : "") +
+              (mode.current ? " sb-nav-chevron-turn" : "")
+            }
             onClick={(e) => {
               e.stopPropagation();
               handlers.toggle(node.path);
             }}
           >
-            {isExpanded ? "▾" : "▸"}
+            ▸
           </span>
         ) : (
           <span class="sb-nav-chevron-spacer" />
@@ -794,8 +849,8 @@ function TreeItemRow(props: TreeItemProps) {
           />
         )}
       </div>
-      {isExpanded && (
-        <ul role="group">
+      {showGroup && (
+        <ul role="group" ref={groupRef}>
           <ChildList
             nodes={node.children}
             depth={depth + 1}

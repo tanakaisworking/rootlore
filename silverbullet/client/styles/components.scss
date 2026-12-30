@@ -633,3 +633,23 @@ a.sb-tab.sb-active { color: var(--ui-accent-color); }
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+
+/* Folder arrow: one glyph that turns. It only transitions right after the
+ * user toggled that folder (.sb-nav-chevron-turn), so expand all and a
+ * restored state do not animate. */
+.sb-nav-chevron {
+  display: inline-block;
+  transform-origin: 50% 55%;
+}
+.sb-nav-chevron-open {
+  transform: rotate(90deg);
+}
+.sb-nav-chevron-turn {
+  // Same duration as TOGGLE_ANIMATION_MS in plug-api/ui/tree_animation.ts.
+  transition: transform 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-nav-chevron-turn {
+    transition: none;
+  }
+}

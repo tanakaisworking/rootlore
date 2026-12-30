@@ -6,6 +6,7 @@ import {
   planMove,
   withExpanded,
 } from "../../../plug-api/ui/tree_model.ts";
+import { markUserToggle } from "../../../plug-api/ui/tree_animation.ts";
 import type { NavigatorEngine } from "./engine.ts";
 import { expansionKey } from "./expansion.ts";
 import type { DerivedView } from "./hooks/use_derived.ts";
@@ -60,6 +61,7 @@ export function createTreeCommands({
     // state would just be overridden on the next render, so skip it (and the
     // datastore write) rather than have it silently do nothing visible.
     if (treeFiltering) return;
+    markUserToggle(path);
     expandedDirty.current = true;
     setExpanded((prev) => {
       // Membership means "open" under one reading and "closed" under the
@@ -73,6 +75,7 @@ export function createTreeCommands({
   }
 
   function expandPath(path: string) {
+    markUserToggle(path);
     expandedDirty.current = true;
     setExpanded((prev) => {
       const next = withExpanded(prev, [path], expandAll);
