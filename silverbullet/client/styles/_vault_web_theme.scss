@@ -2039,6 +2039,61 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
   }
 }
 
+// 設定の画面の上に並ぶタブ（components/vault_web_settings_ui.tsx の SettingsTabs）。
+// 幅が足りないときは横にスクロールして、すべてのタブに届く
+.vw-settings-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 14px 0 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--panel-border-color);
+  scrollbar-width: thin;
+}
+
+.vw-settings-tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: -1px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--subtle-color);
+  font: inherit;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--root-color);
+  }
+
+  &[aria-selected="true"] {
+    border-bottom-color: var(--ui-accent-color);
+    color: var(--ui-accent-text-color);
+    font-weight: 600;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ui-accent-color);
+    outline-offset: -2px;
+    border-radius: 6px;
+  }
+}
+
+.vw-settings-tab-icon {
+  display: inline-flex;
+}
+
+// タブの中身の最初の欄は、タブの下線が区切りになるので、上の線と余白を詰める
+.vw-settings-panel > .vw-dialog-section:first-child,
+.vw-settings-panel > .vw-dialog-note:first-child + .vw-dialog-section {
+  margin-top: 0;
+  border-top: 0;
+}
+
 .vw-settings-icon {
   display: inline-flex;
   align-items: center;

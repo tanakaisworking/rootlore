@@ -2,6 +2,7 @@
 // 文字が読めなくても、アイコンと形で何の設定か・押せるかが分かるようにする。
 import type { ComponentChildren } from "preact";
 import { Check } from "preact-feather";
+import { useRef } from "preact/hooks";
 import { t } from "../vault_web_i18n.ts";
 
 /** 設定の1区画。アイコン付きの見出しを出す */
@@ -156,5 +157,86 @@ export function Switch({
           : (offLabel ?? t("オフ", "Off"))}
       </span>
     </button>
+  );
+}
+
+export type TabItem<T extends string> = { id: T; label: string; icon?: ComponentChildren };
+
+/**
+ * 画面の上に横に並ぶタブ（設定の画面）。選んだタブの中身だけを出すのは呼ぶ側（SettingsTabPanel）。
+ * 左右の矢印・Home・End で移れる（移った先を選び、フォーカスも移す）。幅が足りないときは横にスクロールする
+ */
+export function SettingsTabs<T extends string>({
+  label,
+  idPrefix,
+  tabs,
+  value,
+  onChange,
+}: {
+  label: string;
+  idPrefix: string;
+  tabs: TabItem<T>[];
+  value: T;
+  onChange: (tab: T) => void;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const move = (event: KeyboardEvent) => {
+    const i = tabs.findIndex((tab) => tab.id === value);
+    const next =
+      event.key === "ArrowRight" ? tabs[(i + 1) % tabs.length]?.id
+      : event.key === "ArrowLeft" ? tabs[(i - 1 + tabs.length) % tabs.length]?.id
+      : event.key === "Home" ? tabs[0]?.id
+      : event.key === "End" ? tabs[tabs.length - 1]?.id
+      : undefined;
+    if (next === undefined) return;
+    event.preventDefault();
+    onChange(next);
+    requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`#${idPrefix}-tab-${next}`)?.focus());
+  };
+  return (
+    <div className="vw-settings-tabs" role="tablist" aria-label={label} ref={list} onKeyDown={move}>
+      {tabs.map((tab) => (
+        <button
+          key={tab.id}
+          type="button"
+          role="tab"
+          id={`${idPrefix}-tab-${tab.id}`}
+          aria-selected={tab.id === value}
+          aria-controls={`${idPrefix}-panel-${tab.id}`}
+          tabIndex={tab.id === value ? 0 : -1}
+          className="vw-settings-tab"
+          onClick={() => onChange(tab.id)}
+        >
+          {tab.icon && (
+            <span className="vw-settings-tab-icon" aria-hidden="true">
+              {tab.icon}
+            </span>
+          )}
+          <span>{tab.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** 選んだタブの中身（選ばれていないタブの中身は描かない） */
+export function SettingsTabPanel({
+  idPrefix,
+  id,
+  children,
+}: {
+  idPrefix: string;
+  id: string;
+  children: ComponentChildren;
+}) {
+  return (
+    <div
+      className="vw-settings-panel"
+      role="tabpanel"
+      id={`${idPrefix}-panel-${id}`}
+      aria-labelledby={`${idPrefix}-tab-${id}`}
+    >
+      {children}
+    </div>
   );
 }
