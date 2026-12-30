@@ -6,6 +6,16 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.34",
+    date: "2026-12-31",
+    ja: [
+      "アプリが起動している間、約1時間ごとに新しい版を確かめ、出ていれば「最新版がリリースされています」と知らせるようにしました。「更新する」で入れ替えて開き直し、「あとで」を押すと次の起動まで出しません。",
+    ],
+    en: [
+      "While the app is running, it now checks for a new version about every hour and shows \"A new version has been released\" when one is out. Choose Update to install and reopen, or Later to hide it until the next launch.",
+    ],
+  },
+  {
     version: "0.0.33",
     date: "2026-12-30",
     ja: [
