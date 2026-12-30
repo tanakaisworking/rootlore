@@ -33,7 +33,12 @@ export type Growth = {
   series: GrowthSeries[];
   totalBytes: number;
   totalNotes: number;
+  /** すべてのフォルダごとの値（「その他」にまとめる前）。統計タブが、除くフォルダを変えて組み直すのに使う。古い保存には無い */
+  folders?: GrowthSeries[];
 };
+
+/** 組み直し用に残すフォルダの数の上限（保存が大きくなりすぎないように） */
+const MAX_ALL_FOLDERS = 60;
 
 /** 色を分けて出しているフォルダ（「その他」を除く）。folderColor に渡す順 */
 export const growthFolders = (growth: Growth): string[] =>
@@ -102,9 +107,20 @@ export function buildGrowth(snapshots: Snapshot[], top?: number): Growth {
       notes: [...last].reduce((sum, [name, f]) => (names.has(name) ? sum : sum + f.notes), 0),
     });
   }
+  const everyFolder = new Set<string>();
+  for (const s of snapshots) for (const name of s.folders.keys()) everyFolder.add(name);
+  const folders: GrowthSeries[] = [...everyFolder]
+    .map((folder) => ({
+      folder,
+      values: snapshots.map((s) => s.folders.get(folder)?.bytes ?? 0),
+      notes: last.get(folder)?.notes ?? 0,
+    }))
+    .sort((a, b) => b.values[b.values.length - 1]! - a.values[a.values.length - 1]!)
+    .slice(0, MAX_ALL_FOLDERS);
   return {
     times: snapshots.map((s) => s.time),
     series,
+    folders,
     totalBytes: [...last.values()].reduce((sum, f) => sum + f.bytes, 0),
     totalNotes: [...last.values()].reduce((sum, f) => sum + f.notes, 0),
   };

@@ -5,7 +5,7 @@ import type { Path } from "@silverbulletmd/silverbullet/lib/ref";
 import type { Client } from "../client.ts";
 import { requestSettingsTab, settingsTabFor } from "./vault_web_settings_tabs.ts";
 
-export type VaultWebPage = "settings" | "account" | "share" | "skills" | "feedback" | "updates";
+export type VaultWebPage = "settings" | "account" | "share" | "skills" | "feedback" | "updates" | "stats";
 
 // 同梱のページ（Library/Std/）の下に置き、vault のノートと名前がぶつからないようにする。
 // 場所は日本語のまま変えない（英語の画面でも、ブックマークや履歴が同じページを指すように）。
@@ -17,6 +17,7 @@ export const pagePaths: Record<VaultWebPage, Path> = {
   skills: "Library/Std/Rootlore/スキル.md",
   feedback: "Library/Std/Rootlore/要望.md",
   updates: "Library/Std/Rootlore/アップデート履歴.md",
+  stats: "Library/Std/Rootlore/統計.md",
 };
 
 /** 設定・アカウント・紹介のページを、アプリの中で開く（/v/ の外に出ない） */

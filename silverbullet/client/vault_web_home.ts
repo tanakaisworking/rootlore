@@ -222,9 +222,37 @@ export function watchHomeSync(
   });
 }
 
+let activeRepo: (Repo & { disconnected?: boolean }) | undefined;
+
+/**
+ * ホームか統計タブを開いたとき。前回の結果があればすぐ出し（画面を開いてから1回だけ読む）、裏で確かめる。
+ * 統計タブはホームと同じ取得済みの中身（コミット・草・成長）を使うので、ここを通せば通信は増えない
+ */
+function startHome(repo: Repo) {
+  homeOpened = true;
+  if (!snapshotRead) {
+    snapshotRead = true;
+    snapshot = readSnapshot(localStorageOrUndefined(), repo);
+    if (snapshot) {
+      setHomeState({
+        timeline: snapshot.timeline,
+        activity: snapshot.activity ?? undefined,
+        growth: snapshot.growth ?? undefined,
+      });
+    }
+  }
+  scheduleRefresh(false);
+}
+
+/** 統計タブを開いたとき、ホームを開かなくても中身を読み込む */
+export function ensureHomeData() {
+  if (activeRepo && !activeRepo.disconnected) startHome(activeRepo);
+}
+
 export function registerVaultWebHome(apiBase: string, repo: Repo & { disconnected?: boolean }) {
   const base = "/repos/" + repo.owner + "/" + repo.repo;
   context = { apiBase, repo, base };
+  activeRepo = repo;
   (globalThis as any).vaultWebHome = async (): Promise<string> => {
     // まだ GitHub に繋いでいなければ、繋ぎ方を案内する（ノートは無い）
     if (repo.disconnected) {
@@ -236,20 +264,7 @@ ${t(
   "You haven't connected a notes repository yet. Connect one from Account in Settings.",
 )}`;
     }
-    homeOpened = true;
-    // 前回の結果があれば、それをすぐ出す（画面を開いてから1回だけ読む）
-    if (!snapshotRead) {
-      snapshotRead = true;
-      snapshot = readSnapshot(localStorageOrUndefined(), repo);
-      if (snapshot) {
-        setHomeState({
-          timeline: snapshot.timeline,
-          activity: snapshot.activity ?? undefined,
-          growth: snapshot.growth ?? undefined,
-        });
-      }
-    }
-    scheduleRefresh(false);
+    startHome(repo);
     // 前回の結果が無いうちは、読み込み中と出す（本文は画面では隠れていて、画面は homeState から描く）
     return homeState.timeline ? renderHome(homeState.timeline) : "## " + t("最近の更新", "Recent updates") + "\n\n" + t("読み込み中…", "Loading…");
   };
@@ -275,6 +290,11 @@ async function fetchCommits(ctx: Context, query: string): Promise<TimelineCommit
 }
 
 /** ヒートマップの日を選ぶ（UTC の YYYY-MM-DD）。同じ日をもう一度選ぶか undefined で全期間に戻す */
+/** 統計タブから、ホームのタイムラインをその日で絞る（すでにその日なら、そのまま） */
+export async function showDay(day: string): Promise<void> {
+  if (homeState.day !== day) await selectDay(day);
+}
+
 export async function selectDay(day: string | undefined): Promise<void> {
   if (!day || day === homeState.day || !dayRange(day)) {
     setHomeState({ day: undefined, dayCommits: undefined });
