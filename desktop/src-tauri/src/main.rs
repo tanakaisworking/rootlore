@@ -115,10 +115,35 @@ fn opens_in_browser(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
 }
 
-/// アプリの窓の中で開く場所か。手元の画面（127.0.0.1 / localhost）と、うちのサイト（HOST）だけ。
-/// それ以外の http(s) は外部リンクで、窓の中では開かずブラウザへ渡す
-fn is_app_page(url: &Url) -> bool {
-    is_local_host(url) || url.host_str() == Some(HOST)
+/// 窓の中に残す場所の host。手元の画面（local.rs）と、うちのサイト。EXTERNAL_LINKS がこれ以外の http(s) をブラウザへ渡す
+const STAY_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", HOST];
+
+/// 窓に差し込むスクリプト。target の無い外部リンク（https://github.com/…）のクリックを、窓の中で開く代わりに
+/// window.open（→ Rust の on_new_window が http/https だけをブラウザへ渡す）に置き換える。
+/// クリックだけを扱うので、iframe の読み込みなど、利用者が押していない遷移には触れない（主画面だけで動く）。
+/// 権限を要る処理は呼ばない
+fn external_links_script() -> String {
+    let stay = serde_json::to_string(&STAY_HOSTS).unwrap();
+    r#"
+(() => {
+  if (window.top !== window) return;
+  const stay = new Set(__STAY__);
+  window.addEventListener("click", (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.composedPath().find((n) => n instanceof Node && n.nodeName.toUpperCase() === "A");
+    if (!a || !a.href || a.hasAttribute("download")) return;
+    // target="_blank" は WebKit が新しい窓の要求として Rust（on_new_window）へ渡す
+    if (a.target && a.target !== "_self") return;
+    let url;
+    try { url = new URL(a.href); } catch { return; }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    if (stay.has(url.hostname)) return;
+    e.preventDefault();
+    window.open(url.href, "_blank");
+  });
+})();
+"#
+    .replace("__STAY__", &stay)
 }
 
 /// 手元の画面を配るサーバー（local.rs）のホスト。ログインの判定（on_navigation）と窓に残す判定が同じ述語を使う。
@@ -737,6 +762,7 @@ fn main() {
                 .center()
                 .initialization_script(&reset_script)
                 .initialization_script(PROBE)
+                .initialization_script(external_links_script())
                 .initialization_script(include_str!("mcp.js"))
                 // ドラッグは画面（WebKit）に渡す。Tauri の受け取り処理が有効だと、ドラッグを先に取って画面に渡さず、
                 // 左のファイル一覧でのドラッグによる移動が効かなかった（wry の wkwebview/drag_drop.rs）。アプリでは使っていない
@@ -753,12 +779,9 @@ fn main() {
                             start_browser_login(&nav);
                             return false;
                         }
-                        // target の無い外部リンク（https://github.com/…）を窓の中で開くと、アプリの画面から出たまま戻れない。
-                        // 外部の http(s) は、窓は動かさずにブラウザで開く
-                        if opens_in_browser(url) && !is_app_page(url) {
-                            open_in_browser(&nav, url);
-                            return false;
-                        }
+                        // ここで外部の http(s) をブラウザへ回さない。macOS の WebKit は、iframe などの子フレームの読み込みも
+                        // この関数に渡し、URL だけでは主画面の遷移と区別できない（外部ページや PDF を埋め込んだノートを開くだけで、
+                        // ブラウザが勝手に開き、埋め込みも消える）。target の無い外部リンクは EXTERNAL_LINKS（クリックだけ）で扱う
                         true
                     })
                     .unwrap_or(true)
@@ -840,17 +863,15 @@ mod tests {
     }
 
     #[test]
-    fn only_our_own_pages_stay_in_the_window() {
-        for (url, expected) in [
-            ("http://127.0.0.1:37420/v/", true),
-            ("http://localhost:37420/v/x", true),
-            ("https://rootlore.app/.auth", true),
-            ("https://github.com/x", false),
-            ("https://rootlore.app.evil.example/", false),
-            ("https://evil.example/rootlore.app", false),
-        ] {
-            assert_eq!(is_app_page(&Url::parse(url).unwrap()), expected, "{url}");
-        }
+    fn the_external_link_script_keeps_only_our_own_hosts_in_the_window() {
+        let script = external_links_script();
+        assert!(script.contains(r#"["127.0.0.1","localhost","rootlore.app"]"#));
+        assert!(!script.contains("__STAY__"));
+        // 子フレーム（iframe）では動かさない。権限を要る呼び出しは使わない
+        assert!(script.contains("window.top !== window"));
+        assert!(!script.contains("__TAURI_INTERNALS__"));
+        // 判定は完全一致の host。rootlore.app.evil.example は窓の外
+        assert!(script.contains("stay.has(url.hostname)"));
     }
 
     #[test]
