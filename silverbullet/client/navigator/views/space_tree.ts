@@ -145,7 +145,6 @@ export const spaceTreeView: BuiltinView<TreeObj> = {
     // vault-web: 日本語にする（label は入力欄の左の見出し。CSS で隠している）
     title: t("ノート一覧", "Notes"),
     label: t("開く", "Open"),
-    placeholder: t("名前で絞り込み", "Filter by name"),
     dock: "lhs",
     supportedDocks: ["lhs", "rhs", "bhs", "modal"],
     mode: "tree",
