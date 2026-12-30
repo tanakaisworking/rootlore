@@ -35,7 +35,7 @@ test("the page view shows the prompt in place of the note body, and nothing for 
       contentManager: { signInShown, missingPageShown: signInShown },
     }) as unknown as Client;
   const shown = render(h(VaultWebPageView, { client: client("Projects/sample-note"), path: "Projects/sample-note.md" }));
-  expect(shown).toContain('class="vw-page"');
+  expect(shown).toContain('vw-page vw-status');
   expect(shown).toContain('href="/.auth');
   expect(render(h(VaultWebPageView, { client: client(undefined), path: "はじめに.md" }))).toBe("");
 });
