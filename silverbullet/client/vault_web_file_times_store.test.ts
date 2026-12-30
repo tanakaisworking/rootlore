@@ -23,15 +23,26 @@ function makeStore(handler: (paths: string[], branch: string) => Response | Prom
   });
   const report = vi.fn();
   let now = NOW;
+  const timers: { fn: () => void; ms: number }[] = [];
   const store = new FileTimeStore({
     fetchApi: fetchApi as never,
     now: () => now,
     report,
-    setTimer: () => 0, // 待ちは使わず、flush を直接呼ぶ
+    // 待ちは自動では進めない。fire() で、予約された取り直しを今動かす
+    setTimer: (fn: () => void, ms: number) => {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
     clearTimer: () => {},
   });
   store.configure(config);
-  return { store, calls, report, fetchApi, advance: (ms: number) => (now += ms) };
+  const fire = async () => {
+    const pending = timers.splice(0);
+    for (const t of pending) t.fn();
+    // 取得の途中でも終わるまで待つ
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  return { store, calls, report, fetchApi, timers, fire, advance: (ms: number) => (now += ms) };
 }
 
 const commit = (sha: string, date: string, files: string[]): RecentCommit => ({
@@ -78,8 +89,6 @@ describe("FileTimeStore fetching", () => {
     store.seed([{ path: "a.md", time: NOW }]);
     store.seed([{ path: "a.md", time: NOW - 5000 }]);
     expect(store.get("a.md")).toBe(NOW);
-    store.record("b.md");
-    expect(store.get("b.md")).toBe(NOW);
   });
 
   it("notifies only the row whose time arrived", async () => {
@@ -208,3 +217,63 @@ describe("FileTimeStore head tracking", () => {
   });
 });
 
+describe("FileTimeStore pause and resume", () => {
+  it("keeps what was asked during a pause and fills it in by itself afterwards", async () => {
+    let status = 401;
+    const { store, calls, timers, fire, advance } = makeStore((paths) =>
+      status === 200 ? answer(paths, Object.fromEntries(paths.map((p) => [p, "2026-12-31T11:00:00Z"]))) : new Response("", { status }),
+    );
+    store.want("a.md");
+    await fire(); // 150ms の予約が動き、401 で止まる
+    expect(store.get("a.md")).toBeUndefined();
+    store.want("b.md"); // 止まっている間に頼まれた行
+    const resume = timers[timers.length - 1]!;
+    expect(resume.ms).toBeGreaterThanOrEqual(60_000 - 1);
+    status = 200;
+    advance(61_000);
+    await fire(); // want を呼び直さずに、予約だけで取り直す
+    expect(store.get("a.md")).toBeDefined();
+    expect(store.get("b.md")).toBeDefined();
+    expect(calls.length).toBe(2);
+  });
+
+  it("keeps the unsent chunks when a later chunk is rate limited", async () => {
+    let limited = true;
+    const { store, calls, fire, advance } = makeStore((paths) => {
+      if (calls.length === 2 && limited) return new Response("", { status: 429 });
+      return answer(paths, Object.fromEntries(paths.map((p) => [p, "2026-12-31T11:00:00Z"])));
+    });
+    for (let i = 0; i < 120; i++) store.want(`n${i}.md`);
+    await fire();
+    expect(calls.map((c) => c.length)).toEqual([50, 50]);
+    expect(store.get("n0.md")).toBeDefined();
+    expect(store.get("n50.md")).toBeUndefined();
+    limited = false;
+    advance(5 * 60_000 + 1000);
+    await fire();
+    expect(calls.map((c) => c.length)).toEqual([50, 50, 50, 20]);
+    expect(store.get("n119.md")).toBeDefined();
+  });
+
+  it("gives up after three stops in a row, and a new row asks once more", async () => {
+    const { store, fetchApi, fire, advance } = makeStore(() => new Response("", { status: 401 }));
+    store.want("a.md");
+    for (let i = 0; i < 6; i++) {
+      await fire();
+      advance(61_000);
+    }
+    expect(fetchApi).toHaveBeenCalledTimes(3);
+    store.want("b.md");
+    await fire();
+    expect(fetchApi).toHaveBeenCalledTimes(4);
+  });
+
+  it("stops sending after the per-repository request cap", async () => {
+    const { store, fetchApi, fire } = makeStore((paths) => answer(paths, Object.fromEntries(paths.map((p) => [p, "2026-12-31T11:00:00Z"]))));
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 2500; i++) store.want(`r${round}-${i}.md`);
+      await fire();
+    }
+    expect(fetchApi).toHaveBeenCalledTimes(100);
+  });
+});

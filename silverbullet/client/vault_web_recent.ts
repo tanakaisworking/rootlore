@@ -32,7 +32,7 @@ export const RECENT_PAGE = 30;
 const MAX_COMMIT_PAGES_PER_LOAD = 2;
 const COMMITS_PER_PAGE = 30;
 /** 1つのコミットで見るファイルの数。大きなコミットでも詳細は1回で済ませる */
-const FILES_PER_COMMIT = 100;
+export const FILES_PER_COMMIT = 100;
 /** 前回の一覧として残す件数 */
 const CACHE_LIMIT = 100;
 

@@ -5,13 +5,10 @@
 // 状態を持つ側は vault_web_file_times_store.ts、行の部品は components/vault_web_file_time.tsx
 
 import type { RecentCommit, RecentEntry } from "./vault_web_recent.ts";
-import { collectRecent } from "./vault_web_recent.ts";
+import { collectRecent, FILES_PER_COMMIT } from "./vault_web_recent.ts";
 
 /** 1回の問い合わせで調べるファイルの上限（worker/proxy.ts の MAX_DATES と同じ。テストで一致を確かめる） */
 export const DATES_BATCH = 50;
-/** 1つのコミットで GitHub が返すファイルの上限（vault_web_recent.ts の FILES_PER_COMMIT）。届いたら変更の一部が見えていない */
-export const COMMIT_FILES_LIMIT = 100;
-
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -156,7 +153,7 @@ export function changesSince(commits: RecentCommit[], previousHead: string | und
   const index = commits.findIndex((c) => c.sha === previousHead);
   if (index < 0) return { kind: "unknown" };
   const newer = commits.slice(0, index);
-  if (newer.some((c) => (c.files?.length ?? 0) >= COMMIT_FILES_LIMIT)) return { kind: "unknown" };
+  if (newer.some((c) => (c.files?.length ?? 0) >= FILES_PER_COMMIT)) return { kind: "unknown" };
   // 名前の変更・消したファイルは、取得済みの時刻から外せるよう、変わったファイルとして並べる（消したものは行に出ない）
   return { kind: "changed", entries: collectRecent(newer, Infinity) };
 }

@@ -53,7 +53,7 @@ function FileTime({ path }: { path: string }) {
 export function useFileTimes(client: Client, active: boolean): void {
   useEffect(() => {
     const repo = client.bootConfig.githubRepo;
-    if (!active || !repo || (repo as { disconnected?: boolean }).disconnected) return;
+    if (!active || !repo) return;
     const apiBase = `${document.baseURI.replace(/\/*$/, "")}/api/gh`;
     fileTimes.configure({ apiBase, owner: repo.owner, repo: repo.repo, branch: repo.branch });
     fileTimes.setEnabled(fileTimesEnabled());
