@@ -6,6 +6,8 @@
 // Lua（virtualPage）にしないのは、初回は索引が終わるまで Lua が読み込まれず、数分のあいだ「見つかりません」になるため。
 
 import { githubApiFetch } from "./vault_web_fetch.ts";
+import { fetchCommitFiles } from "./vault_web_commit_files.ts";
+import type { CommitFile } from "./vault_web_diff.ts";
 import { reportException } from "./vault_web_error_reports.ts";
 import { t } from "./vault_web_i18n.ts";
 import type { ActivityWeek } from "./vault_web_activity.ts";
@@ -106,13 +108,7 @@ export function notifyIndexReady() {
   setHomeState({ version: homeState.version + 1 });
 }
 
-export type CommitFile = {
-  filename: string;
-  status: string;
-  additions: number;
-  deletions: number;
-  previous_filename?: string;
-};
+export type { CommitFile } from "./vault_web_diff.ts";
 /** 読み込み中は "loading"、取れなかったら "error" */
 export type CommitFiles = CommitFile[] | "loading" | "error";
 
@@ -325,7 +321,7 @@ export async function loadMore(): Promise<void> {
   }
 }
 
-/** コミットを展開したとき、変更したファイルと行数を 1 回だけ取る（応答に patch の本文も入るが、表示には使わず捨てる）。閉じている間は呼ばない */
+/** コミットを展開したとき、変更したファイルと行数を 1 回だけ取る。応答の patch（差分）も持っておき、「差分を見る」では追加の通信をしない。閉じている間は呼ばない */
 export async function loadCommitFiles(sha: string): Promise<void> {
   const ctx = context;
   if (!ctx || !/^[0-9a-f]{40}$/.test(sha)) return;
@@ -334,18 +330,7 @@ export async function loadCommitFiles(sha: string): Promise<void> {
   const set = (value: CommitFiles) => setHomeState({ files: { ...homeState.files, [sha]: value } });
   set("loading");
   try {
-    const res = await githubApiFetch(ctx.apiBase, ctx.base + "/commits/" + sha + "?per_page=100", { cache: "default" });
-    if (!res.ok) throw new Error("commit: " + res.status);
-    const body = (await res.json()) as { files?: Partial<CommitFile>[] };
-    set(
-      (body.files ?? []).map((f) => ({
-        filename: String(f.filename ?? ""),
-        status: String(f.status ?? ""),
-        additions: Number(f.additions ?? 0),
-        deletions: Number(f.deletions ?? 0),
-        ...(f.previous_filename ? { previous_filename: f.previous_filename } : {}),
-      })),
-    );
+    set(await fetchCommitFiles(githubApiFetch, ctx.apiBase, ctx.base, sha));
   } catch (e) {
     console.error("[vault-web] home commit", e);
     reportException(e);

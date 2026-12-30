@@ -5,6 +5,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from
 import { sync } from "@silverbulletmd/silverbullet/syscalls";
 import { notFoundError } from "@silverbulletmd/silverbullet/constants";
 import type { Client } from "./client.ts";
+import type { Path } from "@silverbulletmd/silverbullet/lib/ref";
 import { customEnterCommand } from "./codemirror/markdown_enter.ts";
 import { diffAndPrepareChanges } from "./codemirror/cm_util.ts";
 import { inlineEditingPresentation } from "./codemirror/util.ts";
@@ -50,6 +51,14 @@ export function captureInlineChange(client: Client, text: string): boolean {
 }
 export function leaveInlineEdit(client: Client, path: string): void {
   editors.get(client)?.leave(path);
+}
+/** 「この版に戻す」で GitHub 上の本文が入れ替わったあと、開いているノートの本文と同期を最新にする（未保存の変更は破棄する） */
+export async function refreshAfterRestore(client: Client, path: string): Promise<void> {
+  const editor = editors.get(client);
+  if (editor?.state?.path === path) return editor.reloadAfterRestore();
+  await sync.performSpaceSync();
+  await client.contentManager.refreshPageMeta(path as Path);
+  client.reloadEditor();
 }
 export function inlineEditExtensions(client: Client, fallback: Extension[]): Extension {
   if (!client.bootConfig.githubRepo) return fallback;
@@ -216,6 +225,26 @@ export class InlineNoteEditor {
     this.emit();
     // 編集の途中で GitHub 側が変わっていたら、取り消したあとは最新の本文を出す
     if (state.stale) { state.stale = false; void this.onExternalChange(); }
+  }
+  /** 過去の版に戻した直後。編集中の本文は（未保存の変更も）捨て、GitHub の今の本文を基準にして入れ替える */
+  async reloadAfterRestore(): Promise<void> {
+    const state = this.state;
+    const repo = this.client.bootConfig.githubRepo;
+    if (!state || !repo || state.saving) return;
+    clearTimeout(this.draftTimer);
+    await sync.performSpaceSync();
+    if (this.state !== state || this.client.currentPath() !== state.path) return;
+    const { data } = await this.client.space.spacePrimitives.readFile(state.path);
+    const text = decodeNote(data);
+    if (text === undefined) return;
+    state.base = { text, sha: await gitBlobSha(data) };
+    state.text = normalize(text);
+    state.conflict = false;
+    state.stale = false;
+    clearDraft({ repo, path: state.path }, state.draftId);
+    this.replace(text);
+    await this.client.contentManager.refreshPageMeta(state.path);
+    this.emit();
   }
   /** GitHub 側で同じノートが変わった。手を付けていなければ最新に入れ替え、編集中なら保存のときにまとめる（上書きしない） */
   async onExternalChange(): Promise<void> {
