@@ -7,6 +7,7 @@ fn main() {
             "set_menu_state",
             "finish_quit",
             "quit_ack",
+            "quit_cancel",
             "set_error_reports",
             "sync_overview",
             "sync_pick_folder",

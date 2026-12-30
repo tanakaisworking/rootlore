@@ -27,7 +27,14 @@ Every entry point the operating system or the page calls (menu, sign-in deep lin
 
 ## Update distribution
 
-Eight seconds after launch, and every two hours after that, the app reads `latest.json`. If a newer version exists, it downloads it in the background without asking and installs it when you quit (`src-tauri/src/update.rs`), so the next launch runs the new version. Installing while the app runs would mix the running build with the new bundled UI, so it waits for quit. Rootlore → Check for Updates… still asks, installs, and reopens right away.
+Eight seconds after launch, and every hour after that, the app reads `latest.json` (`src-tauri/src/update.rs`). It wakes every 30 seconds and compares the wall clock with the last check, so a check missed while the Mac slept runs right after it wakes. A failed check is only logged and tried again next time. If a newer version exists, it downloads it in the background and shows a popup, "A new version has been released" (最新版がリリースされています), with the version and two buttons.
+
+- **Update** installs and reopens right away. With unsaved changes it goes through the same "Your changes will be lost" confirmation as quitting (`rootloreQuitRequested`). If the user saves, the app quits, installs, and reopens. If the user goes back (`quit_cancel`), the reopen is cancelled and the app keeps running; the downloaded version is still installed when the app quits, like an unanswered popup.
+- **Later** hides the popup for that version until the next launch or until a newer version appears. Only one popup is open at a time.
+- If the popup is never answered and the app quits, the downloaded version is installed on quit and the next launch runs it. Installing while the app runs would mix the running build with the new bundled UI.
+- Rootlore → Check for Updates… reads the same manifest, always reports the result, and shows the same popup (even for a version the user chose Later for).
+
+Debug builds only: `ROOTLORE_TEST_UPDATE_ENDPOINT`, `ROOTLORE_TEST_UPDATE_PUBKEY` and `ROOTLORE_TEST_UPDATE_ANSWER=update|later` point the check at a fake manifest signed with a test key and answer the popup without showing it (the text goes to the log as `update-prompt-test`). Release builds ignore them. `ROOTLORE_UPDATE_PROMPT=off` (any build) skips the background popup and keeps the install-on-quit; `scripts/test-windows-updater.ps1` sets it because it closes the window to trigger the install.
 
 The first time a new version opens, the app shows Update History (`silverbullet/client/vault_web_releases.ts`). It is also in the Rootlore menu, on the Settings page, and in the command `Vault: Update History`.
 

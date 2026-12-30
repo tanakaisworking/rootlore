@@ -40,7 +40,7 @@ export function installDesktopMenu(client: Client): () => void {
   globalThis.rootloreQuitRequested = () => {
     void native.invoke("quit_ack").catch(() => {});
     void inlineEditor(client).settle()
-      .then((ok) => { if (ok) return native.invoke("finish_quit"); })
+      .then((ok) => native.invoke(ok ? "finish_quit" : "quit_cancel"))
       .catch((e: unknown) => console.warn("Rootlore: couldn't quit", e));
   };
   let previous = "";
