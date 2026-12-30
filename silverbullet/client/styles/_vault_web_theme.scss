@@ -2088,8 +2088,7 @@ html[data-vw-font-size="large"] #sb-main .cm-editor {
 }
 
 // タブの中身の最初の欄は、タブの下線が区切りになるので、上の線と余白を詰める
-.vw-settings-panel > .vw-dialog-section:first-child,
-.vw-settings-panel > .vw-dialog-note:first-child + .vw-dialog-section {
+.vw-settings-panel > .vw-dialog-section:first-child {
   margin-top: 0;
   border-top: 0;
 }
