@@ -1,5 +1,5 @@
 import { RowText } from "./row_text.tsx";
-import { Component } from "preact";
+import { Component, type ComponentChildren } from "preact";
 import {
   useEffect,
   useLayoutEffect,
@@ -108,6 +108,8 @@ export type TreeViewProps = {
   onAction: (node: TreeNode, actionIndex: number) => void;
   /** vault-web: 右クリック。row は右クリックされた行（メニューをその下に出す） */
   onContextMenu?: (node: TreeNode, row: HTMLElement) => void;
+  /** vault-web: 行の右端（行の操作ボタンの下）に出すもの。ファイル名の横の最終変更の時刻。関数は作り直さない（行が毎回描き直される） */
+  trailing?: (node: TreeNode) => ComponentChildren;
   scrollContainerSelector?: string;
   focusableRows?: boolean;
   onRowKeyDown?: (node: TreeNode, event: KeyboardEvent) => void;
@@ -138,6 +140,7 @@ export function TreeView({
   onExternalFiles,
   onAction,
   onContextMenu,
+  trailing,
   scrollContainerSelector,
   focusableRows,
   onRowKeyDown,
@@ -392,6 +395,7 @@ export function TreeView({
           focusableRows,
           separator,
           scrollContainerSelector,
+          trailing,
         }}
       />
     </ul>
@@ -432,6 +436,7 @@ type SharedRowProps = {
   focusableRows?: boolean;
   separator: string;
   scrollContainerSelector?: string;
+  trailing?: (node: TreeNode) => ComponentChildren;
 };
 
 function inSubtree(
@@ -706,6 +711,7 @@ function TreeItemRow(props: TreeItemProps) {
     handlers,
     selectedRef,
     focusableRows,
+    trailing,
   } = props;
   const isExpanded = node.isFolder && expanded.has(node.path);
   const selected = selectedPath === node.path;
@@ -837,6 +843,7 @@ function TreeItemRow(props: TreeItemProps) {
         {decorations.map((d, i) => (
           <Chip key={i} decoration={d} />
         ))}
+        {trailing?.(node)}
         {actions && (documentActions || selected || hovered) && (
           <RowActions
             actions={actions}

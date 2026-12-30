@@ -75,6 +75,7 @@ import { openOnboarding } from "../vault_web_onboarding.ts";
 import { hasDesktopApp, readLinkTarget, saveLinkTarget } from "../vault_web_open_in_app.ts";
 import { clearAllDrafts } from "../vault_web_save.ts";
 import { errorReportsEnabled, saveErrorReportsSetting } from "../vault_web_error_reports.ts";
+import { fileTimesEnabled, saveFileTimesSetting } from "../vault_web_file_times_setting.ts";
 import { isInlineEditing } from "../vault_web_inline_edit.ts";
 import { NotFoundView, SyncingView, UnconfirmedView } from "./vault_web_unconfirmed_view.tsx";
 import { showSignInToOpen, SignInToOpenView } from "./vault_web_sign_in_view.tsx";
@@ -556,6 +557,7 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
   const [fontSize, setFontSize] = useState(readFontSize(storage()));
   const [accent, setAccent] = useState(readAccent(storage()));
   const [errorReports, setErrorReports] = useState(errorReportsEnabled() ? "on" : "off");
+  const [fileTimesOn, setFileTimesOn] = useState(fileTimesEnabled());
   return (
     <PageFrame page="settings">
       <SettingsTabs
@@ -633,6 +635,18 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
               client.editorView?.requestMeasure();
             }}
           />
+        </SettingsSection>
+        <SettingsSection icon={<Clock size={16} />} title={t("ファイル一覧に最終更新を表示", "Show last updated in file list")}>
+          <div className="vw-switch-row">
+            <Switch
+              label={t("ファイル一覧に最終更新を表示", "Show last updated in file list")}
+              checked={fileTimesOn}
+              onChange={(on) => {
+                setFileTimesOn(on);
+                saveFileTimesSetting(on);
+              }}
+            />
+          </div>
         </SettingsSection>
         </>
       ))}

@@ -20,6 +20,8 @@ const ORIGIN: &str = "http://127.0.0.1:37420";
 pub const MAX_BLOBS: usize = 250;
 /// 1回の GraphQL で取る履歴の件数の上限（worker/proxy.ts の MAX_HISTORY）
 pub const MAX_HISTORY: u64 = 20;
+/// 1回の GraphQL で最終更新日を調べるノートの上限（worker/proxy.ts の MAX_DATES）
+pub const MAX_DATES: usize = 50;
 
 /// 画面と、中継する口
 pub struct AppState {
@@ -613,7 +615,9 @@ fn send_login(state: &AppState, request: Request) -> Result<(), String> {
 /// トークン直は、GitHub に送る問い合わせをここで組み立てる。GitHub App はうちのサーバーが組み立てるので、
 /// 一覧のまま送る（組み立てたものを送るとサーバーが断り、ノートの中身が取り込めなかった。worker/proxy.ts の blobsGraphQL）
 fn graphql_body(mode: crate::store::Mode, body: &[u8], owner: &str, repo: &str) -> Option<Vec<u8>> {
-    let query = blobs_query(body, owner, repo).or_else(|| history_query(body, owner, repo))?;
+    let query = blobs_query(body, owner, repo)
+        .or_else(|| history_query(body, owner, repo))
+        .or_else(|| dates_query(body, owner, repo))?;
     Some(match mode {
         crate::store::Mode::Token => query.into_bytes(),
         crate::store::Mode::App => body.to_vec(),
@@ -643,6 +647,41 @@ pub fn history_query(body: &[u8], owner: &str, repo: &str) -> Option<String> {
         "variables": { "owner": owner, "name": repo, "expr": branch, "path": path, "first": first },
     }))
     .ok()
+}
+
+/// 画面から届いた「ノートごとの最終更新日」の入力（場所の一覧・ブランチ）を、GitHub に送れる GraphQL の本文にする（worker/proxy.ts の datesGraphQL と同じ）。
+/// サイドバーのファイル名の横の時刻が使う。形の違うものは None。query はここで組み立て、場所は変数 p0, p1… で渡す
+pub fn dates_query(body: &[u8], owner: &str, repo: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let paths = parsed.get("paths")?.as_array()?;
+    let branch = parsed.get("branch")?.as_str()?;
+    if paths.is_empty() || paths.len() > MAX_DATES {
+        return None;
+    }
+    // ブランチ名だけ（main:path や ^ ~ など、別のものを指す書き方は通さない）
+    if branch.chars().count() > 255 || branch.is_empty() || branch.chars().any(|c| c.is_whitespace() || ":~^?*[\\".contains(c)) {
+        return None;
+    }
+    let mut variables = serde_json::Map::new();
+    variables.insert("owner".into(), owner.into());
+    variables.insert("name".into(), repo.into());
+    variables.insert("expr".into(), branch.into());
+    for (i, path) in paths.iter().enumerate() {
+        let path = path.as_str()?;
+        if path.is_empty() || path.chars().count() > 1024 || path.chars().any(|c| (c as u32) < 0x20) {
+            return None;
+        }
+        variables.insert(format!("p{i}"), path.into());
+    }
+    let declared = (0..paths.len()).map(|i| format!("$p{i}: String!")).collect::<Vec<_>>().join(", ");
+    let fields = (0..paths.len())
+        .map(|i| format!("h{i}: history(first: 1, path: $p{i}) {{ nodes {{ committedDate }} }}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let query = format!(
+        "query($owner: String!, $name: String!, $expr: String!, {declared}) {{ repository(owner: $owner, name: $name) {{ object(expression: $expr) {{ ... on Commit {{\n{fields}\n}} }} }} }}"
+    );
+    serde_json::to_string(&serde_json::json!({ "query": query, "variables": variables })).ok()
 }
 
 /// 画面から届いた blob の SHA の一覧を、GitHub に送れる GraphQL の本文にする。
@@ -888,6 +927,52 @@ b.md","branch":"main","first":5}"#,
         }
         let long = format!(r#"{{"path":"{}","branch":"main","first":5}}"#, "a".repeat(1025));
         assert!(history_query(long.as_bytes(), "me", "notes").is_none());
+    }
+
+    #[test]
+    fn dates_requests_are_checked_and_built_for_both_modes() {
+        let body = r#"{"paths":["日記/メモ.md","a.md"],"branch":"main"}"#;
+        // App モードはうちのサーバー（worker/proxy.ts の datesGraphQL）が組み立てるので、一覧のまま送る
+        let app = graphql_body(crate::store::Mode::App, body.as_bytes(), "me", "notes").unwrap();
+        assert_eq!(app, body.as_bytes());
+        let token = graphql_body(crate::store::Mode::Token, body.as_bytes(), "me", "notes").unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&token).unwrap();
+        assert_eq!(
+            parsed["variables"],
+            serde_json::json!({ "owner": "me", "name": "notes", "expr": "main", "p0": "日記/メモ.md", "p1": "a.md" })
+        );
+        let text = parsed["query"].as_str().unwrap();
+        assert!(text.contains("$p0: String!, $p1: String!"));
+        assert!(text.contains("h0: history(first: 1, path: $p0) { nodes { committedDate } }"));
+        assert!(text.contains("h1: history(first: 1, path: $p1) { nodes { committedDate } }"));
+        // 場所は変数で渡す（query には入れない）
+        assert!(!text.contains("メモ"));
+        let full = format!(r#"{{"paths":[{}],"branch":"main"}}"#, vec![r#""a.md""#; MAX_DATES].join(","));
+        assert!(dates_query(full.as_bytes(), "me", "notes").is_some());
+    }
+
+    #[test]
+    fn refuses_bad_dates_requests() {
+        let too_many = format!(r#"{{"paths":[{}],"branch":"main"}}"#, vec![r#""a.md""#; MAX_DATES + 1].join(","));
+        let long = format!(r#"{{"paths":["{}"],"branch":"main"}}"#, "a".repeat(1025));
+        for body in [
+            r#"{"query":"{ viewer { login } }"}"#.to_string(),
+            r#"{"paths":[],"branch":"main"}"#.to_string(),
+            r#"{"paths":"a.md","branch":"main"}"#.to_string(),
+            r#"{"paths":["a.md"]}"#.to_string(),
+            r#"{"paths":["a.md"],"branch":"main:secret.md"}"#.to_string(),
+            r#"{"paths":["a.md"],"branch":"main x"}"#.to_string(),
+            r#"{"paths":["a.md"],"branch":""}"#.to_string(),
+            r#"{"paths":[1],"branch":"main"}"#.to_string(),
+            r#"{"paths":[""],"branch":"main"}"#.to_string(),
+            "{\"paths\":[\"a\\nb.md\"],\"branch\":\"main\"}".to_string(),
+            too_many,
+            long,
+        ] {
+            assert!(dates_query(body.as_bytes(), "me", "notes").is_none(), "should refuse {body}");
+            assert!(graphql_body(crate::store::Mode::App, body.as_bytes(), "me", "notes").is_none(), "should refuse {body}");
+            assert!(graphql_body(crate::store::Mode::Token, body.as_bytes(), "me", "notes").is_none(), "should refuse {body}");
+        }
     }
 
     #[test]
