@@ -1134,7 +1134,7 @@ describe("ContentManager read-only missing pages", () => {
     const cm = new ContentManager(client as unknown as Client);
     await cm.loadPage({ path: "Projects/sample-note.md" }, false);
     const text = client.editorView.state.sliceDoc();
-    expect(text).not.toContain("ページが見つかりません");
+    expect(text).not.toContain("存在しません");
     expect(text).toMatch(/ログインが必要です|Sign in required/);
     expect(cm.missingPageShown).toBe("Projects/sample-note");
     expect(cm.signInShown).toBe("Projects/sample-note");
@@ -1142,7 +1142,7 @@ describe("ContentManager read-only missing pages", () => {
 
     // ホームは起動直後にまだ作れていないだけ。これまでどおり「見つかりません」を出して、あとで開き直す
     await cm.loadPage({ path: "ホーム.md" }, false);
-    expect(client.editorView.state.sliceDoc()).toContain("# ページが見つかりません");
+    expect(client.editorView.state.sliceDoc()).toContain("# このノートは存在しません");
     expect(cm.signInShown).toBeUndefined();
 
     // 見本のノートのように中身があれば、ふつうに開く
@@ -1151,21 +1151,21 @@ describe("ContentManager read-only missing pages", () => {
     expect(client.editorView.state.sliceDoc()).toBe("# Demo");
     expect(cm.missingPageShown).toBeUndefined();
 
-    // デスクトップ版はログインのあとホームへ移るので、これまでどおり「見つかりません」
+    // デスクトップ版はログインのあとホームへ移るので、ログインの案内は出さず、同期を待つ（待ったあとは「存在しません」）
     client.space.readPage = async () => {
       throw new ConfirmedMissingError();
     };
     vi.stubGlobal("__TAURI_INTERNALS__", { invoke: () => {} });
     try {
       await cm.loadPage({ path: "Projects/sample-note.md" }, false);
-      expect(client.editorView.state.sliceDoc()).toContain("# ページが見つかりません");
+      expect(cm.syncing).toBeDefined();
       expect(cm.signInShown).toBeUndefined();
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  test("shows a read-only error linking home, and can then open an existing page", async () => {
+  test("says the note doesn't exist only after syncing, linking home, and can then open an existing page", async () => {
     const writePage = vi.fn();
     const client = makeClientStub({
       initialDoc: "Previous page",
@@ -1181,7 +1181,13 @@ describe("ContentManager read-only missing pages", () => {
     });
     const cm = new ContentManager(client as unknown as Client);
     await cm.loadPage({ path: "Missing.md" }, false);
-    expect(client.editorView.state.sliceDoc()).toContain("# ページが見つかりません");
+    // 同期が終わるまでは「存在しません」と言わず、「同期中」の画面を出す
+    expect(cm.syncing).toBeDefined();
+    expect(client.editorView.state.sliceDoc()).not.toContain("存在しません");
+    cm.syncing!.synced = true;
+    await cm.loadPage({ path: "Missing.md" }, false);
+    expect(cm.syncing).toBeUndefined();
+    expect(client.editorView.state.sliceDoc()).toContain("# このノートは存在しません");
     expect(client.editorView.state.sliceDoc()).toContain(
       "[[Welcome Notes|ホームに戻る]]",
     );
@@ -1270,6 +1276,8 @@ describe("ContentManager read-only missing pages", () => {
       Object.assign(client.space, { deduplicatedFileList: async () => [] });
       const posted = client.postServiceWorkerMessage;
       const cm = new ContentManager(client as unknown as Client);
+      // 同期を待つ画面の確かめ直しの時計は、この試験の数える時計に混ぜない
+      Object.assign(cm, { waitForSync: async () => {} });
       await cm.loadPage({ path: "A.md" }, false);
       expect(posted).toHaveBeenCalledTimes(1);
       await cm.loadPage({ path: "B.md" }, false);
@@ -1307,7 +1315,7 @@ describe("ContentManager read-only missing pages", () => {
     expect(text).toContain("# Notes");
     expect(text).toContain("[[Notes/a|a]]");
     expect(text).toContain("[[Notes/Sub|Sub]]（1件）");
-    expect(text).not.toContain("ページが見つかりません");
+    expect(text).not.toContain("存在しません");
     expect(client.editorView.state.readOnly).toBe(true);
   });
 
@@ -1397,6 +1405,172 @@ describe("ContentManager read-only missing pages", () => {
       expect(text()).toBe("# Other");
       expect(cm.unconfirmedShown).toBeUndefined();
       expect(readPage).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  // vault-web: GitHub の一覧に無くても、同期が終わるまでは「存在しません」と言わず「同期中」を出す。
+  // 同期で見つかれば、操作なしで本文を出す。同期のあとも無いときだけ「存在しません」
+  describe("a note the GitHub list doesn't have yet", () => {
+    function setup() {
+      const readPage = vi.fn(async (): Promise<{ text: string; meta: PageMeta }> => {
+        throw new ConfirmedMissingError();
+      });
+      const client = makeClientStub({ initialDoc: "", readPage });
+      client.bootConfig.readOnly = true;
+      Object.assign(client, { getIndexRef: () => ({ path: "ホーム.md" }) });
+      Object.assign(client.space, { deduplicatedFileList: async () => [] });
+      const cm = new ContentManager(client as unknown as Client);
+      return { client, cm, readPage, text: () => client.editorView.state.sliceDoc() };
+    }
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(100_000);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    test("shows syncing, then opens the note the sync brought, without any action", async () => {
+      const { client, cm, readPage, text } = setup();
+      await cm.loadPage({ path: "New.md" }, false);
+      expect(cm.syncing).toBeDefined();
+      expect(text()).not.toContain("存在しません");
+      expect(client.postServiceWorkerMessage).toHaveBeenCalledWith({ type: "perform-space-sync" });
+      // 同期が間に合わなくても、待ち時間のあとに確かめ直す
+      readPage.mockResolvedValue({ text: "# New", meta: pageMeta("") });
+      await vi.advanceTimersByTimeAsync(10_010);
+      expect(text()).toBe("# New");
+      expect(cm.syncing).toBeUndefined();
+      expect(cm.missingPageShown).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(text()).toBe("# New");
+    });
+
+    test("says it doesn't exist when the note is still missing after the wait", async () => {
+      const { cm, text } = setup();
+      await cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(cm.syncing).toBeDefined();
+      expect(text()).not.toContain("存在しません");
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(cm.syncing).toBeUndefined();
+      expect(cm.unconfirmedShown).toBeUndefined();
+      expect(text()).toContain("# このノートは存在しません");
+      expect(cm.missingPageShown).toBe("New");
+    });
+
+    test("stops the wait when the sync finishes first", async () => {
+      const { client, cm, text } = setup();
+      const listeners = new Set<() => void>();
+      Object.assign(client.eventHook, {
+        addLocalListener: (_: string, fn: () => void) => listeners.add(fn),
+        removeLocalListener: (_: string, fn: () => void) => listeners.delete(fn),
+      });
+      await cm.loadPage({ path: "New.md" }, false);
+      Object.assign(cm, { reloadEditor: () => cm.loadPage({ path: "New.md" }, false) });
+      expect(text()).not.toContain("存在しません");
+      await vi.advanceTimersByTimeAsync(2_000);
+      listeners.forEach((fn) => fn());
+      await vi.advanceTimersByTimeAsync(10);
+      expect(text()).toContain("# このノートは存在しません");
+    });
+
+    test("on the desktop app, keeps waiting while the sync folder still has unsent changes, up to 30 seconds", async () => {
+      let pending = 1;
+      vi.stubGlobal("__TAURI_INTERNALS__", {
+        invoke: async () => ({ daemon: "running", status: { pending, conflicts: [] } }),
+      });
+      const { cm, text } = setup();
+      await cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(10_010);
+      expect(cm.syncing).toBeDefined();
+      expect(text()).not.toContain("存在しません");
+      pending = 0;
+      await vi.advanceTimersByTimeAsync(3_010);
+      expect(cm.syncing).toBeUndefined();
+      expect(text()).toContain("# このノートは存在しません");
+    });
+
+    test("on the desktop app, stops waiting after 30 seconds even if changes stay unsent", async () => {
+      vi.stubGlobal("__TAURI_INTERNALS__", {
+        invoke: async () => ({ daemon: "running", status: { pending: 2, conflicts: [] } }),
+      });
+      const { cm, text } = setup();
+      await cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(cm.syncing).toBeUndefined();
+      expect(text()).toContain("# このノートは存在しません");
+    });
+
+    test("a check that fails while waiting says it couldn't be loaded, not that the note doesn't exist", async () => {
+      const { cm, readPage, text } = setup();
+      await cm.loadPage({ path: "New.md" }, false);
+      readPage.mockRejectedValue(offlineError);
+      await vi.advanceTimersByTimeAsync(10_010);
+      expect(cm.syncing?.cause).toBe(offlineError);
+      expect(text()).not.toContain("存在しません");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(cm.syncing).toBeUndefined();
+      expect(cm.unconfirmedShown).toBe("New");
+    });
+
+    test("coming back to a waiting page after the wait loop stopped starts the wait again", async () => {
+      vi.stubGlobal("__TAURI_INTERNALS__", {
+        invoke: async () => ({ daemon: "running", status: { pending: 1, conflicts: [] } }),
+      });
+      const { client, cm, text } = setup();
+      await cm.loadPage({ path: "New.md" }, false);
+      const state = cm.syncing!;
+      // 別の文書を開いたあと（this.syncing は残る）、ループは止まる
+      client.currentPathValue = "a.pdf";
+      await vi.advanceTimersByTimeAsync(10_010);
+      expect(state.waiting).toBe(false);
+      expect(cm.syncing).toBe(state);
+      // 戻ると、同じ状態のまま待ちが再開し、上限で「存在しません」になる
+      client.currentPathValue = "New.md";
+      const reopened = cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await reopened;
+      expect(cm.syncing).toBe(state);
+      expect(state.waiting).toBe(true);
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(cm.syncing).toBeUndefined();
+      expect(text()).toContain("# このノートは存在しません");
+    });
+
+    test("a page that was already checked after a sync doesn't wait again when reopened", async () => {
+      const { cm, text } = setup();
+      await cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(10_010);
+      expect(text()).toContain("# このノートは存在しません");
+      const reopened = cm.loadPage({ path: "New.md" }, false);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await reopened;
+      expect(cm.syncing).toBeUndefined();
+      expect(text()).toContain("# このノートは存在しません");
+    });
+
+    test("a flapping check keeps the original deadline", async () => {
+      const { cm, readPage } = setup();
+      await cm.loadPage({ path: "New.md" }, false);
+      const began = cm.syncing!.startedAt;
+      readPage.mockRejectedValueOnce(offlineError);
+      await vi.advanceTimersByTimeAsync(10_010);
+      expect(cm.syncing?.startedAt).toBe(began);
+    });
+
+    test("moving on to another page ends the wait and leaves that page alone", async () => {
+      const { client, cm, readPage, text } = setup();
+      await cm.loadPage({ path: "New.md" }, false);
+      readPage.mockResolvedValue({ text: "# Other", meta: pageMeta("") });
+      const opened = cm.loadPage({ path: "Other.md" }, false);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await opened;
+      expect(client.currentPath()).toBe("Other.md");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(text()).toBe("# Other");
+      expect(cm.syncing).toBeUndefined();
     });
   });
 

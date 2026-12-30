@@ -24,7 +24,7 @@ test("the view links to sign-in with this note as the place to come back to", ()
   const html = render(h(SignInToOpenView, { href: "https://app.example/v/Projects/sample-note" }));
   expect(html).toContain('href="/.auth?return=%2Fv%2FProjects%2Fsample-note"');
   expect(html).toMatch(/Sign in to open this note|ログインすると、このノートを開けます/);
-  expect(html).not.toMatch(/Page not found|ページが見つかりません/);
+  expect(html).not.toMatch(/Page not found|ページが見つかりません|doesn.t exist|存在しません/);
 });
 
 // 本文の代わりに出す場所（VaultWebPageView）を通して、出るページと出ないページを確かめる
