@@ -568,9 +568,6 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
       ))}
       {panel("display", (
         <>
-        <p className="vw-dialog-note">
-          {t("表示などの設定は、この端末にのみ保存されます。", "Display and other settings are saved on this device only.")}
-        </p>
         <SettingsSection icon={<Globe size={16} />} title={t("言語", "Language")}>
           <Choices<LanguageSetting>
             label={t("言語", "Language")}
