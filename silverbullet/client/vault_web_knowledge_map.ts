@@ -1,4 +1,4 @@
-// vault-web: ホームの知識マップの点と線を作る。線は、ノートどうしのリンクと、フォルダの枝の2種類。
+// vault-web: 統計の知識マップの点と線を作る。線は、ノートどうしのリンクと、フォルダの枝の2種類。
 // 元の索引（page と relation）を使う。場所は vault_web_knowledge_map_layout.ts、
 // 描くのは components/vault_web_knowledge_map_view.tsx（force-graph）。
 
