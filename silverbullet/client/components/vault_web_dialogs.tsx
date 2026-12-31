@@ -8,6 +8,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import {
   AlertCircle,
+  BarChart2,
   Book,
   Check,
   Clock,
@@ -1231,6 +1232,7 @@ export function SidebarFooterButtons({ client }: { client: Client }) {
   return (
     <>
       {button("settings", <Settings size={18} />)}
+      {button("stats", <BarChart2 size={18} />)}
       {button("share", <Share2 size={18} />)}
     </>
   );
