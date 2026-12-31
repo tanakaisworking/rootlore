@@ -14,7 +14,7 @@ export const releases: Release[] = [
       "サイドバーのファイル名の横に、最終変更の相対時刻を表示します。設定の「表示」でオン・オフできます。",
     ],
     en: [
-      "Note history now shows a diff for each version. Step to older or newer versions, and use "Restore this version" (with a confirmation) to bring it back as a new commit without erasing history. The Home timeline also shows diffs for expanded files without extra requests.",
+      "Note history now shows a diff for each version. Step to older or newer versions, and use “Restore this version” (with a confirmation) to bring it back as a new commit without erasing history. The Home timeline also shows diffs for expanded files without extra requests.",
       "Home is now the timeline and the knowledge map, and the left sidebar has a new Stats tab: the human vs AI ratio, breakdowns by model and route, a growth record that can leave out folders such as tmp/, a contribution heatmap (click a day to open that day's timeline), the 10 most-updated notes, and a summary of the Vault's structure.",
       "The sidebar shows how long ago each file was last changed, next to its name. Turn it on or off in Settings, Display.",
     ],
