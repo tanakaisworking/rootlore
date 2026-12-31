@@ -17,6 +17,6 @@ tags: demo
 ## How links work
 
 Linking notes with `[[ ]]` shows "notes that link here" at the bottom of the page.
-The more links a note has, the closer it sits in the knowledge map on the home screen.
+The more links a note has, the closer it sits in the knowledge map on the Stats page.
 
 Three notes link to this one. Open it and look at the bottom.

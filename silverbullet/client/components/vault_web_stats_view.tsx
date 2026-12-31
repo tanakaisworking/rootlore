@@ -1,4 +1,4 @@
-// vault-web: 「統計」タブ。AI の記憶を解剖する計器盤で、書き手の内訳（人 / AI / 不明）、更新の記録（草）、
+// vault-web: 「統計」タブ。いちばん上に知識マップ（目玉）、続けて AI の記憶を解剖する計器盤で、書き手の内訳（人 / AI / 不明）、更新の記録（草）、
 // 成長の記録、よく更新されているノートと Vault の構成を出す。どれも取得済みのコミット・草・成長の記録から作り、
 // 集計は vault_web_stats.ts の純粋な関数（LLM なし）。取得はホームと同じ（vault_web_home.ts）で、通信は増やさない。
 import { useEffect, useMemo, useState } from "preact/hooks";
@@ -16,6 +16,7 @@ import {
   loadMore,
   showDay,
 } from "../vault_web_home.ts";
+import { KnowledgeMap } from "./vault_web_knowledge_map_view.tsx";
 import { useHomeState } from "../vault_web_home_state_hook.ts";
 import { type ActivityDay, activityDays, niceMax } from "../vault_web_activity.ts";
 import { type Growth, growthFolders } from "../vault_web_growth.ts";
@@ -401,6 +402,7 @@ const PERIOD_LABEL: Record<Period, () => string> = {
 export function StatsView({ client }: { client: Client }) {
   const state = useHomeState();
   const repo = getRepo();
+  const [mapFull, setMapFull] = useState(false);
   const [period, setPeriod] = useState<Period>("all");
   const [prefs, setPrefs] = useState<StatsPrefs>(() => (repo ? readStatsPrefs(storage(), repo) : defaultStatsPrefs()));
   const connected = client.bootConfig.connected !== false;
@@ -426,6 +428,24 @@ export function StatsView({ client }: { client: Client }) {
   };
   return (
     <PageFrame title={t("統計", "Stats")} className="vw-home vw-stats">
+      <Section
+        title={t("知識マップ", "Knowledge map")}
+        action={
+          // 元のコマンド（Graph: Global Page Map）は iframe の中で eval して描くが、
+          // CSP（scripts/build.mjs）で止まり、枠だけになる。統計のマップをそのまま広げる
+          <button type="button" className="vw-home-link-button" onClick={() => setMapFull(true)}>
+            {t("全画面で開く", "Open full screen")}
+          </button>
+        }
+      >
+        <KnowledgeMap
+          client={client}
+          version={state.version}
+          growth={state.growth}
+          full={mapFull}
+          onClose={() => setMapFull(false)}
+        />
+      </Section>
       <Section
         title={t("人とAIの書き分け", "Who wrote what")}
         action={<PeriodSwitch period={period} onChange={setPeriod} />}
@@ -469,6 +489,38 @@ function DisconnectedStats({ client }: { client: Client }) {
         </p>
         <ConnectButton client={client} className="vw-home-connect" />
       </section>
+
+      <Section title={t("知識マップ", "Knowledge map")}>
+        <div className="vw-home-preview vw-home-preview-map" aria-hidden="true">
+          <svg viewBox="0 0 320 120" role="presentation">
+            <line x1="60" y1="40" x2="150" y2="70" />
+            <line x1="150" y1="70" x2="250" y2="35" />
+            <line x1="150" y1="70" x2="210" y2="100" />
+            <line x1="60" y1="40" x2="90" y2="95" />
+            <circle cx="60" cy="40" r="7" />
+            <circle cx="150" cy="70" r="9" />
+            <circle cx="250" cy="35" r="6" />
+            <circle cx="210" cy="100" r="6" />
+            <circle cx="90" cy="95" r="5" />
+          </svg>
+        </div>
+      </Section>
+
+      <Section title={t("統計", "Stats")}>
+        <div className="vw-home-preview" aria-hidden="true">
+          {Array.from({ length: 7 * 16 }, (_, i) => (
+            <i key={i} data-level={[0, 0, 1, 0, 2, 0, 0, 3, 0, 1, 0, 0, 2, 0, 0, 1][i % 16]} />
+          ))}
+        </div>
+      
+        <div className="vw-home-preview vw-home-preview-growth" aria-hidden="true">
+          <span style={{ height: "38%" }} />
+          <span style={{ height: "52%" }} />
+          <span style={{ height: "64%" }} />
+          <span style={{ height: "79%" }} />
+          <span style={{ height: "88%" }} />
+        </div>
+      </Section>
     </PageFrame>
   );
 }

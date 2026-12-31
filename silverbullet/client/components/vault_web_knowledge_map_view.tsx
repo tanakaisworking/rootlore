@@ -419,7 +419,7 @@ function afterFirstPaint(): Promise<void> {
 }
 
 /**
- * 索引から読んだページと関係。ホームを開き直しても、索引が変わっていない（version が同じ）あいだは
+ * 索引から読んだページと関係。統計を開き直しても、索引が変わっていない（version が同じ）あいだは
  * 読み直さない（ノートが多いと、読むのに時間がかかる）
  */
 let indexRowsCache:
@@ -493,7 +493,7 @@ export function KnowledgeMap({
 
     void (async () => {
       if (!el) return;
-      // ホームの文字と表を先に出し、マップは画面が落ち着いてから作る（ノートが多いと、作るあいだ操作が止まる）
+      // 統計の文字と表を先に出し、マップは画面が落ち着いてから作る（ノートが多いと、作るあいだ操作が止まる）
       await afterFirstPaint();
       if (disposed) return;
       if (!(await client.objectIndex.isIndexAvailable())) {
@@ -507,7 +507,7 @@ export function KnowledgeMap({
         setState({ kind: "empty" });
         return;
       }
-      // 描くための部品（force-graph）は大きいので、ホームを開いたときに読む
+      // 描くための部品（force-graph）は大きいので、統計を開いたときに読む
       const { default: ForceGraphImpl } = await import("force-graph");
       if (disposed) return;
       map = createMap(ForceGraphImpl as unknown as () => (element: HTMLElement) => any, el, data, {

@@ -1,8 +1,7 @@
-// vault-web: ホームの画面。「AI の今」を見る場所で、上から最近の更新（タイムライン）、知識マップ。
-// 草のグラフ・成長の記録・書き手の内訳は「統計」タブ（vault_web_stats_view.tsx）。
+// vault-web: ホームの画面。「AI の今」を見る場所で、最近の更新（タイムライン）に絞る。
+// 知識マップ・草のグラフ・成長の記録・書き手の内訳は「統計」タブ（vault_web_stats_view.tsx）。
 // 中身は vault_web_home.ts が GitHub から取って homeState に残す。知識マップは vault_web_knowledge_map_view.tsx。
 // 設定のページと同じく、本文の代わりに出す（vault_web_dialogs.tsx の VaultWebPageView から）。
-import { useState } from "preact/hooks";
 import type { Client } from "../client.ts";
 import { t } from "../vault_web_i18n.ts";
 import { PageFrame } from "./vault_web_page_frame.tsx";
@@ -11,12 +10,10 @@ import { RecentUpdates } from "./vault_web_home_timeline.tsx";
 import { useHomeState } from "../vault_web_home_state_hook.ts";
 import { Section } from "./vault_web_home_parts.tsx";
 import { openVaultWebPage } from "./vault_web_pages.ts";
-import { KnowledgeMap } from "./vault_web_knowledge_map_view.tsx";
 
 export function HomeView({ client }: { client: Client }) {
   const state = useHomeState();
-  const [mapFull, setMapFull] = useState(false);
-  // まだ GitHub に繋いでいないときは、3つの欄が何を出す場所かを、見本つきで見せる。
+  // まだ GitHub に繋いでいないときは、最近の更新が何を出す場所かを、見本つきで見せる。
   // 繋ぐ前に「ここに何が出るのか」が分かるようにするため（操作の行き止まりにしない）
   if (client.bootConfig.connected === false) return <DisconnectedHome client={client} />;
   return (
@@ -36,24 +33,6 @@ export function HomeView({ client }: { client: Client }) {
         >
           <RecentUpdates client={client} state={state} />
         </Section>
-        <Section
-          title={t("知識マップ", "Knowledge map")}
-          action={
-            // 元のコマンド（Graph: Global Page Map）は iframe の中で eval して描くが、
-            // CSP（scripts/build.mjs）で止まり、枠だけになる。ホームのマップをそのまま広げる
-            <button type="button" className="vw-home-link-button" onClick={() => setMapFull(true)}>
-              {t("全画面で開く", "Open full screen")}
-            </button>
-          }
-        >
-          <KnowledgeMap
-            client={client}
-            version={state.version}
-            growth={state.growth}
-            full={mapFull}
-            onClose={() => setMapFull(false)}
-          />
-        </Section>
     </PageFrame>
   );
 }
@@ -61,8 +40,7 @@ export function HomeView({ client }: { client: Client }) {
 
 /**
  * まだ GitHub に繋いでいないときのホーム。
- * 3つの欄（最近の更新・統計・知識マップ）が、それぞれ何を出す場所かを、
- * 見本と一緒に見せる。上に接続の案内を置く
+ * 最近の更新が何を出す場所かを、見本と一緒に見せる。上に接続の案内を置く
  */
 function DisconnectedHome({ client }: { client: Client }) {
   return (
@@ -103,38 +81,6 @@ function DisconnectedHome({ client }: { client: Client }) {
             </div>
           </li>
         </ol>
-      </Section>
-
-      <Section title={t("統計", "Stats")}>
-        <div className="vw-home-preview" aria-hidden="true">
-          {Array.from({ length: 7 * 16 }, (_, i) => (
-            <i key={i} data-level={[0, 0, 1, 0, 2, 0, 0, 3, 0, 1, 0, 0, 2, 0, 0, 1][i % 16]} />
-          ))}
-        </div>
-      
-        <div className="vw-home-preview vw-home-preview-growth" aria-hidden="true">
-          <span style={{ height: "38%" }} />
-          <span style={{ height: "52%" }} />
-          <span style={{ height: "64%" }} />
-          <span style={{ height: "79%" }} />
-          <span style={{ height: "88%" }} />
-        </div>
-      </Section>
-
-      <Section title={t("知識マップ", "Knowledge map")}>
-        <div className="vw-home-preview vw-home-preview-map" aria-hidden="true">
-          <svg viewBox="0 0 320 120" role="presentation">
-            <line x1="60" y1="40" x2="150" y2="70" />
-            <line x1="150" y1="70" x2="250" y2="35" />
-            <line x1="150" y1="70" x2="210" y2="100" />
-            <line x1="60" y1="40" x2="90" y2="95" />
-            <circle cx="60" cy="40" r="7" />
-            <circle cx="150" cy="70" r="9" />
-            <circle cx="250" cy="35" r="6" />
-            <circle cx="210" cy="100" r="6" />
-            <circle cx="90" cy="95" r="5" />
-          </svg>
-        </div>
       </Section>
     </PageFrame>
   );
