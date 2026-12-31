@@ -6,6 +6,20 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.35",
+    date: "2026-12-31",
+    ja: [
+      "ノートの「編集履歴」で、各版の差分を見られるようになりました。古い版へ・新しい版へとめくれ、「この版に戻す」（確認あり）で、履歴を消さずに追記のコミットとして戻せます。ホームのタイムラインでも、展開したファイルの差分を追加の通信なしで表示します。",
+      "ホームをタイムラインと知識マップに整理し、左サイドバーに「統計」タブを加えました。人とAIの比率、モデルや経路の内訳、tmp/ などを除いた成長の記録、草ヒートマップ（日をクリックするとその日のタイムラインへ）、よく更新されるノート Top 10、Vault の構成を見られます。",
+      "サイドバーのファイル名の横に、最終変更の相対時刻を表示します。設定の「表示」でオン・オフできます。",
+    ],
+    en: [
+      "Note history now shows a diff for each version. Step to older or newer versions, and use "Restore this version" (with a confirmation) to bring it back as a new commit without erasing history. The Home timeline also shows diffs for expanded files without extra requests.",
+      "Home is now the timeline and the knowledge map, and the left sidebar has a new Stats tab: the human vs AI ratio, breakdowns by model and route, a growth record that can leave out folders such as tmp/, a contribution heatmap (click a day to open that day's timeline), the 10 most-updated notes, and a summary of the Vault's structure.",
+      "The sidebar shows how long ago each file was last changed, next to its name. Turn it on or off in Settings, Display.",
+    ],
+  },
+  {
     version: "0.0.34",
     date: "2026-12-31",
     ja: [
