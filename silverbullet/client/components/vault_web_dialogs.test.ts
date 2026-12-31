@@ -130,6 +130,13 @@ test("アカウント・スキル・要望のページを開いているとき�
 });
 
 test("上部のバーのファイル名は、ファイルでないページでは空にする", () => {
+  // 統計のページを開いているときは、統計のボタンだけが選択中になる
+  {
+    const client = { ui: { viewState: { current: { path: "Library/Std/Rootlore/統計.md" } } } } as unknown as Client;
+    const html = render(h(SidebarFooterButtons, { client }));
+    expect(html).toMatch(/aria-label="統計"[^>]*aria-current="page"|aria-current="page"[^>]*aria-label="統計"/);
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+  }
   expect(vaultWebTopBarName("Library/Std/Rootlore/設定.md", "ホーム.md", undefined)).toBe("");
   expect(vaultWebTopBarName("Library/Std/Rootlore/アカウント.md", "ホーム.md", undefined)).toBe("");
   expect(vaultWebTopBarName("Library/Std/Rootlore/紹介.md", "ホーム.md", undefined)).toBe("");
@@ -145,9 +152,13 @@ test("要望アイコンはページとして開き、GitHub を直接開かな�
   const html = render(h(SidebarFooterButtons, { client: { ui: { viewState: {} } } as Client }));
   expect(html).not.toContain("github.com");
   expect(html).not.toContain('target="_blank"');
-  // 設定・紹介の2つだけ。スキル・アカウント・要望は設定の中から開く
-  expect(html.match(/<button/g)).toHaveLength(2);
+  // 設定・統計・紹介の3つだけ。スキル・アカウント・要望は設定の中から開く
+  expect(html.match(/<button/g)).toHaveLength(3);
   expect(html).toContain('aria-label="設定"');
+  expect(html).toContain('aria-label="統計"');
+  // 統計は設定の隣
+  expect(html.indexOf('aria-label="統計"')).toBeGreaterThan(html.indexOf('aria-label="設定"'));
+  expect(html.indexOf('aria-label="統計"')).toBeLessThan(html.indexOf('aria-label="紹介"'));
   expect(html).toContain('aria-label="紹介"');
   for (const label of ["スキル", "アカウント", "要望"]) expect(html).not.toContain(`aria-label="${label}"`);
 });

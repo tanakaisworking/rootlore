@@ -16,11 +16,10 @@ function fakeClient(buttons: unknown[]) {
   return { client, runCommandByName };
 }
 
-test("並びは priority の高い順（ホーム、統計、更新、検索）。編集（上部のバー）、アカウント、コマンドパレット、PWA 専用のボタンは出さない", () => {
+test("並びは priority の高い順（ホーム、更新、検索）。編集（上部のバー）、アカウント、コマンドパレット、PWA 専用のボタンは出さない", () => {
   const { client } = fakeClient([
     { icon: "home", description: "Go to the index page", command: "Navigate: Home", priority: 3 },
     { icon: "book", description: "Open page", command: "Navigate: Page Picker", priority: 2 },
-    { icon: "bar-chart-2", description: "統計", command: "Vault: Stats", priority: 2.8 },
     { icon: "refresh-cw", description: "最新の状態に更新", command: "Sync: Space", priority: 2.5 },
     { icon: "edit-3", description: "編集", command: "Vault: Edit note", priority: 4.5 },
     { icon: "profile", description: "Account", priority: 9 },
@@ -29,7 +28,6 @@ test("並びは priority の高い順（ホーム、統計、更新、検索）�
   ]);
   expect(sidebarActions(client).map((a) => a.title)).toEqual([
     "ホーム",
-    "統計",
     "最新の状態に更新",
     "ノートを検索",
   ]);

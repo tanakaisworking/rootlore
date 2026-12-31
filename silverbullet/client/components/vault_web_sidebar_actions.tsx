@@ -24,7 +24,6 @@ type SidebarAction = {
 // （Library/Std/Rootlore/Home.md）の説明（日本語）を、今の言語にする
 const descriptions: Record<string, string> = {
   "Go to the index page": t("ホーム", "Home"),
-  "統計": t("統計", "Stats"),
   "Open page": t("ノートを検索", "Search notes"),
   "Go back": t("戻る", "Back"),
   "Go forward": t("進む", "Forward"),
