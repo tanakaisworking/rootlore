@@ -9,7 +9,7 @@ import type { Client } from "../client.ts";
 import type { TreeNode } from "../../plug-api/ui/tree_model.ts";
 import { exactTime, isFresh, repoPathOf, shortAge } from "../vault_web_file_times.ts";
 import { fileTimes } from "../vault_web_file_times_store.ts";
-import { fileTimesEnabled, fileTimesSettingEvent } from "../vault_web_file_times_setting.ts";
+import { fileTimeFormat, fileTimeFormatEvent, fileTimesEnabled, fileTimesSettingEvent } from "../vault_web_file_times_setting.ts";
 import { recentLoader } from "../vault_web_recent.ts";
 import { getHomeState, subscribeHome } from "../vault_web_home.ts";
 import { parseTime } from "../vault_web_file_times.ts";
@@ -25,6 +25,12 @@ export function renderFileTime(node: TreeNode): ComponentChildren {
 function FileTime({ path }: { path: string }) {
   const [, redraw] = useState(0);
   useEffect(() => fileTimes.subscribe(path, () => redraw((n) => n + 1)), [path]);
+  const [format, setFormat] = useState(fileTimeFormat());
+  useEffect(() => {
+    const onFormat = () => setFormat(fileTimeFormat());
+    globalThis.addEventListener(fileTimeFormatEvent, onFormat);
+    return () => globalThis.removeEventListener(fileTimeFormatEvent, onFormat);
+  }, []);
   const time = fileTimes.get(path);
   const enabled = fileTimes.enabled;
   useEffect(() => {
@@ -32,7 +38,7 @@ function FileTime({ path }: { path: string }) {
   }, [path, time, enabled]);
   if (!enabled) return null;
   const now = fileTimes.now();
-  const text = shortAge(time, now, language);
+  const text = shortAge(time, now, language, format);
   if (!text) return null;
   return (
     <span

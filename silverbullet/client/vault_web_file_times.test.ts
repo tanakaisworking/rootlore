@@ -31,7 +31,22 @@ describe("shortAge", () => {
       [7 * DAY, "1週"], [29 * DAY, "4週"], [30 * DAY, "1か月"], [364 * DAY, "11か月"],
       [365 * DAY, "1年"], [800 * DAY, "2年"],
     ];
-    for (const [diff, text] of cases) expect(shortAge(ago(diff), NOW, "ja"), text).toBe(text);
+    for (const [diff, text] of cases) expect(shortAge(ago(diff), NOW, "ja", "locale"), text).toBe(text);
+  });
+
+  it("defaults to compact English letters even in a Japanese UI", () => {
+    const cases: [number, string][] = [[10_000, "now"], [3 * HOUR, "3h"], [DAY, "1d"], [70 * DAY, "2mo"]];
+    for (const [diff, text] of cases) {
+      expect(shortAge(ago(diff), NOW, "ja"), text).toBe(text);
+      expect(shortAge(ago(diff), NOW, "ja", "short"), text).toBe(text);
+    }
+  });
+
+  it("writes standard English ages", () => {
+    const cases: [number, string][] = [
+      [10_000, "now"], [5 * MIN, "5 min"], [2 * HOUR, "2 hr"], [DAY, "1 day"], [3 * DAY, "3 days"], [21 * DAY, "3 wk"], [70 * DAY, "2 mo"], [400 * DAY, "1 yr"],
+    ];
+    for (const [diff, text] of cases) expect(shortAge(ago(diff), NOW, "en", "locale"), text).toBe(text);
   });
 
   it("writes short English ages", () => {
