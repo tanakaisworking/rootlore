@@ -34,3 +34,30 @@ export function saveFileTimesSetting(on: boolean): void {
   globalThis.dispatchEvent?.(new CustomEvent(fileTimesSettingEvent, { detail: on }));
 }
 
+
+// 表記形式。既定は英字略（short）。"locale" のときだけ言語表記。未設定・不正値は short
+const formatKey = "vw-file-time-format";
+export const fileTimeFormatEvent = "vw-file-time-format";
+export type FileTimeFormat = "short" | "locale";
+
+export function readFileTimeFormat(store: Pick<Storage, "getItem"> | undefined): FileTimeFormat {
+  try {
+    return store?.getItem(formatKey) === "locale" ? "locale" : "short";
+  } catch {
+    return "short";
+  }
+}
+
+export function fileTimeFormat(): FileTimeFormat {
+  return readFileTimeFormat(storage());
+}
+
+export function saveFileTimeFormat(format: FileTimeFormat): void {
+  try {
+    if (format === "locale") storage()?.setItem(formatKey, "locale");
+    else storage()?.removeItem(formatKey);
+  } catch {
+    // 保存できないブラウザでは、この読み込みの間だけ切り替える
+  }
+  globalThis.dispatchEvent?.(new CustomEvent(fileTimeFormatEvent, { detail: format }));
+}

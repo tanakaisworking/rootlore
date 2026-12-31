@@ -1,5 +1,5 @@
 // vault-web: サイドバーのファイル名の横に出す「最終変更の相対時刻」の、画面に依存しない部分。
-// - 短い相対時刻の文字（今 / 5分 / 2時間 / 1日 / 3週 / 2か月 / 1年）、24時間以内の判定、ツールチップの日時
+// - 相対時刻の文字（既定は英字略 5m / 2h / 1d / 3w / 2mo / 1y、言語表記なら 今 / 5分 / 2時間 …）、24時間以内の判定、ツールチップの日時
 // - GitHub の更新日の問い合わせ（worker/proxy.ts の datesGraphQL。{paths, branch}）の本文と答えの読み取り
 // - 取りに行くパスの選び方（未知のものだけ）、コミットの一覧から「前回から変わったファイル」を知る手順
 // 状態を持つ側は vault_web_file_times_store.ts、行の部品は components/vault_web_file_time.tsx
@@ -27,35 +27,28 @@ export function parseTime(value: unknown): number | undefined {
   return validTime(time) ? time : undefined;
 }
 
+export type AgeStyle = "short" | "locale";
+
 /**
- * 短い相対時刻。読めない時刻は空（行には何も出さない）。時計のずれで未来になったものは「今」にする。
- * 日本語 今 / 5分 / 2時間 / 1日 / 3週 / 2か月 / 1年、英語 now / 5m / 2h / 1d / 3w / 2mo / 1y
+ * 相対時刻。読めない時刻は空（行には何も出さない）。時計のずれで未来になったものは「今」にする。
+ * short（既定、UI の言語によらない）now / 5m / 2h / 1d / 3w / 2mo / 1y
+ * locale（言語表記）日本語 今 / 5分 / 2時間 / 1日 / 3週 / 2か月 / 1年、英語 now / 5 min / 2 hr / 1 day / 3 wk / 2 mo / 1 yr
  */
-export function shortAge(time: unknown, now: number, lang: Lang): string {
+export function shortAge(time: unknown, now: number, lang: Lang, style: AgeStyle = "short"): string {
   if (!validTime(time) || !Number.isFinite(now)) return "";
   const diff = Math.max(0, now - time);
-  const ja = lang === "ja";
+  const ja = style === "locale" && lang === "ja";
+  const en = style === "locale" && lang !== "ja";
+  const unit = (n: number, jaUnit: string, enUnit: string, shortUnit: string) =>
+    ja ? n + jaUnit : en ? n + " " + enUnit : n + shortUnit;
   if (diff < MINUTE) return ja ? "今" : "now";
-  if (diff < HOUR) {
-    const n = Math.floor(diff / MINUTE);
-    return ja ? `${n}分` : `${n}m`;
-  }
-  if (diff < DAY) {
-    const n = Math.floor(diff / HOUR);
-    return ja ? `${n}時間` : `${n}h`;
-  }
+  if (diff < HOUR) return unit(Math.floor(diff / MINUTE), "分", "min", "m");
+  if (diff < DAY) return unit(Math.floor(diff / HOUR), "時間", "hr", "h");
   const days = Math.floor(diff / DAY);
-  if (days < 7) return ja ? `${days}日` : `${days}d`;
-  if (days < 30) {
-    const n = Math.floor(days / 7);
-    return ja ? `${n}週` : `${n}w`;
-  }
-  if (days < 365) {
-    const n = Math.min(11, Math.floor(days / 30));
-    return ja ? `${n}か月` : `${n}mo`;
-  }
-  const n = Math.floor(days / 365);
-  return ja ? `${n}年` : `${n}y`;
+  if (days < 7) return unit(days, "日", days === 1 ? "day" : "days", "d");
+  if (days < 30) return unit(Math.floor(days / 7), "週", "wk", "w");
+  if (days < 365) return unit(Math.min(11, Math.floor(days / 30)), "か月", "mo", "mo");
+  return unit(Math.floor(days / 365), "年", "yr", "y");
 }
 
 /** 24時間以内の更新か（ツリーの中で「最近触ったノート」を、控えめに目立たせる） */

@@ -75,7 +75,7 @@ import { openOnboarding } from "../vault_web_onboarding.ts";
 import { hasDesktopApp, readLinkTarget, saveLinkTarget } from "../vault_web_open_in_app.ts";
 import { clearAllDrafts } from "../vault_web_save.ts";
 import { errorReportsEnabled, saveErrorReportsSetting } from "../vault_web_error_reports.ts";
-import { fileTimesEnabled, saveFileTimesSetting } from "../vault_web_file_times_setting.ts";
+import { fileTimeFormat, fileTimesEnabled, saveFileTimeFormat, saveFileTimesSetting } from "../vault_web_file_times_setting.ts";
 import { isInlineEditing } from "../vault_web_inline_edit.ts";
 import { NotFoundView, SyncingView, UnconfirmedView } from "./vault_web_unconfirmed_view.tsx";
 import { showSignInToOpen, SignInToOpenView } from "./vault_web_sign_in_view.tsx";
@@ -558,6 +558,7 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
   const [accent, setAccent] = useState(readAccent(storage()));
   const [errorReports, setErrorReports] = useState(errorReportsEnabled() ? "on" : "off");
   const [fileTimesOn, setFileTimesOn] = useState(fileTimesEnabled());
+  const [timeFormat, setTimeFormat] = useState(fileTimeFormat());
   return (
     <PageFrame page="settings">
       <SettingsTabs
@@ -647,6 +648,20 @@ function SettingsPage({ client, focus }: { client: Client; focus: VaultWebPage }
               }}
             />
           </div>
+          <Choices
+            label={t("最終更新の表記", "Last updated format")}
+            value={timeFormat}
+            disabled={!fileTimesOn}
+            options={[
+              ["short", t("英字略（3h・1d）", "Compact (3h, 1d)")],
+              ["locale", t("日本語（3時間・1日）", "Standard (3 hr, 1 day)")],
+            ]}
+            onChange={(value) => {
+              const next = value === "locale" ? "locale" : "short";
+              setTimeFormat(next);
+              saveFileTimeFormat(next);
+            }}
+          />
         </SettingsSection>
         </>
       ))}
