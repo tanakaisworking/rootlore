@@ -8,7 +8,7 @@ import type {
 } from "@silverbulletmd/silverbullet/type/client";
 import { notificationDismissTimeouts } from "@silverbulletmd/silverbullet/type/client";
 import { h, render as preactRender } from "preact";
-import { useEffect, useMemo, useReducer, useState } from "preact/hooks";
+import { useEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
 import * as featherIcons from "preact-feather";
 import type { Client } from "./client.ts";
 import { canEditNote, editNoteCommand, historyUrlFor, noteHistoryCommand } from "./vault_web_edit.ts";
@@ -56,6 +56,7 @@ import { Onboarding } from "./components/vault_web_onboarding_view.tsx";
 import { ObsidianSetup } from "./components/vault_web_obsidian_setup_view.tsx";
 import { BootMark } from "./components/vault_web_boot_mark.tsx";
 import { SidebarBackdrop } from "./components/vault_web_sidebar_backdrop.tsx";
+import { shouldCloseSidebarOnPageChange } from "./vault_web_sidebar_autoclose.ts";
 import { isNarrowScreen, MOBILE_MEDIA_QUERY } from "./lib/mobile.ts";
 import {
   KeyboardBar,
@@ -387,6 +388,24 @@ export class MainUI {
     }, []);
 
     const compactActions = narrowScreen || viewState.isMobile;
+
+    // vault-web: ドロワー表示のサイドバーから本文のページが変わったら閉じる（判定は vault_web_sidebar_autoclose.ts）
+    const currentPagePath = viewState.current?.path;
+    const previousPagePath = useRef<string | undefined>(undefined);
+    useEffect(() => {
+      const previousPath = previousPagePath.current;
+      previousPagePath.current = currentPagePath;
+      if (
+        shouldCloseSidebarOnPageChange({
+          previousPath,
+          currentPath: currentPagePath,
+          narrowScreen,
+          sidebarOpen: !!navSlots.lhs,
+        })
+      ) {
+        void toggleMobileDock("lhs", navSlots.lhs!.activation.view);
+      }
+    }, [currentPagePath]);
 
     useEffect(() => {
       if (viewState.current) {
