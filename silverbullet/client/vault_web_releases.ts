@@ -6,6 +6,20 @@ export type Release = { version: string; date: string; ja: string[]; en: string[
 
 export const releases: Release[] = [
   {
+    version: "0.0.36",
+    date: "2027-01-02",
+    ja: [
+      "サイドバーの最終更新の表記を、「5m」「3h」「1d」のような英字の略にしました。設定の「表示」タブで、日本語の表記や標準の表記に切り替えられます。",
+      "「統計」ボタンを、左サイドバー下部の「設定」ボタンの隣に移しました。知識マップはホームから「統計」タブの先頭へ移し、ホームはタイムラインだけになりました。",
+      "スマホの幅など、サイドバーがメインエリアに重なるときは、ページを移るとサイドバーが自動で閉じます。",
+    ],
+    en: [
+      "The sidebar now shows the last update time in short Latin form, such as 5m, 3h and 1d. In Settings, Display, you can switch to Japanese or standard wording.",
+      "The Stats button moved next to the Settings button at the bottom of the left sidebar. The knowledge map moved from Home to the top of the Stats tab, so Home is now just the timeline.",
+      "When the sidebar covers the main area, as on a phone-width screen, it now closes by itself when you go to another page.",
+    ],
+  },
+  {
     version: "0.0.35",
     date: "2026-12-31",
     ja: [
